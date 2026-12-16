@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ATLAS PDF « PRÊT À JOUER » — livret paginé (Pillow multi-pages)."""
+"""ATLAS PDF « PRÊT À JOUER » — livret paginé (Pillow multi-pages) : couverture, charte, duché hex
+numérotés + index, royaume dynamique, continent, tables dynamiques, armorial+devises, chronique,
+voyage type & usage en session.
+CLI : python atlas_pdf.py --seed 7 --ans 8 --royaumes 4 --out atlas.pdf [--pages-dir pages/]"""
 import random, os, argparse, math, textwrap
 from collections import Counter
 import kit_extensions as K
@@ -64,7 +67,8 @@ def page_charte():
     ico_crane(d,M+40,y0+165); d.text((M+160,y0+155),font=F(17),fill=(40,30,20),text="Donjon / nécropole")
     ico_peage(d,M+40,y0+205); d.text((M+160,y0+195),font=F(17),fill=(40,30,20),text="Péage — franc si drapeau blanc")
     p.y=y0+250
-    for c in K.CHARTE: p.txt("• "+c,16)
+    # CORRECTION : K.CHARTE → K.G.CHARTE
+    for c in K.G.CHARTE: p.txt("• "+c,16)
     p.txt("Règle géomorphe : arêtes compatibles = même code (terrain, traversée) + paire dans matrice. Hex duché = 2×2 cases tactiques ; tuile DN/VI/CD → plan Intérieur (P22).",16)
     return p
 def page_duche(grid,pol,monde):
@@ -76,12 +80,12 @@ def page_duche(grid,pol,monde):
             n+=1; cx=x0+i*dx+(dx/2 if j%2 else 0)+dx/2; cy=y0+j*1.5*r
             gx=min(len(grid[0])-1,i*len(grid[0])//HC); gy=min(len(grid)-1,j*len(grid)//HR)
             fam=grid[gy][gx][0]["fam"]
-            d.polygon(hexpts(cx,cy,r-2),fill=K.FAM_COLORS[fam],outline=(60,50,40),width=2); elt=[]
+            d.polygon(hexpts(cx,cy,r-2),fill=K.G.FAM_COLORS[fam],outline=(60,50,40),width=2); elt=[]
             if any(abs(caps[k][0]-gx)<=1 and abs(caps[k][1]-gy)<=1 for k in range(len(caps))): ico_chateau(d,cx,cy-14); elt.append("château")
             if (gx,gy) in peages or (gx+1,gy) in peages: ico_peage(d,cx+14,cy-10); elt.append("péage")
             if fam=="DN": ico_crane(d,cx,cy+16); elt.append("donjon")
             w=d.textbbox((0,0),str(n),font=F(15,True))[2]; d.text((cx-w/2,cy+r-26),str(n),font=F(15,True),fill=(30,30,30))
-            index.append((n,K.TERRAINS.get(fam,fam),elt))
+            index.append((n,K.G.TERRAINS.get(fam,fam),elt))
     p.y=y0+HR*1.5*r+50; return p,index
 def page_index(index):
     p=Page(); p.titre("Index des hex du duché"); dist=Counter(b for _,b,_ in index)
@@ -102,7 +106,7 @@ def page_continent(fiches,seed):
         for i in range(HC):
             cx=x0+i*dx+(dx/2 if j%2 else 0); cy=y0+j*1.5*r
             b="EA" if (i in (0,HC-1) and rng.random()<.5) else rng.choice(biomes)
-            d.polygon(hexpts(cx,cy,r-3),fill=K.FAM_COLORS[b],outline=(60,50,40),width=2)
+            d.polygon(hexpts(cx,cy,r-3),fill=K.G.FAM_COLORS[b],outline=(60,50,40),width=2)
     for i,f in enumerate(fiches[:6]): H.dessine_ecu(d,x0+(i%3+.7)*dx*2,y0+(i//3+.6)*1.5*r,90,f["rgb"],f["charge"],f["teinte"])
     for i in range(4): ico_ancre(d,x0-40,y0+i*140)
     p.y=y0+HR*1.5*r+40; p.txt("Échelle : 1 hex = 100 km. Zoom : continent → royaume → duché → tactique → Intérieur.",16)
@@ -112,7 +116,7 @@ def page_tables(tables_reg,fam_sit):
     for fam,tab in tables_reg.items():
         sits=fam_sit.get(fam,set())
         if not p.libre(300): pages.append(p); p=Page(); p.titre("Tables de rencontres (suite)")
-        p.st(K.TERRAINS.get(fam,fam)+("  ["+", ".join(R.SIT_TXT[s] for s in sits)+"]" if sits else ""))
+        p.st(K.G.TERRAINS.get(fam,fam)+("  ["+", ".join(R.SIT_TXT[s] for s in sits)+"]" if sits else ""))
         for lo,hi,n,dd,tu in tab:
             p.txt("%s  %s%s%s"%(lo if lo==hi else "%d–%d"%(lo,hi),n,(" — "+dd) if dd else "",("  ["+", ".join(tu)+"]") if tu else ""),15)
     pages.append(p); return pages
