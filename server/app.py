@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web.
+API FastAPI du Kit Géomorphes Web — consolidée.
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
+CORRECTIFS :
+  * "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
+  * suppression du polling infini : le job est marqué "done" et n'est plus requêté
+  * fallback SPA robuste (chemins sans extension)
 """
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
@@ -13,10 +17,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from . import service as S
+import json as _json
 
 ROOT = Path(__file__).resolve().parents[1]
 
-app = FastAPI(title="Kit Géomorphes D&D — API", version="1.0")
+app = FastAPI(title="Kit Géomorphes D&D — API", version="1.1")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ---------------------------------------------------------------------------
@@ -82,17 +87,18 @@ def meta(wid: str):
     p = B(wid) / "meta.json"
     if not p.exists():
         raise HTTPException(404, "monde absent")
-    return JSONResponse(S.json.load(open(p)))
+    return JSONResponse(_json.load(open(p)))
 
 @app.get("/api/worlds/{wid}/data/{key}")
 def data(wid: str, key: str):
-    allowed = {"grid", "monde", "etats", "fiches", "ev", "tables", "quetes", "bords"}
+    # CORRECTIF : "meta" ajouté à la liste blanche
+    allowed = {"meta", "grid", "monde", "etats", "fiches", "ev", "tables", "quetes", "bords"}
     if key not in allowed:
         raise HTTPException(400, "clé inconnue")
     p = B(wid) / (key + ".json")
     if not p.exists():
         raise HTTPException(404, "donnée indisponible")
-    return JSONResponse(S.json.load(open(p)))
+    return JSONResponse(_json.load(open(p)))
 
 # ---------------------------------------------------------------------------
 # Carte et GIF
@@ -151,7 +157,7 @@ def voy(wid: str, v: VoyageIn):
     return res
 
 # ---------------------------------------------------------------------------
-# Exports (PDF Foundry MD VTT)
+# Exports (PDF, Foundry, MD, VTT)
 # ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/atlas.pdf")
 def atlas_pdf(wid: str):
@@ -172,8 +178,11 @@ def md_zip(wid: str):
     import zipfile
     p = B(wid) / "world_md.zip"
     if not p.exists():
+        src = B(wid) / "world.md"
+        if not src.exists():
+            raise HTTPException(404, "world.md absent")
         with zipfile.ZipFile(p, "w") as zf:
-            zf.write(B(wid) / "world.md", arcname="world.md")
+            zf.write(src, arcname="world.md")
     return FileResponse(p, media_type="application/zip")
 
 @app.get("/api/worlds/{wid}/vtt/{kind}")
@@ -206,31 +215,31 @@ def audit():
     return S.audit()
 
 # ---------------------------------------------------------------------------
-# Frontend statique
+# Frontend statique (servi par FastAPI quand web/ ou web/dist/ existe)
 # ---------------------------------------------------------------------------
 def _mount_frontend():
-    # Priorité : web/dist/ (build prod) puis web/ (dev avec Tailwind CDN + Vite dev server)
     dist = ROOT / "web" / "dist"
     web = ROOT / "web"
     static_dir = dist if dist.exists() else web
     if static_dir.exists():
-        # Monter assets/ si présent
         assets_dir = static_dir / "assets"
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
-        # Servir index.html à la racine et fallback SPA
+
         @app.get("/")
         async def index():
             return FileResponse(static_dir / "index.html")
+
         @app.get("/{path:path}")
         async def spa_fallback(path: str):
+            if path.startswith("api/"):
+                raise HTTPException(404)
             fp = static_dir / path
             if fp.exists() and fp.is_file():
                 return FileResponse(fp)
-            if not path.startswith("api/"):
-                idx = static_dir / "index.html"
-                if idx.exists():
-                    return FileResponse(idx)
+            idx = static_dir / "index.html"
+            if idx.exists():
+                return FileResponse(idx)
             raise HTTPException(404)
 
 _mount_frontend()
