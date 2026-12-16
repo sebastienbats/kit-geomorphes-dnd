@@ -9,6 +9,7 @@ from collections import Counter
 import kit_extensions as K
 import dynamique as D
 import heraldique as H
+import chronique as C
 import rencontres_dyn as R
 from PIL import Image, ImageDraw, ImageFont
 W,Hh,M=1240,1750,90; PARCH=(240,230,205)
@@ -67,7 +68,6 @@ def page_charte():
     ico_crane(d,M+40,y0+165); d.text((M+160,y0+155),font=F(17),fill=(40,30,20),text="Donjon / nécropole")
     ico_peage(d,M+40,y0+205); d.text((M+160,y0+195),font=F(17),fill=(40,30,20),text="Péage — franc si drapeau blanc")
     p.y=y0+250
-    # CORRECTION : K.CHARTE → K.G.CHARTE
     for c in K.G.CHARTE: p.txt("• "+c,16)
     p.txt("Règle géomorphe : arêtes compatibles = même code (terrain, traversée) + paire dans matrice. Hex duché = 2×2 cases tactiques ; tuile DN/VI/CD → plan Intérieur (P22).",16)
     return p
@@ -122,6 +122,11 @@ def page_tables(tables_reg,fam_sit):
     pages.append(p); return pages
 def page_armorial(fiches):
     p=Page(); p.titre("Armorial & devises")
+    # CORRECTIF : générer les devises si absentes
+    rng=random.Random(42)
+    for f in fiches:
+        if "devise" not in f:
+            f["devise"]=C.devise(f,rng)
     for f in fiches:
         if not p.libre(150): break
         H.dessine_ecu(p.d,M+70,p.y+55,95,f["rgb"],f["charge"],f["teinte"])
