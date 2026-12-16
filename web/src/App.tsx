@@ -31,6 +31,7 @@ export default function App() {
   const [wid, setWid] = useState<string | null>(null);
   const [tab, setTab] = useState("carte");
   const [job, setJob] = useState<any>(null);
+  const [exportJobs, setExportJobs] = useState<Record<string, any>>({});
   const jobWidRef = useRef<string | null>(null);
 
   const refresh = useCallback(() => j("/api/worlds").then(setWorlds), []);
@@ -60,6 +61,28 @@ export default function App() {
     return () => clearInterval(t);
   }, [job?.job_id, job?.status, refresh]);
 
+  // Polling pour les jobs d'export (atlas/foundry)
+  useEffect(() => {
+    const active = Object.entries(exportJobs).filter(
+      ([, j]) => j && j.status !== "done" && j.status !== "error"
+    );
+    if (active.length === 0) return;
+
+    const t = setInterval(async () => {
+      const updates: Record<string, any> = {};
+      for (const [key, j] of active) {
+        try {
+          const s = await j_fetch("/api/jobs/" + j.job_id);
+          updates[key] = { ...j, ...s };
+        } catch (e) {
+          updates[key] = { ...j, status: "error", stage: "erreur réseau" };
+        }
+      }
+      setExportJobs((prev) => ({ ...prev, ...updates }));
+    }, 900);
+    return () => clearInterval(t);
+  }, [exportJobs]);
+
   const create = async (f: any) => {
     try {
       const r = await post("/api/worlds", f);
@@ -67,6 +90,21 @@ export default function App() {
       setJob({ ...r, status: "running", stage: "initialisation", pct: 0 });
     } catch (e) {
       console.error("Erreur création monde :", e);
+    }
+  };
+
+  const triggerExport = async (endpoint: string, key: string) => {
+    try {
+      const r = await post(`/api/worlds/${wid}/${endpoint}`);
+      setExportJobs((prev) => ({
+        ...prev,
+        [key]: { ...r, status: "running", stage: "en cours", pct: 0 },
+      }));
+    } catch (e) {
+      setExportJobs((prev) => ({
+        ...prev,
+        [key]: { status: "error", stage: "échec", pct: 0 },
+      }));
     }
   };
 
@@ -111,6 +149,25 @@ export default function App() {
               )}
             </div>
           )}
+          {Object.entries(exportJobs).map(([key, j]: any) => (
+            <div key={key} className="text-xs bg-stone-800 p-2 rounded">
+              {j.status === "error" ? (
+                <span className="text-red-400">❌ {key} : {j.stage}</span>
+              ) : j.status === "done" ? (
+                <span className="text-green-400">✅ {key} prêt</span>
+              ) : (
+                <>
+                  <span>⏳ {key} : {j.stage}</span>
+                  <div className="h-1 bg-stone-700 mt-1 rounded overflow-hidden">
+                    <div
+                      className="h-1 bg-amber-500 transition-all"
+                      style={{ width: (j.pct || 0) + "%" }}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          ))}
           <div className="space-y-2">
             {worlds.map((w) => (
               <button
@@ -192,10 +249,12 @@ function NewWorld({ onCreate }: any) {
 function Workspace({ wid, tab }: { wid: string; tab: string }) {
   const [W, setW] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
     setW(null);
+    setError(null);
     (async () => {
       try {
         const [meta, grid, monde, etats, fiches, ev, tables, quetes, bords] = await Promise.all(
@@ -203,9 +262,13 @@ function Workspace({ wid, tab }: { wid: string; tab: string }) {
             j(`/api/worlds/${wid}/data/${k}`).catch(() => null)
           )
         );
-        setW({ meta, grid, monde, etats, fiches, ev, tables, quetes, bords });
+        if (!meta) {
+          setError("Métadonnées indisponibles pour ce monde");
+        } else {
+          setW({ meta, grid, monde, etats, fiches, ev, tables, quetes, bords });
+        }
       } catch (e) {
-        console.error("Erreur chargement monde :", e);
+        setError("Erreur de chargement : " + String(e));
       } finally {
         setLoading(false);
       }
@@ -213,6 +276,7 @@ function Workspace({ wid, tab }: { wid: string; tab: string }) {
   }, [wid]);
 
   if (loading) return <div className="text-stone-400">chargement…</div>;
+  if (error) return <div className="text-red-400">❌ {error}</div>;
   if (!W || !W.meta) return <div className="text-red-400">Erreur : données du monde indisponibles</div>;
 
   const components: Record<string, any> = {
@@ -258,7 +322,6 @@ function Carte({ wid, W }: { wid: string; W: any }) {
   const pz = usePanZoom();
   const [catalog, setCatalog] = useState<any>({});
 
-  // Chargement du catalogue une seule fois
   useEffect(() => {
     j("/api/catalog")
       .then(setCatalog)
@@ -423,16 +486,26 @@ function Carte({ wid, W }: { wid: string; W: any }) {
 }
 
 // ---------------------------------------------------------------------------
-// Vue Intérieur (P22)
+// Vue Intérieur (P22) — avec gestion d'erreur sur l'image
 // ---------------------------------------------------------------------------
 function InterieurView({ wid, x, y }: { wid: string; x: number; y: number }) {
   const [sat, setSat] = useState(1);
+  const [err, setErr] = useState(false);
+  const src = `/api/worlds/${wid}/interieur/${x}/${y}?sat=${sat}`;
+
   return (
     <Card title={`Intérieur (${x},${y})`}>
-      <img
-        src={`/api/worlds/${wid}/interieur/${x}/${y}?sat=${sat}`}
-        className="rounded border border-stone-700"
-      />
+      {err ? (
+        <div className="text-red-400 text-xs">
+          Image indisponible — coordonnées hors limites ou tuile non ouvrable.
+        </div>
+      ) : (
+        <img
+          src={src}
+          className="rounded border border-stone-700"
+          onError={() => setErr(true)}
+        />
+      )}
       <label className="text-xs block mt-2">
         saturation{" "}
         <input
@@ -441,7 +514,10 @@ function InterieurView({ wid, x, y }: { wid: string; x: number; y: number }) {
           max={1}
           step={0.1}
           value={sat}
-          onChange={(e) => setSat(+e.target.value)}
+          onChange={(e) => {
+            setSat(+e.target.value);
+            setErr(false);
+          }}
           className="w-full"
         />
       </label>
@@ -603,21 +679,32 @@ function Quetes({ W }: { W: any }) {
 }
 
 // ---------------------------------------------------------------------------
-// Intérieur (sélecteur de coordonnées)
+// Intérieur (sélecteur de coordonnées) — avec parsing robuste
 // ---------------------------------------------------------------------------
 function Interieur({ wid, W }: { wid: string; W: any }) {
   const [c, setC] = useState("4,4");
-  const [x, y] = c.split(",").map(Number);
+  const parts = c.split(",").map(Number);
+  const xRaw = isNaN(parts[0]) ? 0 : parts[0];
+  const yRaw = isNaN(parts[1]) ? 0 : parts[1];
+  const w = W.meta?.w || 11;
+  const h = W.meta?.h || 8;
+  const x = Math.max(0, Math.min(xRaw, w - 1));
+  const y = Math.max(0, Math.min(yRaw, h - 1));
+
   return (
     <Card title="Ouvrir un plan Intérieur (P22)">
       <div className="text-xs space-y-2">
-        <input
-          value={c}
-          onChange={(e) => setC(e.target.value)}
-          placeholder="x,y"
-          className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-24"
-        />{" "}
-        (x,y)
+        <div className="flex items-center gap-2">
+          <input
+            value={c}
+            onChange={(e) => setC(e.target.value)}
+            placeholder="x,y"
+            className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-24"
+          />
+          <span className="text-stone-400">
+            (x,y) — grille {w}×{h}
+          </span>
+        </div>
         <InterieurView wid={wid} x={x} y={y} />
       </div>
     </Card>
@@ -625,7 +712,7 @@ function Interieur({ wid, W }: { wid: string; W: any }) {
 }
 
 // ---------------------------------------------------------------------------
-// Exports
+// Exports — avec déclenchement de jobs et suivi
 // ---------------------------------------------------------------------------
 function Exports({ wid }: { wid: string }) {
   const [msg, setMsg] = useState("");
