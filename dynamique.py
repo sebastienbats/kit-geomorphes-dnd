@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""MODE DYNAMIQUE — la chronique modifie la carte : péages détruits, routes déviées (A*), embargos, nouvelles routes, raids."""
+"""MODE DYNAMIQUE — la chronique modifie la carte : péages détruits, routes déviées (A*),
+embargos, nouvelles routes, raids. Exports PNG/an + GIF + MD.
+Correctif : bloc if/elif/else pour (col,wid) dans frame()."""
 import random, os, argparse, heapq
 import kit_extensions as K
 import heraldique as H
@@ -89,7 +91,13 @@ def frame(monde,base,marge,cell,an,ev_an,etats):
     img=base.copy(); d=ImageDraw.Draw(img)
     Cc=lambda x,y:(marge+x*cell+cell//2,marge+y*cell+cell//2)
     for r in monde["routes"]:
-        col,wid=(120,120,120),2 if r["etat"]=="detruite" else ((160,110,60),2) if r["etat"]=="piste" else ((122,74,31),5)
+        # CORRECTIF : bloc explicite au lieu du ternaire bogué
+        if r["etat"]=="detruite":
+            col,wid=(120,120,120),2
+        elif r["etat"]=="piste":
+            col,wid=(160,110,60),2
+        else:
+            col,wid=(122,74,31),5
         pts=[Cc(x,y) for x,y in r["pts"]]
         for i in range(len(pts)-1):
             if r["etat"]=="piste" and i%2: continue
@@ -98,13 +106,24 @@ def frame(monde,base,marge,cell,an,ev_an,etats):
             mx,my=pts[len(pts)//2]; d.ellipse([mx-4,my-4,mx+4,my+4],fill=(200,30,30))
     for p in monde["peages"]:
         px,py=Cc(p["x"],p["y"])
-        if p["etat"]=="detruit": d.rectangle([px-3,py-2,px+3,py+5],fill=(30,30,30)); d.arc([px-6,py-12,px+2,py-4],0,180,fill=(90,90,90),width=2)
-        elif p["etat"]=="ferme": d.rectangle([px-2,py-9,px+2,py+5],fill=(90,60,30)); d.line([(px-6,py-4),(px+6,py-4)],fill=(170,30,40),width=3)
-        else: d.rectangle([px-2,py-9,px+2,py+5],fill=(90,60,30)); d.polygon([(px+2,py-9),(px+11,py-6),(px+2,py-3)],fill=(240,240,235) if p["etat"]=="franc" else (170,30,40))
+        if p["etat"]=="detruit":
+            d.rectangle([px-3,py-2,px+3,py+5],fill=(30,30,30))
+            d.arc([px-6,py-12,px+2,py-4],0,180,fill=(90,90,90),width=2)
+        elif p["etat"]=="ferme":
+            d.rectangle([px-2,py-9,px+2,py+5],fill=(90,60,30))
+            d.line([(px-6,py-4),(px+6,py-4)],fill=(170,30,40),width=3)
+        else:
+            d.rectangle([px-2,py-9,px+2,py+5],fill=(90,60,30))
+            d.polygon([(px+2,py-9),(px+11,py-6),(px+2,py-3)],
+                      fill=(240,240,235) if p["etat"]=="franc" else (170,30,40))
     for an_,txt,typ,k,xy in ev_an:
         px,py=Cc(*xy)
-        if typ in ("guerre","bataille"): d.line([(px-8,py-8),(px+8,py+8)],fill=(170,30,40),width=3); d.line([(px+8,py-8),(px-8,py+8)],fill=(170,30,40),width=3)
-        elif typ=="pacte": d.ellipse([px-9,py-6,px+1,py+6],outline=(46,125,79),width=3); d.ellipse([px-1,py-6,px+9,py+6],outline=(46,125,79),width=3)
+        if typ in ("guerre","bataille"):
+            d.line([(px-8,py-8),(px+8,py+8)],fill=(170,30,40),width=3)
+            d.line([(px+8,py-8),(px-8,py+8)],fill=(170,30,40),width=3)
+        elif typ=="pacte":
+            d.ellipse([px-9,py-6,px+1,py+6],outline=(46,125,79),width=3)
+            d.ellipse([px-1,py-6,px+9,py+6],outline=(46,125,79),width=3)
     d.text((marge+4,4),"An %d"%an,fill=(30,30,30)); return img
 if __name__=="__main__":
     ap=argparse.ArgumentParser()
