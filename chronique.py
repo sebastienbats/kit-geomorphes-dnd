@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""CHRONIQUE POLITIQUE — devises + événements dérivés des frontières & péages."""
+"""CHRONIQUE POLITIQUE — devises + événements (guerres/alliances) dérivés des frontières & péages.
+CORRECTIF consolidé : format d'événement UNIFIÉ à 5 champs (an, txt, typ, pair, xy) +
+append_chronique tolérant (4 OU 5 champs)."""
 import random, os, argparse
 import kit_extensions as K
 import heraldique as H
 from PIL import ImageDraw
+
 DEV={"croissant":["La lune veille quand l'épée dort","Croître sous l'ombre","Argent de nuit, acier de jour"],
  "soleil":["Nul ne fait ombre au roi","Lumière passe tout","Un jour, un roi"],
  "loup":["La meute avant le loup","Mords sans aboyer","Qui hurle nous craint"],
@@ -27,6 +30,7 @@ DEV={"croissant":["La lune veille quand l'épée dort","Croître sous l'ombre","
  "sapin":["Vert même sous la neige","Droit dans le vent","Forêt nous garde"]}
 DEV_GEN=["Ni or ni peur","Ce qui fut sera","Par le fer et par le serment","La parole lie, l'épée délie"]
 def devise(f,rng): return rng.choice(DEV.get(f["charge"],DEV_GEN))
+
 def calcul_relations(bords,peages,rng):
     rel={}
     for x,y,dx,dy,r1,r2 in bords:
@@ -38,16 +42,19 @@ def calcul_relations(bords,peages,rng):
     for d in rel.values():
         d["commerce"]=d["peages"]; d["friction"]=max(0,d["front"]-2*d["peages"]); d["score"]=2*d["commerce"]-d["friction"]
     return rel
+
 def etat_initial(s,rng):
     if s>=4: return rng.choice(["alliee","cordiale"])
     if s>=2: return "cordiale"
     if s>=0: return "froide"
     return "hostile"
+
 def lieu_txt(d,rng):
     if d["peages_lieux"]:
         x,y,dx,dy,n=rng.choice(d["peages_lieux"]); return "péage de %s"%n
     return "marche de %s"%H.nom_compose(rng,H.LEX_A,["bourg","combe","lande"])
-def chronique(fiches,rel,ans,seed):
+
+def chronique(fiches,rel,ans,seed,caps=None):
     rng=random.Random(seed+99); ev=[]; etats={k:etat_initial(d["score"],rng) for k,d in rel.items()}
     for an in range(1,ans+1):
         for k,d in rel.items():
@@ -69,7 +76,14 @@ def chronique(fiches,rel,ans,seed):
             elif e=="alliee":
                 if r<.12: ev.append((an,"Mariage de %s et %s : serment renouvelé."%(A["capitale"],B["capitale"]),"mariage",k))
                 elif s<0 and r<.20: etats[k]="froide"; ev.append((an,"Querelle de chasse entre %s et %s ; le pacte vacille."%(A["nom"],B["nom"]),"querelle",k))
+    # === UNIFICATION DU FORMAT : 4-tuples -> 5-tuples (an, txt, typ, pair, xy) ===
+    def _coord(k):
+        if caps is None: return None
+        c=caps[k[0]] if k[0]<len(caps) else (caps[-1] if caps else None)
+        return tuple(c) if c is not None else None
+    ev=[(an,txt,typ,k,_coord(k)) for an,txt,typ,k in ev]
     return ev,etats
+
 def overlay_events(img,rel,etats,cell,marge):
     d=ImageDraw.Draw(img)
     for k,e in etats.items():
@@ -82,27 +96,37 @@ def overlay_events(img,rel,etats,cell,marge):
         elif e=="alliee":
             d.ellipse([px-9,py-6,px+1,py+6],outline=(46,125,79),width=3); d.ellipse([px-1,py-6,px+9,py+6],outline=(46,125,79),width=3)
     return img
+
 def append_chronique(md,fiches,rel,etats,ev):
-    L=["","## Devises & chronique","","| Royaume | Blason | Devise |","|---|---|---|"]
-    for f in fiches: L.append("| %s %s | %s | « %s » |"%(f["titre"],f["nom"],f["blason"],f["devise"]))
-    L+=["","### Relations","","| Paire | Frontière | Péages | Score | État final |","|---|---|---|---|---|"]
+    L=["","## Devises & chronique politique","","| Royaume | Blason | Devise |","|---|---|---|"]
+    for f in fiches: L.append("| %s %s | %s | « %s » |"%(f["titre"],f["nom"],f["blason"],f.get("devise","")))
+    L+=["","### Relations (commerce = péages partagés ; friction = frontière − 2×péages)","",
+        "| Paire | Frontière | Péages | Score | État final |","|---|---|---|---|---|"]
     for k,d in rel.items():
-        L.append("| %s ↔ %s | %d | %d | %+d | %s |"%(fiches[k[0]]["nom"],fiches[k[1]]["nom"],d["front"],d["peages"],d["score"],etats[k]))
-    L+=["","### Chronique","",""]+["- **An %d** — %s"%(an,txt) for an,txt,typ,k in ev]
+        L.append("| %s ↔ %s | %d | %d | %+d | %s |"%(fiches[k[0]]["nom"],fiches[k[1]]["nom"],d["front"],d["peages"],d["score"],etats.get(k,"—")))
+    L+=["","### Chronique","",""]
+    # === TOLÉRANT : accepte les formats 4 OU 5 champs ===
+    for e in ev:
+        an,txt=e[0],e[1]; L.append("- **An %d** — %s"%(an,txt))
     open(md,"a",encoding="utf-8").write("\n".join(L))
+
 if __name__=="__main__":
     ap=argparse.ArgumentParser()
-    ap.add_argument("--seed",type=int,default=None); ap.add_argument("--w",type=int,default=11); ap.add_argument("--h",type=int,default=8)
+    ap.add_argument("--seed",type=int,default=None)
+    ap.add_argument("--w",type=int,default=11); ap.add_argument("--h",type=int,default=8)
     ap.add_argument("--royaumes",type=int,default=5); ap.add_argument("--ans",type=int,default=20)
     ap.add_argument("--cell",type=int,default=72); ap.add_argument("--out",default="monde.png")
-    a=ap.parse_args(); seed=a.seed if a.seed is not None else random.randrange(10**6); rng=random.Random(seed+5)
+    a=ap.parse_args()
+    seed=a.seed if a.seed is not None else random.randrange(10**6)
+    rng=random.Random(seed+5)
     royaumes,fiches=H.royaumes_pour_politique(seed,a.royaumes)
     for f in fiches: f["devise"]=devise(f,rng)
     K.ROYAUMES=royaumes; K._ecu=H.dessine_ecu
     grid=K.G.generer(a.w,a.h,seed=seed); img=K.G.rendu_schema(grid,cell=a.cell)
     pol=K.calcul_politique(grid,seed,min(a.royaumes,len(royaumes))); bords,peages=K.bords_politique(grid,pol)
     K.overlay_politique(img,grid,pol,bords,peages,a.cell,K.MARGE_SCHEMA)
-    rel=calcul_relations(bords,peages,rng); ev,etats=chronique(fiches,rel,a.ans,seed)
+    rel=calcul_relations(bords,peages,rng)
+    ev,etats=chronique(fiches,rel,a.ans,seed,pol["caps"])   # <-- caps pour coord réelles
     overlay_events(img,rel,etats,a.cell,K.MARGE_SCHEMA); img.save(a.out)
     md=os.path.splitext(a.out)[0]+".md"; K.G.export_markdown(grid,seed,a.out,md)
     K.append_markdown(md,K.tables_rencontres(grid),pol,bords,peages); append_chronique(md,fiches,rel,etats,ev)
