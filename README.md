@@ -169,43 +169,43 @@ CMD ["uvicorn","server.app:app","--host","0.0.0.0","--port","8000"]
 
 ```bash
 # 1 · Carte tactique + exports PNG/MD
-python generateur_geomorphes.py --w 10 --h 8 --seed 42 --out carte.png
-python generateur_geomorphes.py --mode images --sheets-dir planches --export-tiles   # découpe par ID
+python3 generateur_geomorphes.py --w 10 --h 8 --seed 42 --out carte.png
+python3 generateur_geomorphes.py --mode images --sheets-dir planches --export-tiles   # découpe par ID
 
 # 2 · Politique + rencontres + export VTT
-python kit_extensions.py --w 10 --h 8 --seed 7 --politique --rencontres --vtt --out carte.png
+python3 kit_extensions.py --w 10 --h 8 --seed 7 --politique --rencontres --vtt --out carte.png
 
 # 3 · Héraldique
-python heraldique.py --sheet 12 --seed 3 --out blasons.png
-python heraldique.py --carte --seed 7 --royaumes 6 --out carte_nommee.png
+python3 heraldique.py --sheet 12 --seed 3 --out blasons.png
+python3 heraldique.py --carte --seed 7 --royaumes 6 --out carte_nommee.png
 
 # 4 · Chronique (devises + événements)
-python chronique.py --seed 7 --royaumes 5 --ans 20 --out monde.png
+python3 chronique.py --seed 7 --royaumes 5 --ans 20 --out monde.png
 
 # 5 · Mode dynamique (GIF année par année)
-python dynamique.py --seed 7 --royaumes 4 --ans 12 --out monde_dyn
+python3 dynamique.py --seed 7 --royaumes 4 --ans 12 --out monde_dyn
 
 # 6 · Rencontres jouables + voyage + rolltables
-python rencontres_dyn.py --seed 7 --ans 8 --export-tables --vtt --out dyn_jeu
-python rencontres_dyn.py --seed 7 --ans 8 --voyage "1,1>9,5"
+python3 rencontres_dyn.py --seed 7 --ans 8 --export-tables --vtt --out dyn_jeu
+python3 rencontres_dyn.py --seed 7 --ans 8 --voyage "1,1>9,5"
 
 # 7 · Atlas PDF prêt à jouer
-python atlas_pdf.py --seed 7 --ans 8 --royaumes 4 --out atlas.pdf --pages-dir pages/
+python3 atlas_pdf.py --seed 7 --ans 8 --royaumes 4 --out atlas.pdf --pages-dir pages/
 
 # 8 · Météo, poursuites navales, batailles urbaines
-python batailles_2.py --seed 7 --demo && python batailles_2.py --md dyn_jeu.md
+python3 batailles_2.py --seed 7 --demo && python batailles_2.py --md dyn_jeu.md
 
 # 9 · Échelle Intérieur (plan plongé v3.0) + audit
-python interieur.py --seed 3 --out donjon.png --md
-python interieur.py --batiment VI --sat 0.4 --out maison.png
-python interieur.py --profil caravanserai --out caravanserai.png
-python interieur.py --audit
+python3 interieur.py --seed 3 --out donjon.png --md
+python3 interieur.py --batiment VI --sat 0.4 --out maison.png
+python3 interieur.py --profil caravanserai --out caravanserai.png
+python3 interieur.py --audit
 
 # 10 · Quêtes branchées sur chronique & péages
-python quetes.py --seed 7 --ans 8 --n 6 --out quetes.md
+python3 quetes.py --seed 7 --ans 8 --n 6 --out quetes.md
 
 # 11 · Module Foundry natif
-python foundry_native.py --seed 7 --ans 8 --out foundry_geomorphes
+python3 foundry_native.py --seed 7 --ans 8 --out foundry_geomorphes
 ```
 
 ### Atelier web
@@ -327,7 +327,7 @@ P18 Underdark hex · P19 tuiles hex · P20 poursuite/météo · P21 bataille urb
 
 ## 🧪 Audit & reproductibilité
 
-- `python interieur.py --audit` (ou onglet **Audit** web) : codes inchangés, couverture des 23 architectures,
+- `python3 interieur.py --audit` (ou onglet **Audit** web) : codes inchangés, couverture des 23 architectures,
   pools de profils, génération de test → `COUVERTURE OK ✔`.
 - **Tout est seedé** : carte, politique, chronique, dynamique, rencontres, quêtes, atlas, blasons, intérieurs.
   Une même seed = un même monde de bout en bout ; l'UI permet de le rejouer à l'identique.
