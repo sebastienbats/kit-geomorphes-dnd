@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""HÉRALDIQUE — noms & blasons cohérents P17 (règle des teintes, blasons FR, noms style atlas).
-S'injecte dans kit_extensions (K.ROYAUMES / K._ecu)."""
+"""HÉRALDIQUE — noms & blasons cohérents P17 (règle des teintes, blasons FR, noms style atlas)."""
 import random, argparse, math, os
 from PIL import Image, ImageDraw
 TINCTURES={"or":(212,175,55),"argent":(235,235,230),"azur":(58,110,165),"gueules":(170,30,40),"sinople":(46,125,79),"sable":(45,45,50),"pourpre":(120,50,140)}
@@ -23,7 +22,8 @@ def _charge(d,cx,cy,s,emb,rgb,champ):
             ax,ay=math.cos(a*math.pi/4),math.sin(a*math.pi/4); d.line([(cx+ax*r*.7,cy+ay*r*.7),(cx+ax*r*1.15,cy+ay*r*1.15)],fill=rgb,width=2)
     elif emb=="loup":
         d.ellipse([cx-r*.7,cy-r*.3,cx+r*.7,cy+r*.8],fill=rgb)
-        d.polygon([(cx-r*.6,cy-r*.2),(cx-r*.3,cy-r*.9),(cx-r*.05,cy-r*.2)],fill=rgb); d.polygon([(cx+r*.05,cy-r*.2),(cx+r*.35,cy-r*.9),(cx+r*.6,cy-r*.2)],fill=rgb)
+        d.polygon([(cx-r*.6,cy-r*.2),(cx-r*.3,cy-r*.9),(cx-r*.05,cy-r*.2)],fill=rgb)
+        d.polygon([(cx+r*.05,cy-r*.2),(cx+r*.35,cy-r*.9),(cx+r*.6,cy-r*.2)],fill=rgb)
     elif emb in ("chene","sapin"):
         if emb=="chene": d.ellipse([cx-r*.8,cy-r,cx+r*.8,cy+r*.3],fill=rgb)
         else: d.polygon([(cx,cy-r),(cx-r*.7,cy+r*.4),(cx+r*.7,cy+r*.4)],fill=rgb)
@@ -33,7 +33,10 @@ def _charge(d,cx,cy,s,emb,rgb,champ):
         d.rectangle([cx-r*.4,cy-r*.5,cx+r*.4,cy+r*.8],fill=rgb)
         for i in (-1,0,1): d.rectangle([cx+i*r*.3-r*.12,cy-r*.9,cx+i*r*.3+r*.12,cy-r*.5],fill=rgb)
     elif emb=="aigle":
-        d.ellipse([cx-r*.3,cy-r*.4,cx+r*.3,cy+r*.6],fill=rgb); d.polygon([(cx-r*.3,cy),(cx-r,cy-r*.8),(cx-r*.2,cy-r*.3)],fill=rgb); d.polygon([(cx+r*.3,cy),(cx+r,cy-r*.8),(cx+r*.2,cy-r*.3)],fill=rgb); d.ellipse([cx-r*.15,cy-r*.7,cx+r*.15,cy-r*.4],fill=rgb)
+        d.ellipse([cx-r*.3,cy-r*.4,cx+r*.3,cy+r*.6],fill=rgb)
+        d.polygon([(cx-r*.3,cy),(cx-r,cy-r*.8),(cx-r*.2,cy-r*.3)],fill=rgb)
+        d.polygon([(cx+r*.3,cy),(cx+r,cy-r*.8),(cx+r*.2,cy-r*.3)],fill=rgb)
+        d.ellipse([cx-r*.15,cy-r*.7,cx+r*.15,cy-r*.4],fill=rgb)
     elif emb=="lion": d.ellipse([cx-r*.7,cy-r*.2,cx+r*.5,cy+r*.6],fill=rgb); d.ellipse([cx+r*.4,cy-r*.5,cx+r*.9,cy],fill=rgb); d.arc([cx-r*1.1,cy-r*.6,cx-r*.3,cy+r*.2],90,270,fill=rgb,width=3)
     elif emb=="rose":
         for a in range(5):
@@ -75,4 +78,44 @@ CANON=[{"nom":"Valbois","titre":"Duché de","capitale":"Argenfort","champ":"or",
  {"nom":"Zephir","titre":"Sultanat de","capitale":"Soleilport","champ":"gueules","charge":"soleil","teinte":"or","blason":"De gueules au soleil d'or","rgb":TINCTURES["gueules"]},
  {"nom":"Nord","titre":"Jarldoms du","capitale":"Loupgris","champ":"argent","charge":"loup","teinte":"sable","blason":"D'argent au loup de sable","rgb":TINCTURES["argent"]},
  {"nom":"Canopee","titre":"Empire de la","capitale":"Vertefeu","champ":"or","charge":"dragon","teinte":"sinople","blason":"D'or au dragon de sinople","rgb":TINCTURES["or"]},
- {"nom":"VillesLibres","titre":"Villes libres du","capitale":"Tourfranche","champ":"or","charge":"tour","teinte":"sable","blason":"D'or
+ {"nom":"VillesLibres","titre":"Villes libres du","capitale":"Tourfranche","champ":"or","charge":"tour","teinte":"sable","blason":"D'or à la tour de sable","rgb":TINCTURES["or"]}]
+def royaumes_pour_politique(seed,n=6):
+    rng=random.Random((seed or 0)+7); out=list(CANON); ex={r["nom"] for r in out}
+    while len(out)<n:
+        r=genere_realm(rng,ex); ex.add(r["nom"]); out.append(r)
+    return [(r["nom"],r["charge"],r["rgb"]) for r in out],out
+def feuille_blasons(realmes,out):
+    n=len(realmes); cols=4; rows=(n+cols-1)//cols; CW,CH=260,300
+    img=Image.new("RGB",(cols*CW,rows*CH),(240,230,205)); d=ImageDraw.Draw(img)
+    for i,r in enumerate(realmes):
+        x,y=(i%cols)*CW,(i//cols)*CH
+        d.rectangle([x+8,y+8,x+CW-8,y+CH-8],outline=(120,100,70),width=2)
+        dessine_ecu(d,x+CW//2,y+110,130,r["rgb"],r["charge"],r["teinte"])
+        d.text((x+20,y+200),"%s %s"%(r["titre"],r["nom"]),fill=(40,30,20))
+        d.text((x+20,y+225),r["blason"],fill=(70,60,45)); d.text((x+20,y+250),"cap. %s"%r["capitale"],fill=(70,60,45))
+    img.save(out); return img
+if __name__=="__main__":
+    ap=argparse.ArgumentParser()
+    ap.add_argument("--sheet",type=int,default=0); ap.add_argument("--carte",action="store_true")
+    ap.add_argument("--seed",type=int,default=None); ap.add_argument("--royaumes",type=int,default=6)
+    ap.add_argument("--w",type=int,default=10); ap.add_argument("--h",type=int,default=8)
+    ap.add_argument("--cell",type=int,default=72); ap.add_argument("--out",default="heraut.png")
+    a=ap.parse_args(); seed=a.seed if a.seed is not None else random.randrange(10**6); rng=random.Random(seed)
+    if a.sheet:
+        ex={r["nom"] for r in CANON}; gen=[genere_realm(rng,ex) for _ in range(a.sheet)]
+        feuille_blasons(CANON+gen,a.out); md=os.path.splitext(a.out)[0]+".md"
+        open(md,"w",encoding="utf-8").write("# Armorial (seed %s)\n\n"%seed+"\n".join(
+            "- **%s %s** — %s, cap. %s"%(r["titre"],r["nom"],r["blason"],r["capitale"]) for r in CANON+gen))
+        print("feuille=%s md=%s"%(a.out,md))
+    if a.carte:
+        import kit_extensions as K
+        royaumes,fiches=royaumes_pour_politique(seed,a.royaumes); K.ROYAUMES=royaumes; K._ecu=dessine_ecu
+        grid=K.G.generer(a.w,a.h,seed=seed); img=K.G.rendu_schema(grid,cell=a.cell)
+        pol=K.calcul_politique(grid,seed,min(a.royaumes,len(royaumes))); bords,peages=K.bords_politique(grid,pol)
+        K.overlay_politique(img,grid,pol,bords,peages,a.cell,K.MARGE_SCHEMA); img.save(a.out)
+        md=os.path.splitext(a.out)[0]+".md"; K.G.export_markdown(grid,seed,a.out,md)
+        K.append_markdown(md,K.tables_rencontres(grid),pol,bords,peages)
+        open(md,"a",encoding="utf-8").write("\n## Armorial du monde (seed %d)\n\n"%seed+"\n".join(
+            "- **%s %s** — %s, cap. %s"%(fiches[i]["titre"],fiches[i]["nom"],fiches[i]["blason"],fiches[i]["capitale"])
+            for i in range(len(pol["caps"]))))
+        print("carte=%s md=%s"%(a.out,md))
