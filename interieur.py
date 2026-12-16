@@ -9,7 +9,7 @@ Charte stricte appliquée au moteur de tuiles :
   * objets verticaux SYMBOLISÉS À PLAT : cercle, carré, silhouette, empreinte
   * accents teintés DÉSATURABLES (--sat 0..1)
   * CODES & RACCORDS INCHANGÉS : (terrain, traversée) = DN / DN:k ; même matrice, mêmes rotations
-  * génération : backtracking + MRV avec contraintes sur les 4 voisins assignés (correctif consolidé)
+  * génération : backtracking + MRV avec contraintes sur les 4 voisins assignés
 Chaîne d'échelles : continent(100 km/hex) → royaume(25 km) → duché(5 km) → tactique(25 m) → INTÉRIEUR(2 m)
 CLI : python interieur.py --seed 3 --out donjon.png --md
       python interieur.py --batiment VI --sat 0.4 --out maison.png
@@ -46,7 +46,7 @@ def rot_uv(u,v,k):
     return u,v
 
 # ---------------------------------------------------------------------------
-# 1) Catalogue procédural (30 tuiles, 26+ objets, teintes par profil)
+# 1) Catalogue procédural (30 tuiles, objets à plat, teintes par profil)
 # ---------------------------------------------------------------------------
 W_="DN"; K_="DN:k"
 def TI(tid,nom,H,D,B,Gg,objets,teinte=(235,232,220)):
@@ -382,9 +382,9 @@ def export_md(path,grid,seed,sat,prof=None):
     for nom,ref,p in INVENTAIRE: L.append("| %s | %s | %s |"%(nom,ref,p))
     L+=["\n## Catalogue Intérieur\n","| ID | Nom | H | B | G | D | Objets |","|---|"+"---|"*7]
     for t in CATALOGUE_INT:
-        H,D,B,Gg=t["edges"]
+        eH,eD,eB,eG=t["edges"]                      # noms sans collision avec le module G
         f=lambda e:"%s%s"%(e[0],(":"+e[1]) if e[1] else "")
-        L.append("| %s | %s | %s | %s | %s | %s | %s |"%(t["id"],t["nom"],f(H),f(B),f(G),f(Gg),
+        L.append("| %s | %s | %s | %s | %s | %s | %s |"%(t["id"],t["nom"],f(eH),f(eB),f(eG),f(eD),
                  ", ".join(o[0] for o in t["objets"]) or "—"))
     L+=["\n## Grille\n","| "+" | ".join("x%d"%x for x in range(len(grid[0])))+" |","|"+"---|"*len(grid[0])]
     for y,row in enumerate(grid):
