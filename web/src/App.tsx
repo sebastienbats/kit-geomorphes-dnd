@@ -1,11 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { j, post, rotEdges } from "./api";
 
 const CELL = 72;
 const MARG = 12;
 
+// ---------------------------------------------------------------------------
+// Composants UI de base
+// ---------------------------------------------------------------------------
 const Btn = ({ className = "", children, ...props }: any) => (
-  <button {...props} className={`px-3 py-1.5 rounded bg-amber-700 hover:bg-amber-600 text-sm ${className}`}>
+  <button
+    {...props}
+    className={`px-3 py-1.5 rounded bg-amber-700 hover:bg-amber-600 text-sm ${className}`}
+  >
     {children}
   </button>
 );
@@ -17,6 +23,9 @@ const Card = ({ title, children }: any) => (
   </div>
 );
 
+// ---------------------------------------------------------------------------
+// App principal
+// ---------------------------------------------------------------------------
 export default function App() {
   const [worlds, setWorlds] = useState<any[]>([]);
   const [wid, setWid] = useState<string | null>(null);
@@ -24,30 +33,41 @@ export default function App() {
   const [job, setJob] = useState<any>(null);
   const jobWidRef = useRef<string | null>(null);
 
-  const refresh = () => j("/api/worlds").then(setWorlds);
+  const refresh = useCallback(() => j("/api/worlds").then(setWorlds), []);
 
   useEffect(() => {
     refresh();
-  }, []);
+  }, [refresh]);
 
+  // CORRECTIF ANTI-POLLING INFINI : dépend de job_id et job.status, pas de l'objet entier
   useEffect(() => {
-    if (!job) return;
+    if (!job || !job.job_id) return;
+    if (job.status === "done" || job.status === "error") return;
+
     const t = setInterval(async () => {
-      const s = await j("/api/jobs/" + job.job_id);
-      setJob({ ...job, ...s });
-      if (s.status === "done" || s.status === "error") {
+      try {
+        const s = await j("/api/jobs/" + job.job_id);
+        setJob((prev: any) => (prev ? { ...prev, ...s } : s));
+        if (s.status === "done" || s.status === "error") {
+          clearInterval(t);
+          refresh();
+          if (s.status === "done" && jobWidRef.current) setWid(jobWidRef.current);
+        }
+      } catch (e) {
         clearInterval(t);
-        refresh();
-        if (s.status === "done" && jobWidRef.current) setWid(jobWidRef.current);
       }
     }, 900);
     return () => clearInterval(t);
-  }, [job]);
+  }, [job?.job_id, job?.status, refresh]);
 
   const create = async (f: any) => {
-    const r = await post("/api/worlds", f);
-    jobWidRef.current = r.world_id;
-    setJob({ ...r, status: "running", stage: "initialisation", pct: 0 });
+    try {
+      const r = await post("/api/worlds", f);
+      jobWidRef.current = r.world_id;
+      setJob({ ...r, status: "running", stage: "initialisation", pct: 0 });
+    } catch (e) {
+      console.error("Erreur création monde :", e);
+    }
   };
 
   return (
@@ -59,13 +79,17 @@ export default function App() {
             <button
               key={t}
               onClick={() => setTab(t)}
-              className={`px-3 py-1 rounded text-sm ${tab === t ? "bg-amber-700" : "hover:bg-stone-800"}`}
+              className={`px-3 py-1 rounded text-sm ${
+                tab === t ? "bg-amber-700" : "hover:bg-stone-800"
+              }`}
             >
               {t}
             </button>
           ))}
         </nav>
-        <span className="ml-auto text-xs text-stone-400">{wid ? "monde " + wid.slice(0, 6) : ""}</span>
+        <span className="ml-auto text-xs text-stone-400">
+          {wid ? "monde " + wid.slice(0, 6) : ""}
+        </span>
       </header>
       <div className="flex flex-1 overflow-hidden">
         <aside className="w-64 border-r border-stone-700 p-3 overflow-y-auto space-y-3">
@@ -73,12 +97,15 @@ export default function App() {
           {job && typeof job === "object" && job.status && (
             <div className="text-xs bg-stone-800 p-2 rounded">
               {job.status === "error" ? (
-                "❌ " + job.stage
+                <span className="text-red-400">❌ {job.stage}</span>
               ) : (
                 <>
-                  ⏳ {job.stage}
-                  <div className="h-1 bg-stone-700 mt-1">
-                    <div className="h-1 bg-amber-500" style={{ width: job.pct + "%" }} />
+                  <span>⏳ {job.stage}</span>
+                  <div className="h-1 bg-stone-700 mt-1 rounded overflow-hidden">
+                    <div
+                      className="h-1 bg-amber-500 transition-all"
+                      style={{ width: (job.pct || 0) + "%" }}
+                    />
                   </div>
                 </>
               )}
@@ -93,10 +120,19 @@ export default function App() {
                   setTab("carte");
                 }}
                 className={`w-full text-left p-2 rounded border ${
-                  wid === w.id ? "border-amber-500 bg-stone-800" : "border-stone-700 hover:bg-stone-800"
+                  wid === w.id
+                    ? "border-amber-500 bg-stone-800"
+                    : "border-stone-700 hover:bg-stone-800"
                 }`}
               >
-                <img src={`/api/worlds/${w.id}/map.png`} className="w-full rounded mb-1" loading="lazy" />
+                <img
+                  src={`/api/worlds/${w.id}/map.png`}
+                  className="w-full rounded mb-1"
+                  loading="lazy"
+                  onError={(e) => {
+                    (e.target as HTMLImageElement).style.display = "none";
+                  }}
+                />
                 <div className="text-xs">
                   {w.name} · seed {w.seed}
                 </div>
@@ -105,13 +141,18 @@ export default function App() {
           </div>
         </aside>
         <main className="flex-1 overflow-auto p-4">
-          {wid ? <Workspace wid={wid} tab={tab} /> : <div className="text-stone-400">Créez ou sélectionnez un monde…</div>}
+          {wid ? <Workspace wid={wid} tab={tab} /> : (
+            <div className="text-stone-400 text-lg">Créez ou sélectionnez un monde…</div>
+          )}
         </main>
       </div>
     </div>
   );
 }
 
+// ---------------------------------------------------------------------------
+// Formulaire de création
+// ---------------------------------------------------------------------------
 function NewWorld({ onCreate }: any) {
   const [f, setF] = useState({ seed: "", w: 11, h: 8, royaumes: 4, ans: 8 });
   return (
@@ -145,19 +186,35 @@ function NewWorld({ onCreate }: any) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Workspace : routeur d'onglets
+// ---------------------------------------------------------------------------
 function Workspace({ wid, tab }: { wid: string; tab: string }) {
   const [W, setW] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
   useEffect(() => {
+    setLoading(true);
+    setW(null);
     (async () => {
-      const [meta, grid, monde, etats, fiches, ev, tables, quetes, bords] = await Promise.all(
-        ["meta", "grid", "monde", "etats", "fiches", "ev", "tables", "quetes", "bords"].map((k) =>
-          j(`/api/worlds/${wid}/data/${k}`).catch(() => null)
-        )
-      );
-      setW({ meta, grid, monde, etats, fiches, ev, tables, quetes, bords });
+      try {
+        const [meta, grid, monde, etats, fiches, ev, tables, quetes, bords] = await Promise.all(
+          ["meta", "grid", "monde", "etats", "fiches", "ev", "tables", "quetes", "bords"].map((k) =>
+            j(`/api/worlds/${wid}/data/${k}`).catch(() => null)
+          )
+        );
+        setW({ meta, grid, monde, etats, fiches, ev, tables, quetes, bords });
+      } catch (e) {
+        console.error("Erreur chargement monde :", e);
+      } finally {
+        setLoading(false);
+      }
     })();
   }, [wid]);
-  if (!W || !W.meta) return <div>chargement…</div>;
+
+  if (loading) return <div className="text-stone-400">chargement…</div>;
+  if (!W || !W.meta) return <div className="text-red-400">Erreur : données du monde indisponibles</div>;
+
   const components: Record<string, any> = {
     carte: <Carte wid={wid} W={W} />,
     dynamique: <Dynamique wid={wid} W={W} />,
@@ -171,6 +228,9 @@ function Workspace({ wid, tab }: { wid: string; tab: string }) {
   return components[tab] || null;
 }
 
+// ---------------------------------------------------------------------------
+// Pan/Zoom maison
+// ---------------------------------------------------------------------------
 function usePanZoom() {
   const [v, setV] = useState({ s: 1, x: 0, y: 0 });
   const drag = useRef<any>(null);
@@ -187,33 +247,37 @@ function usePanZoom() {
   return { v, setV, onWheel, down, move, up };
 }
 
+// ---------------------------------------------------------------------------
+// Carte interactive
+// ---------------------------------------------------------------------------
 function Carte({ wid, W }: { wid: string; W: any }) {
   const [sel, setSel] = useState<any>(null);
   const [cal, setCal] = useState({ bords: true, peages: true, quetes: true });
   const [insp, setInsp] = useState<any>(null);
   const [int, setTabInt] = useState<any>(null);
   const pz = usePanZoom();
+  const [catalog, setCatalog] = useState<any>({});
+
+  // Chargement du catalogue une seule fois
+  useEffect(() => {
+    j("/api/catalog")
+      .then(setCatalog)
+      .catch(() => {});
+  }, []);
+
   const w = W.meta.w;
   const h = W.meta.h;
   const IW = w * CELL + 2 * MARG;
   const IH = h * CELL + 2 * MARG;
-  const CATCACHE: any = {};
-  fetch("/api/catalog")
-    .then((r) => r.json())
-    .then((d) => Object.assign(CATCACHE, d))
-    .catch(() => {});
 
   const click = (x: number, y: number) => {
     const [id, k] = W.grid[y][x];
-    const e = rotEdges(CATCACHE[id]?.edges || [], k);
+    const e = rotEdges(catalog[id]?.edges || [], k);
     setSel({ x, y, id, k, e });
-    fetch(`/api/worlds/${wid}/tables/local?x=${x}&y=${y}`)
-      .then((r) => r.json())
-      .then((t) =>
-        fetch(`/api/worlds/${wid}/bataille?tid=${id}`)
-          .then((r) => r.json())
-          .then((b) => setInsp({ t, b }))
-      );
+    Promise.all([
+      fetch(`/api/worlds/${wid}/tables/local?x=${x}&y=${y}`).then((r) => r.json()).catch(() => null),
+      fetch(`/api/worlds/${wid}/bataille?tid=${id}`).then((r) => r.json()).catch(() => null),
+    ]).then(([t, b]) => setInsp({ t, b }));
   };
 
   return (
@@ -235,12 +299,16 @@ function Carte({ wid, W }: { wid: string; W: any }) {
             position: "relative",
           }}
         >
-          <img src={`/api/worlds/${wid}/map.png`} style={{ position: "absolute", inset: 0 }} draggable={false} />
+          <img
+            src={`/api/worlds/${wid}/map.png`}
+            style={{ position: "absolute", inset: 0 }}
+            draggable={false}
+          />
           <svg width={IW} height={IH} style={{ position: "absolute", inset: 0 }}>
             {cal.bords &&
               W.bords?.map((b: any, i: number) => (
                 <line
-                  key={i}
+                  key={"b" + i}
                   x1={MARG + (b[0] + (b[2] ? 1 : 0.5)) * CELL}
                   y1={MARG + (b[1] + (b[3] ? 1 : 0.5)) * CELL}
                   x2={MARG + (b[0] + (b[2] ? 1 : 0.5)) * CELL + (b[2] ? 0 : CELL)}
@@ -253,21 +321,44 @@ function Carte({ wid, W }: { wid: string; W: any }) {
             {cal.peages &&
               W.monde?.peages?.map((p: any, i: number) => (
                 <circle
-                  key={i}
+                  key={"p" + i}
                   cx={MARG + p.x * CELL + CELL / 2}
                   cy={MARG + p.y * CELL + CELL / 2}
                   r={6}
-                  fill={p.etat === "detruit" ? "#111" : p.etat === "ferme" ? "#dc2626" : p.etat === "franc" ? "#fff" : "#b45309"}
+                  fill={
+                    p.etat === "detruit"
+                      ? "#111"
+                      : p.etat === "ferme"
+                      ? "#dc2626"
+                      : p.etat === "franc"
+                      ? "#fff"
+                      : "#b45309"
+                  }
                   stroke="#000"
                 />
               ))}
             {cal.quetes &&
               W.quetes?.map((q: any, i: number) => (
-                <text key={i} x={MARG + q.coord[0] * CELL + 8} y={MARG + q.coord[1] * CELL + 20} fontSize={18}>
+                <text
+                  key={"q" + i}
+                  x={MARG + q.coord[0] * CELL + 8}
+                  y={MARG + q.coord[1] * CELL + 20}
+                  fontSize={18}
+                >
                   📍
                 </text>
               ))}
-            {sel && <rect x={MARG + sel.x * CELL} y={MARG + sel.y * CELL} width={CELL} height={CELL} fill="none" stroke="#fbbf24" strokeWidth={3} />}
+            {sel && (
+              <rect
+                x={MARG + sel.x * CELL}
+                y={MARG + sel.y * CELL}
+                width={CELL}
+                height={CELL}
+                fill="none"
+                stroke="#fbbf24"
+                strokeWidth={3}
+              />
+            )}
             {W.grid.map((row: any, y: number) =>
               row.map((_: any, x: number) => (
                 <rect
@@ -303,16 +394,25 @@ function Carte({ wid, W }: { wid: string; W: any }) {
         {sel && (
           <Card title={`Tuile ${sel.id} · r${sel.k}`}>
             <div className="text-xs space-y-1">
-              <div>Codes H/B/G/D : {sel.e.map((e: any) => e[0] + (e[1] ? ":" + e[1] : "")).join(" | ")}</div>
+              <div>
+                Codes H/B/G/D :{" "}
+                {sel.e.map((e: any) => e[0] + (e[1] ? ":" + e[1] : "")).join(" | ")}
+              </div>
               {insp && (
                 <>
                   <div>
                     <b>Rencontres locales :</b> {insp.t?.length || 0} entrées d20
                   </div>
-                  {insp.b?.panneau && <div className="text-rose-400">⚔ {insp.b.panneau} — {insp.b.modifs}</div>}
+                  {insp.b?.panneau && (
+                    <div className="text-rose-400">
+                      ⚔ {insp.b.panneau} — {insp.b.modifs}
+                    </div>
+                  )}
                 </>
               )}
-              <Btn onClick={() => setTabInt({ x: sel.x, y: sel.y })}>Ouvrir l'Intérieur (P22)</Btn>
+              <Btn onClick={() => setTabInt({ x: sel.x, y: sel.y })}>
+                Ouvrir l'Intérieur (P22)
+              </Btn>
             </div>
           </Card>
         )}
@@ -322,19 +422,36 @@ function Carte({ wid, W }: { wid: string; W: any }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Vue Intérieur (P22)
+// ---------------------------------------------------------------------------
 function InterieurView({ wid, x, y }: { wid: string; x: number; y: number }) {
   const [sat, setSat] = useState(1);
   return (
     <Card title={`Intérieur (${x},${y})`}>
-      <img src={`/api/worlds/${wid}/interieur/${x}/${y}?sat=${sat}`} className="rounded border border-stone-700" />
-      <label className="text-xs">
+      <img
+        src={`/api/worlds/${wid}/interieur/${x}/${y}?sat=${sat}`}
+        className="rounded border border-stone-700"
+      />
+      <label className="text-xs block mt-2">
         saturation{" "}
-        <input type="range" min={0} max={1} step={0.1} value={sat} onChange={(e) => setSat(+e.target.value)} />
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.1}
+          value={sat}
+          onChange={(e) => setSat(+e.target.value)}
+          className="w-full"
+        />
       </label>
     </Card>
   );
 }
 
+// ---------------------------------------------------------------------------
+// Dynamique (timeline année par année)
+// ---------------------------------------------------------------------------
 function Dynamique({ wid, W }: { wid: string; W: any }) {
   const [an, setAn] = useState(W.meta.ans);
   const evs = W.ev?.filter((e: any) => e[0] === an) || [];
@@ -349,13 +466,21 @@ function Dynamique({ wid, W }: { wid: string; W: any }) {
           onChange={(e) => setAn(+e.target.value)}
           className="w-full"
         />
-        <img src={`/api/worlds/${wid}/map.png?an=${an}`} className="rounded border border-stone-700 mt-2" />
+        <img
+          src={`/api/worlds/${wid}/map.png?an=${an}`}
+          className="rounded border border-stone-700 mt-2"
+          onError={(e) => {
+            (e.target as HTMLImageElement).src = `/api/worlds/${wid}/map.png`;
+          }}
+        />
       </Card>
       <Card title="Événements de l'année">
         <ul className="text-xs space-y-1">
-          {evs.map((e: any, i: number) => (
-            <li key={i}>• {e[1]}</li>
-          ))}
+          {evs.length === 0 ? (
+            <li className="text-stone-500">Aucun événement cette année.</li>
+          ) : (
+            evs.map((e: any, i: number) => <li key={i}>• {e[1]}</li>)
+          )}
         </ul>
       </Card>
       <Card title="GIF complet">
@@ -365,17 +490,23 @@ function Dynamique({ wid, W }: { wid: string; W: any }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Rencontres + simulateur de voyage
+// ---------------------------------------------------------------------------
 function Rencontres({ wid, W }: { wid: string; W: any }) {
   const [dep, setDep] = useState("0,0");
   const [arr, setArr] = useState("5,5");
   const [jr, setJr] = useState<any>(null);
+  const tables = W.tables?.tables || {};
+  const famSit = W.tables?.fam_sit || {};
+
   return (
     <div className="grid grid-cols-2 gap-4">
       <div className="space-y-3">
-        {Object.entries(W.tables?.tables || {}).map(([f, tab]: any) => (
+        {Object.entries(tables).map(([f, tab]: any) => (
           <details key={f} className="bg-stone-800 rounded p-2 text-xs">
-            <summary className="text-amber-400">
-              {f} {W.tables.fam_sit[f]?.length ? "[" + W.tables.fam_sit[f].join(",") + "]" : ""}
+            <summary className="text-amber-400 cursor-pointer">
+              {f} {famSit[f]?.length ? "[" + famSit[f].join(",") + "]" : ""}
             </summary>
             <table className="w-full mt-1">
               <tbody>
@@ -397,26 +528,33 @@ function Rencontres({ wid, W }: { wid: string; W: any }) {
       </div>
       <Card title="Simulateur de voyage">
         <div className="space-y-2 text-xs">
-          <input
-            value={dep}
-            onChange={(e) => setDep(e.target.value)}
-            className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-24"
-          />{" "}
-          →{" "}
-          <input
-            value={arr}
-            onChange={(e) => setArr(e.target.value)}
-            className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-24"
-          />
+          <div className="flex items-center gap-2">
+            <input
+              value={dep}
+              onChange={(e) => setDep(e.target.value)}
+              placeholder="x,y départ"
+              className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-24"
+            />
+            <span>→</span>
+            <input
+              value={arr}
+              onChange={(e) => setArr(e.target.value)}
+              placeholder="x,y arrivée"
+              className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-24"
+            />
+          </div>
           <Btn
-            onClick={async () =>
-              setJr(
-                await post(`/api/worlds/${wid}/voyage`, {
+            onClick={async () => {
+              try {
+                const res = await post(`/api/worlds/${wid}/voyage`, {
                   dep: dep.split(",").map(Number),
                   arr: arr.split(",").map(Number),
-                })
-              )
-            }
+                });
+                setJr(res);
+              } catch (e) {
+                console.error("Erreur voyage :", e);
+              }
+            }}
           >
             Voyager 🎲
           </Btn>
@@ -436,10 +574,16 @@ function Rencontres({ wid, W }: { wid: string; W: any }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Quêtes
+// ---------------------------------------------------------------------------
 function Quetes({ W }: { W: any }) {
+  if (!W.quetes || W.quetes.length === 0) {
+    return <div className="text-stone-400">Aucune quête générée pour ce monde.</div>;
+  }
   return (
     <div className="grid grid-cols-2 gap-4">
-      {W.quetes?.map((q: any) => (
+      {W.quetes.map((q: any) => (
         <Card key={q.id} title={`${q.id} — ${q.titre} (${q.reward} po)`}>
           <div className="text-xs space-y-1">
             <i>{q.accroche}</i>
@@ -458,6 +602,9 @@ function Quetes({ W }: { W: any }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Intérieur (sélecteur de coordonnées)
+// ---------------------------------------------------------------------------
 function Interieur({ wid, W }: { wid: string; W: any }) {
   const [c, setC] = useState("4,4");
   const [x, y] = c.split(",").map(Number);
@@ -467,6 +614,7 @@ function Interieur({ wid, W }: { wid: string; W: any }) {
         <input
           value={c}
           onChange={(e) => setC(e.target.value)}
+          placeholder="x,y"
           className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-24"
         />{" "}
         (x,y)
@@ -476,34 +624,65 @@ function Interieur({ wid, W }: { wid: string; W: any }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Exports
+// ---------------------------------------------------------------------------
 function Exports({ wid }: { wid: string }) {
   const [msg, setMsg] = useState("");
   const run = async (p: string) => {
     setMsg("⏳ " + p);
-    const r = await post(`/api/worlds/${wid}/${p}`);
-    setMsg("job " + r.job_id);
+    try {
+      const r = await post(`/api/worlds/${wid}/${p}`);
+      setMsg("job " + r.job_id);
+    } catch (e) {
+      setMsg("❌ " + p);
+    }
   };
   return (
     <Card title="Exports du monde">
       <div className="flex flex-wrap gap-2 text-xs">
         <Btn onClick={() => run("atlas")}>Atlas PDF</Btn>
         <Btn onClick={() => run("foundry")}>Module Foundry (.zip)</Btn>
-        <a className="px-3 py-1.5 rounded bg-stone-700" href={`/api/worlds/${wid}/atlas.pdf`}>
+        <a
+          className="px-3 py-1.5 rounded bg-stone-700 hover:bg-stone-600"
+          href={`/api/worlds/${wid}/atlas.pdf`}
+          target="_blank"
+        >
           atlas.pdf
         </a>
-        <a className="px-3 py-1.5 rounded bg-stone-700" href={`/api/worlds/${wid}/foundry.zip`}>
+        <a
+          className="px-3 py-1.5 rounded bg-stone-700 hover:bg-stone-600"
+          href={`/api/worlds/${wid}/foundry.zip`}
+          target="_blank"
+        >
           foundry.zip
         </a>
-        <a className="px-3 py-1.5 rounded bg-stone-700" href={`/api/worlds/${wid}/md.zip`}>
+        <a
+          className="px-3 py-1.5 rounded bg-stone-700 hover:bg-stone-600"
+          href={`/api/worlds/${wid}/md.zip`}
+          target="_blank"
+        >
           world.md.zip
         </a>
-        <a className="px-3 py-1.5 rounded bg-stone-700" href={`/api/worlds/${wid}/vtt/foundry`}>
+        <a
+          className="px-3 py-1.5 rounded bg-stone-700 hover:bg-stone-600"
+          href={`/api/worlds/${wid}/vtt/foundry`}
+          target="_blank"
+        >
           vtt foundry.json
         </a>
-        <a className="px-3 py-1.5 rounded bg-stone-700" href={`/api/worlds/${wid}/vtt/roll20`}>
+        <a
+          className="px-3 py-1.5 rounded bg-stone-700 hover:bg-stone-600"
+          href={`/api/worlds/${wid}/vtt/roll20`}
+          target="_blank"
+        >
           vtt roll20.json
         </a>
-        <a className="px-3 py-1.5 rounded bg-stone-700" href={`/api/worlds/${wid}/dyn.gif`} download>
+        <a
+          className="px-3 py-1.5 rounded bg-stone-700 hover:bg-stone-600"
+          href={`/api/worlds/${wid}/dyn.gif`}
+          download
+        >
           dyn.gif
         </a>
         <span className="self-center text-amber-400">{msg}</span>
@@ -512,6 +691,9 @@ function Exports({ wid }: { wid: string }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Héraldique
+// ---------------------------------------------------------------------------
 function Heraldique() {
   const [n, setN] = useState(8);
   const [s, setS] = useState(1);
@@ -519,33 +701,48 @@ function Heraldique() {
   return (
     <Card title="Feuille d'armorial (P17+)">
       <div className="text-xs space-y-2">
-        n=
-        <input
-          type="number"
-          value={n}
-          onChange={(e) => setN(+e.target.value)}
-          className="w-16 bg-stone-900 border border-stone-700 rounded px-1"
-        />
-        seed=
-        <input
-          type="number"
-          value={s}
-          onChange={(e) => setS(+e.target.value)}
-          className="w-24 bg-stone-900 border border-stone-700 rounded px-1"
-        />
-        <Btn onClick={() => setU(`/api/heraldique/sheet?n=${n}&seed=${s}&t=${Date.now()}`)}>Générer</Btn>
+        <div className="flex gap-2">
+          <label>
+            n=
+            <input
+              type="number"
+              value={n}
+              onChange={(e) => setN(+e.target.value)}
+              className="w-16 bg-stone-900 border border-stone-700 rounded px-1 ml-1"
+            />
+          </label>
+          <label>
+            seed=
+            <input
+              type="number"
+              value={s}
+              onChange={(e) => setS(+e.target.value)}
+              className="w-24 bg-stone-900 border border-stone-700 rounded px-1 ml-1"
+            />
+          </label>
+          <Btn onClick={() => setU(`/api/heraldique/sheet?n=${n}&seed=${s}&t=${Date.now()}`)}>
+            Générer
+          </Btn>
+        </div>
         {u && <img src={u} className="rounded border border-stone-700" />}
       </div>
     </Card>
   );
 }
 
+// ---------------------------------------------------------------------------
+// Audit
+// ---------------------------------------------------------------------------
 function Audit() {
   const [r, setR] = useState<any>(null);
   return (
     <Card title="Audit d'exhaustivité (Intérieur)">
       <Btn onClick={() => j("/api/audit").then(setR)}>Lancer l'audit</Btn>
-      {r && <pre className="text-xs mt-2 whitespace-pre-wrap bg-stone-900 p-2 rounded">{r.report.join("\n")}</pre>}
+      {r && (
+        <pre className="text-xs mt-2 whitespace-pre-wrap bg-stone-900 p-2 rounded">
+          {r.report.join("\n")}
+        </pre>
+      )}
     </Card>
   );
 }
