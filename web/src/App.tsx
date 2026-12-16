@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
-import { j, post, rotEdges } from "./api";
+import { j, post, rotEdges, formatEdges } from "./api";
 
 const CELL = 72;
 const MARG = 12;
@@ -40,7 +40,7 @@ export default function App() {
     refresh();
   }, [refresh]);
 
-  // CORRECTIF ANTI-POLLING INFINI : dépend de job_id et job.status, pas de l'objet entier
+  // CORRECTIF ANTI-POLLING INFINI : dépend de job_id et job.status
   useEffect(() => {
     if (!job || !job.job_id) return;
     if (job.status === "done" || job.status === "error") return;
@@ -70,12 +70,12 @@ export default function App() {
 
     const t = setInterval(async () => {
       const updates: Record<string, any> = {};
-      for (const [key, j] of active) {
+      for (const [key, ej] of active) {
         try {
-          const s = await j_fetch("/api/jobs/" + j.job_id);
-          updates[key] = { ...j, ...s };
+          const s = await j("/api/jobs/" + ej.job_id);
+          updates[key] = { ...ej, ...s };
         } catch (e) {
-          updates[key] = { ...j, status: "error", stage: "erreur réseau" };
+          updates[key] = { ...ej, status: "error", stage: "erreur réseau" };
         }
       }
       setExportJobs((prev) => ({ ...prev, ...updates }));
@@ -149,19 +149,19 @@ export default function App() {
               )}
             </div>
           )}
-          {Object.entries(exportJobs).map(([key, j]: any) => (
+          {Object.entries(exportJobs).map(([key, ej]: any) => (
             <div key={key} className="text-xs bg-stone-800 p-2 rounded">
-              {j.status === "error" ? (
-                <span className="text-red-400">❌ {key} : {j.stage}</span>
-              ) : j.status === "done" ? (
+              {ej.status === "error" ? (
+                <span className="text-red-400">❌ {key} : {ej.stage}</span>
+              ) : ej.status === "done" ? (
                 <span className="text-green-400">✅ {key} prêt</span>
               ) : (
                 <>
-                  <span>⏳ {key} : {j.stage}</span>
+                  <span>⏳ {key} : {ej.stage}</span>
                   <div className="h-1 bg-stone-700 mt-1 rounded overflow-hidden">
                     <div
                       className="h-1 bg-amber-500 transition-all"
-                      style={{ width: (j.pct || 0) + "%" }}
+                      style={{ width: (ej.pct || 0) + "%" }}
                     />
                   </div>
                 </>
@@ -333,9 +333,18 @@ function Carte({ wid, W }: { wid: string; W: any }) {
   const IW = w * CELL + 2 * MARG;
   const IH = h * CELL + 2 * MARG;
 
+  // CORRECTIF v1.4 : click() avec gardes robustes
   const click = (x: number, y: number) => {
-    const [id, k] = W.grid[y][x];
-    const e = rotEdges(catalog[id]?.edges || [], k);
+    const cell = W.grid[y]?.[x];
+    if (!cell || !Array.isArray(cell) || cell.length < 2) return;
+    const [id, k] = cell;
+    if (typeof id !== "string" || typeof k !== "number") return;
+
+    // Clonage + rotation non-destructive (api.ts v1.1)
+    const rawEdges = catalog[id]?.edges;
+    const safeEdges = Array.isArray(rawEdges) ? rawEdges : [];
+    const e = rotEdges(safeEdges, k);
+
     setSel({ x, y, id, k, e });
     Promise.all([
       fetch(`/api/worlds/${wid}/tables/local?x=${x}&y=${y}`).then((r) => r.json()).catch(() => null),
@@ -457,9 +466,9 @@ function Carte({ wid, W }: { wid: string; W: any }) {
         {sel && (
           <Card title={`Tuile ${sel.id} · r${sel.k}`}>
             <div className="text-xs space-y-1">
+              {/* CORRECTIF v1.4 : formatEdges() tolérant aux données mal formées */}
               <div>
-                Codes H/B/G/D :{" "}
-                {sel.e.map((e: any) => e[0] + (e[1] ? ":" + e[1] : "")).join(" | ")}
+                <b>Codes H/B/G/D :</b> {formatEdges(sel.e)}
               </div>
               {insp && (
                 <>
@@ -716,20 +725,23 @@ function Interieur({ wid, W }: { wid: string; W: any }) {
 // ---------------------------------------------------------------------------
 function Exports({ wid }: { wid: string }) {
   const [msg, setMsg] = useState("");
-  const run = async (p: string) => {
-    setMsg("⏳ " + p);
+
+  // CORRECTIF v1.4 : utilise triggerExport (POST) au lieu de run (GET)
+  const run = async (endpoint: string, key: string) => {
+    setMsg("⏳ " + key);
     try {
-      const r = await post(`/api/worlds/${wid}/${p}`);
+      const r = await post(`/api/worlds/${wid}/${endpoint}`);
       setMsg("job " + r.job_id);
     } catch (e) {
-      setMsg("❌ " + p);
+      setMsg("❌ " + key);
     }
   };
+
   return (
     <Card title="Exports du monde">
       <div className="flex flex-wrap gap-2 text-xs">
-        <Btn onClick={() => run("atlas")}>Atlas PDF</Btn>
-        <Btn onClick={() => run("foundry")}>Module Foundry (.zip)</Btn>
+        <Btn onClick={() => run("atlas", "atlas")}>Atlas PDF</Btn>
+        <Btn onClick={() => run("foundry", "foundry")}>Module Foundry (.zip)</Btn>
         <a
           className="px-3 py-1.5 rounded bg-stone-700 hover:bg-stone-600"
           href={`/api/worlds/${wid}/atlas.pdf`}
