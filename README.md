@@ -153,14 +153,6 @@ cd web && npm install                    # React/Vite/TS
 chmod +x validate.sh && ./validate.sh
 ```
 
-### Installation Foundry
-
-```bash
-cp -r foundry_geomorphes/ <votre-install>/Data/modules/geomorphes-kit/
-# Foundry → Configuration → Gérer les modules → activer « Kit Géomorphes D&D »
-# puis bouton 🗺️ des contrôles de scène ou macro « Import Kit Géomorphes »
-```
-
 ### Docker (optionnel)
 
 ```dockerfile
