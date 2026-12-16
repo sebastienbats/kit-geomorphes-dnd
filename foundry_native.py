@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""EXPORT FOUNDRY NATIF — module Foundry VTT (v10–v12) : module.json + module.js + data.json + assets."""
+"""EXPORT FOUNDRY NATIF — module Foundry VTT (v10–v12) : module.json + module.js + data.json + assets.
+CLI : python foundry_native.py --seed 7 --ans 8 --out foundry_geomorphes"""
 import os, json, shutil, argparse, random
 import kit_extensions as K
 import dynamique as D
@@ -58,8 +59,10 @@ def export_foundry_module(out_dir,seed,png,grid,pol,monde,etats,fiches,tables_re
     scenes=[{"name":"Aeloria — seed %d"%seed,"img":"assets/carte.png","width":w*cell+2*K.MARGE_SCHEMA,"height":h*cell+2*K.MARGE_SCHEMA,"grid":cell,
       "tuiles":tuiles,"peages":[list(p) for p in peages],"bords":[list(b) for b in bords]}]
     tables=[{"name":"Rencontres — %s"%K.G.TERRAINS.get(f,f),"formula":"1d20","results":[{"text":n,"range":[lo,hi]} for lo,hi,n,d,tu in tab]} for f,tab in tables_reg.items()]
+    # CORRECTION LIGNE 62 : parenthésage du slice [-40:] sur la list comprehension
+    chron_pages=([{"name":"An %d"%an,"content":txt} for an,txt,typ,k,xy in ev])[-40:]
     journals=[{"name":"Charte & légende","pages":[{"name":"Charte","content":"<ul>"+"".join("<li>%s</li>"%c for c in K.CHARTE)+"</ul>"}]},
-     {"name":"Chronique politique","pages":[{"name":"An %d"%an,"content":txt} for an,txt,typ,k,xy in ev][-40:]]},
+     {"name":"Chronique politique","pages":chron_pages},
      {"name":"Armorial & devises","pages":[{"name":"%s %s"%(f["titre"],f["nom"]),"content":"%s — « %s » · cap. %s"%(f["blason"],f["devise"],f["capitale"])} for f in fiches]},
      {"name":"Quêtes","pages":[Q.page_vtt(q) for q in quetes]}]
     json.dump({"seed":seed,"scenes":scenes,"tables":tables,"journals":journals},open(os.path.join(base,"data.json"),"w",encoding="utf-8"),ensure_ascii=False)
