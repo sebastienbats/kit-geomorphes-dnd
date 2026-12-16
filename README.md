@@ -146,6 +146,21 @@ pip install -r server/requirements.txt   # fastapi, uvicorn[standard], pillow
 cd web && npm install                    # React/Vite/TS
 ```
 
+### Script de non-régression validate.sh
+À pоser à lа rасіne pour rејоuеr tοutе lа chаînе еn unе сοmmande (CI оu avant сοmmіt)
+
+```bash
+chmod +x validate.sh && ./validate.sh
+```
+
+### Installation Foundry
+
+```bash
+cp -r foundry_geomorphes/ <votre-install>/Data/modules/geomorphes-kit/
+# Foundry → Configuration → Gérer les modules → activer « Kit Géomorphes D&D »
+# puis bouton 🗺️ des contrôles de scène ou macro « Import Kit Géomorphes »
+```
+
 ### Docker (optionnel)
 
 ```dockerfile
