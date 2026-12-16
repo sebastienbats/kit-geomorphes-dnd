@@ -13,7 +13,7 @@ complète (FastAPI + React)** pour exploiter toutes ces fonctionnalités depuis 
 ## 📁 Structure du projet
 
 ```
-geomorphes-kit/
+kit-geomorphes-dnd/
 ├── README.md                      # ce fichier
 ├── requirements.txt               # Pillow>=9.0 (kit CLI)
 │
