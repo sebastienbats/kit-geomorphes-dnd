@@ -135,7 +135,7 @@ SEED ─► tuiles carrées (backtracking MRV)
 
 ```bash
 git clone https://github.com/sebastienbats/kit-geomorphes-dnd && cd geomorphes-kit
-python -m venv .venv && source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt          # Pillow>=9.0
 ```
 
