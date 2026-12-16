@@ -1,87 +1,236 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""API FastAPI du Kit Géomorphes Web."""
-import json, random
+"""
+API FastAPI du Kit Géomorphes Web.
+- Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
+- CORS ouvert en dev
+- Tous les endpoints attendus par le React frontend
+"""
 from pathlib import Path
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from . import service as S
-app=FastAPI(title="Kit Géomorphes Web",version="1.0")
-app.add_middleware(CORSMiddleware,allow_origins=["*"],allow_methods=["*"],allow_headers=["*"])
-class WorldIn(BaseModel): seed:int|None=None; w:int=11; h:int=8; royaumes:int=4; ans:int=8
-class VoyageIn(BaseModel): dep:list[int]; arr:list[int]
-def B(wid): return S.DATA/"worlds"/wid
+
+ROOT = Path(__file__).resolve().parents[1]
+
+app = FastAPI(title="Kit Géomorphes D&D — API", version="1.0")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+# ---------------------------------------------------------------------------
+# Modèles
+# ---------------------------------------------------------------------------
+class WorldIn(BaseModel):
+    seed: int | None = None
+    w: int = 11
+    h: int = 8
+    royaumes: int = 4
+    ans: int = 8
+
+class VoyageIn(BaseModel):
+    dep: list[int]
+    arr: list[int]
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def B(wid: str) -> Path:
+    return S.WORLD_DIR / wid
+
+# ---------------------------------------------------------------------------
+# Bibliothèque de mondes
+# ---------------------------------------------------------------------------
 @app.get("/api/worlds")
 def worlds():
-    c=S.db(); out=[{"id":r[0],"name":r[1],"seed":r[2],"params":json.loads(r[3]),"created":r[4]} for r in c.execute("SELECT * FROM worlds ORDER BY created DESC")]
-    return out
+    return S.list_worlds()
+
+# ---------------------------------------------------------------------------
+# Création d'un monde
+# ---------------------------------------------------------------------------
 @app.post("/api/worlds")
-def create(w:WorldIn):
-    wid=random.randbytes(5).hex(); seed=w.seed if w.seed is not None else random.randrange(10**6)
-    jid=S.submit(S.build,wid,seed,w.w,w.h,w.royaumes,w.ans,S.JOBS.setdefault(jid0:="x",S.Job()) if False else S.JOBS.__class__() and None or None)
-    return {"world_id":wid,"seed":seed,"job_id":jid}
+def create(w: WorldIn):
+    import random as rnd
+    seed = w.seed if w.seed is not None else rnd.randrange(10 ** 6)
+    wid, jid, seed = S.submit_build(seed, w.w, w.h, w.royaumes, w.ans)
+    return {"world_id": wid, "seed": seed, "job_id": jid}
+
+# ---------------------------------------------------------------------------
+# Jobs
+# ---------------------------------------------------------------------------
 @app.get("/api/jobs/{jid}")
-def job(jid:str):
-    j=S.JOBS.get(jid)
-    if not j: raise HTTPException(404)
-    return {"status":j.status,"stage":j.stage,"pct":j.pct}
+def job(jid: str):
+    j = S.get_job(jid)
+    if not j:
+        raise HTTPException(404, "job inconnu")
+    return j
+
+# ---------------------------------------------------------------------------
+# Catalogue des tuiles (pour l'inspecteur frontend)
+# ---------------------------------------------------------------------------
+@app.get("/api/catalog")
+def catalog():
+    import generateur_geomorphes as G
+    return {t["id"]: [list(e) for e in t["edges"]] for t in G.CATALOGUE}
+
+# ---------------------------------------------------------------------------
+# Métadonnées et données d'un monde
+# ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/meta")
-def meta(wid:str): return JSONResponse(json.load(open(B(wid)/"meta.json")))
+def meta(wid: str):
+    p = B(wid) / "meta.json"
+    if not p.exists():
+        raise HTTPException(404, "monde absent")
+    return JSONResponse(S.json.load(open(p)))
+
 @app.get("/api/worlds/{wid}/data/{key}")
-def data(wid:str,key:str):
-    if key not in ("grid","monde","etats","fiches","ev","tables","quetes","bords"): raise HTTPException(400)
-    return JSONResponse(json.load(open(B(wid)/f"{key}.json")))
+def data(wid: str, key: str):
+    allowed = {"grid", "monde", "etats", "fiches", "ev", "tables", "quetes", "bords"}
+    if key not in allowed:
+        raise HTTPException(400, "clé inconnue")
+    p = B(wid) / (key + ".json")
+    if not p.exists():
+        raise HTTPException(404, "donnée indisponible")
+    return JSONResponse(S.json.load(open(p)))
+
+# ---------------------------------------------------------------------------
+# Carte et GIF
+# ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/map.png")
-def map_png(wid:str,an:int=0):
-    p=B(wid)/("frames"/("an%02d.png"%an) if an else "map.png")
-    if not p.exists(): raise HTTPException(404)
+def map_png(wid: str, an: int = 0):
+    if an:
+        p = B(wid) / "frames" / ("an%02d.png" % an)
+    else:
+        p = B(wid) / "map.png"
+    if not p.exists():
+        raise HTTPException(404)
     return FileResponse(p)
+
 @app.get("/api/worlds/{wid}/dyn.gif")
-def gif(wid:str): return FileResponse(B(wid)/"dyn.gif")
+def gif(wid: str):
+    p = B(wid) / "dyn.gif"
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+# ---------------------------------------------------------------------------
+# Intérieurs (P22)
+# ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/interieur/{x}/{y}")
-def interieur(wid:str,x:int,y:int,sat:float=1.0):
-    buf,prof=S.interieur_bytes(wid,x,y,sat)
-    return StreamingResponse(buf,media_type="image/png",headers={"X-Profil":prof})
+def interieur(wid: str, x: int, y: int, sat: float = 1.0):
+    buf, prof = S.interieur_bytes(wid, x, y, sat)
+    if buf is None:
+        raise HTTPException(404)
+    return StreamingResponse(buf, media_type="image/png", headers={"X-Profil": prof or ""})
+
+# ---------------------------------------------------------------------------
+# Tables locales et batailles
+# ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/tables/local")
-def tlocal(wid:str,x:int=Query(...),y:int=Query(...)):
-    W=S.load(wid); tab,sits=R_tab(W,x,y)
-    return {"tab":tab,"sits":sits}
-def R_tab(W,x,y):
-    import rencontres_dyn as R; return R.table_locale(W["grid"],W["P"],x,y)
+def tlocal(wid: str, x: int, y: int):
+    tab, sits = S.table_locale(wid, x, y)
+    if tab is None:
+        raise HTTPException(404)
+    return {"tab": tab, "sits": sits}
+
 @app.get("/api/worlds/{wid}/bataille")
-def bataille(wid:str,tid:str):
-    import batailles_2 as B2; cle,mod=B2.panneau_urbain(tid)
-    return {"panneau":cle,"modifs":mod}
+def bataille(wid: str, tid: str):
+    import batailles_2 as B2
+    cle, mod = B2.panneau_urbain(tid)
+    return {"panneau": cle, "modifs": mod}
+
+# ---------------------------------------------------------------------------
+# Voyage
+# ---------------------------------------------------------------------------
 @app.post("/api/worlds/{wid}/voyage")
-def voy(wid:str,v:VoyageIn): return S.voyage(wid,v.dep,v.arr)
-@app.post("/api/worlds/{wid}/atlas")
-def atlas(wid:str): return {"job_id":S.submit(S.atlas_pdf,wid)}
+def voy(wid: str, v: VoyageIn):
+    res = S.voyage(wid, v.dep, v.arr)
+    if res is None:
+        raise HTTPException(404)
+    return res
+
+# ---------------------------------------------------------------------------
+# Exports (PDF Foundry MD VTT)
+# ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/atlas.pdf")
-def atlas_get(wid:str):
-    p=B(wid)/"atlas.pdf"
-    if not p.exists(): raise HTTPException(404,"atlas non généré")
-    return FileResponse(p)
-@app.post("/api/worlds/{wid}/foundry")
-def foundry(wid:str): return {"job_id":S.submit(S.foundry_zip,wid)}
+def atlas_pdf(wid: str):
+    p = B(wid) / "atlas.pdf"
+    if not p.exists():
+        raise HTTPException(404, "atlas non généré")
+    return FileResponse(p, media_type="application/pdf")
+
 @app.get("/api/worlds/{wid}/foundry.zip")
-def foundry_get(wid:str):
-    p=B(wid)/"foundry.zip"
-    if not p.exists(): raise HTTPException(404)
-    return FileResponse(p)
+def foundry_zip(wid: str):
+    p = B(wid) / "foundry.zip"
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="application/zip")
+
 @app.get("/api/worlds/{wid}/md.zip")
-def mdz(wid:str):
-    p=B(wid)/"world_md.zip"
-    if not p.exists(): S.md_zip(wid)
-    return FileResponse(B(wid)/"world_md.zip")
+def md_zip(wid: str):
+    import zipfile
+    p = B(wid) / "world_md.zip"
+    if not p.exists():
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.write(B(wid) / "world.md", arcname="world.md")
+    return FileResponse(p, media_type="application/zip")
+
 @app.get("/api/worlds/{wid}/vtt/{kind}")
-def vtt(wid:str,kind:str):
-    p=B(wid)/("vtt.foundry.json" if kind=="foundry" else "vtt.roll20.json")
-    if not p.exists(): raise HTTPException(404)
+def vtt(wid: str, kind: str):
+    if kind == "foundry":
+        p = B(wid) / "vtt.foundry.json"
+    elif kind == "roll20":
+        p = B(wid) / "vtt.roll20.json"
+    else:
+        raise HTTPException(400, "kind doit être foundry ou roll20")
+    if not p.exists():
+        raise HTTPException(404)
     return FileResponse(p)
+
+# ---------------------------------------------------------------------------
+# Héraldique (feuille de blasons)
+# ---------------------------------------------------------------------------
 @app.get("/api/heraldique/sheet")
-def sheet(n:int=8,seed:int=0): return StreamingResponse(S.heraldry_sheet(n,seed),media_type="image/png")
+def sheet(n: int = 8, seed: int = 0):
+    p = S.heraldry_sheet(n, seed)
+    if not p.exists():
+        raise HTTPException(500)
+    return FileResponse(p)
+
+# ---------------------------------------------------------------------------
+# Audit (exhaustivité Intérieur)
+# ---------------------------------------------------------------------------
 @app.get("/api/audit")
 def audit():
-    ok,rep=S.I.verifier(); return {"ok":ok,"report":rep}
+    return S.audit()
+
+# ---------------------------------------------------------------------------
+# Frontend statique
+# ---------------------------------------------------------------------------
+def _mount_frontend():
+    # Priorité : web/dist/ (build prod) puis web/ (dev avec Tailwind CDN + Vite dev server)
+    dist = ROOT / "web" / "dist"
+    web = ROOT / "web"
+    static_dir = dist if dist.exists() else web
+    if static_dir.exists():
+        # Monter assets/ si présent
+        assets_dir = static_dir / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+        # Servir index.html à la racine et fallback SPA
+        @app.get("/")
+        async def index():
+            return FileResponse(static_dir / "index.html")
+        @app.get("/{path:path}")
+        async def spa_fallback(path: str):
+            fp = static_dir / path
+            if fp.exists() and fp.is_file():
+                return FileResponse(fp)
+            if not path.startswith("api/"):
+                idx = static_dir / "index.html"
+                if idx.exists():
+                    return FileResponse(idx)
+            raise HTTPException(404)
+
+_mount_frontend()
