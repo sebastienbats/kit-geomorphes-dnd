@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée.
+Couche service du Kit Géomorphes Web — consolidée v1.2.
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
@@ -9,6 +9,10 @@ Couche service du Kit Géomorphes Web — consolidée.
 - Tous les exports (MD, VTT, Atlas PDF, Foundry) en try/except non bloquants
 - Format d'événements unifié 5-tuples (an, txt, typ, pair, xy)
 - Références K.G.* pour CHARTE, TERRAINS, FAM_COLORS, CATALOGUE
+CORRECTIFS v1.2 :
+  * Ajout de submit_atlas() et submit_foundry() pour les endpoints POST
+  * load_world() robuste : fallback si ID de tuile absent du catalogue
+  * Helper _find_tile() centralisé
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -68,6 +72,24 @@ class Job:
         self.world = None
 
 JOBS = {}
+
+# ---------------------------------------------------------------------------
+# Helper : recherche de tuile robuste
+# ---------------------------------------------------------------------------
+_TILE_CACHE = {}
+def _find_tile(tid):
+    """Retourne la tuile du catalogue, avec cache et fallback sur tuile vide."""
+    if tid in _TILE_CACHE:
+        return _TILE_CACHE[tid]
+    for t in G.CATALOGUE:
+        if t["id"] == tid:
+            _TILE_CACHE[tid] = t
+            return t
+    # Fallback : tuile neutre plaine pour ne jamais crasher le rendu
+    fallback = {"id": tid, "nom": "inconnu", "fam": "PL", "src": None, "desc": "tuile inconnue",
+                "edges": (("PL", None), ("PL", None), ("PL", None), ("PL", None))}
+    _TILE_CACHE[tid] = fallback
+    return fallback
 
 # ---------------------------------------------------------------------------
 # Construction d'un monde complet
@@ -216,6 +238,81 @@ def submit_build(seed, w, h, royaumes, ans):
     EX.submit(run)
     return wid, jid, seed
 
+# ---------------------------------------------------------------------------
+# NOUVEAU v1.2 : Jobs de régénération (atlas PDF / module Foundry)
+# ---------------------------------------------------------------------------
+def submit_atlas(wid):
+    """Job : régénère l'atlas PDF d'un monde existant."""
+    job = Job()
+    jid = uuid.uuid4().hex[:8]
+    JOBS[jid] = job
+    def run():
+        try:
+            W = load_world(wid)
+            if not W:
+                job.status = "error"; job.stage = "monde introuvable"; return
+            job.stage = "atlas PDF"; job.pct = 10
+            rng_v = random.Random(W["seed"] + 5)
+            chemin, journal = R.voyage(W["monde"], W["P"], W["tables"],
+                                       W["pol"]["caps"][0], W["pol"]["caps"][-1], rng_v)
+            job.pct = 30
+            pages = [A.page_couverture(W["seed"], W["fiches"]), A.page_charte()]
+            pd, idx = A.page_duche(W["grid"], W["pol"], W["monde"])
+            pages += [pd, A.page_index(idx)]
+            pages.append(A.page_royaume(W["grid"], W["pol"], W["monde"],
+                                        W["etats"], W["bords"], W["meta"]["ans"]))
+            pages.append(A.page_continent(W["fiches"], W["seed"]))
+            pages += A.page_tables(W["tables"], W["fam_sit"])
+            pages.append(A.page_armorial(W["fiches"]))
+            pages += A.page_chronique(W["ev"])
+            pages.append(A.page_voyage(W["monde"], W["P"], W["tables"],
+                                       chemin, journal, W["fiches"]))
+            job.pct = 70
+            for i, p in enumerate(pages):
+                A.center(p.d, A.Hh - 70,
+                         "Atlas — seed %d — p. %d/%d" % (W["seed"], i + 1, len(pages)),
+                         A.F(14), (90, 70, 40))
+            pages[0].img.save(W["bundle"] / "atlas.pdf",
+                              save_all=True, append_images=[p.img for p in pages[1:]],
+                              resolution=150)
+            job.status = "done"; job.pct = 100; job.stage = "atlas généré"
+        except Exception as e:
+            job.status = "error"; job.stage = str(e)[:500]
+            import traceback; traceback.print_exc()
+    EX.submit(run)
+    return jid
+
+def submit_foundry(wid):
+    """Job : régénère le module Foundry d'un monde existant."""
+    job = Job()
+    jid = uuid.uuid4().hex[:8]
+    JOBS[jid] = job
+    def run():
+        try:
+            W = load_world(wid)
+            if not W:
+                job.status = "error"; job.stage = "monde introuvable"; return
+            job.stage = "module Foundry"; job.pct = 20
+            out_dir = W["bundle"] / "foundry_module"
+            FN.export_foundry_module(str(out_dir), W["seed"],
+                                     str(W["bundle"] / "map.png"),
+                                     W["grid"], W["pol"], W["monde"], W["etats"],
+                                     W["fiches"], W["tables"], W["quetes"],
+                                     W["bords"], W["monde"]["peages"], W["ev"], 72)
+            job.pct = 80
+            zip_path = W["bundle"] / "foundry.zip"
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for root, dirs, files in os.walk(out_dir):
+                    for f in files:
+                        full = Path(root) / f
+                        zf.write(full, arcname=full.relative_to(out_dir))
+            job.status = "done"; job.pct = 100; job.stage = "foundry généré"
+        except Exception as e:
+            job.status = "error"; job.stage = str(e)[:500]
+            import traceback; traceback.print_exc()
+    EX.submit(run)
+    return jid
+
 def get_job(jid):
     j = JOBS.get(jid)
     if not j:
@@ -235,9 +332,8 @@ def load_world(wid):
         return None
     meta = json.load(open(b / "meta.json"))
     grid_ser = json.load(open(b / "grid.json"))
-    grid = [[(next(t for t in G.CATALOGUE if t["id"] == i),
-              k,
-              G.rot_edges(next(t for t in G.CATALOGUE if t["id"] == i)["edges"], k))
+    # CORRECTIF v1.2 : _find_tile() avec fallback au lieu de next() qui peut crasher
+    grid = [[(_find_tile(i), k, G.rot_edges(_find_tile(i)["edges"], k))
              for i, k in row] for row in grid_ser]
     m = json.load(open(b / "monde.json"))
     monde = {
@@ -270,6 +366,11 @@ def load_world(wid):
 def interieur_bytes(wid, x, y, sat):
     W = load_world(wid)
     if not W:
+        return None, None
+    # CORRECTIF v1.2 : validation des bornes avant accès
+    h = len(W["grid"])
+    w = len(W["grid"][0]) if h > 0 else 0
+    if not (0 <= x < w and 0 <= y < h):
         return None, None
     t = W["grid"][y][x][0]
     prof, gi = I.ouvrir_interieur(t, W["seed"] + x * 31 + y * 17)
