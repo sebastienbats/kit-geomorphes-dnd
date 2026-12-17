@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — consolidée v1.2.
+API FastAPI du Kit Géomorphes Web — consolidée v1.7.
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
-CORRECTIFS v1.2 :
+CORRECTIFS v1.1 :
   * "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
+  * fallback SPA robuste (chemins sans extension, exclusion /api/*)
+CORRECTIFS v1.2 :
   * endpoints POST /atlas et /foundry ajoutés (déclenchement des jobs)
   * validation des bornes sur /interieur/{x}/{y} (IndexError)
-  * fallback SPA robuste (chemins sans extension, exclusion /api/*)
+CORRECTIFS v1.7 :
+  * endpoint GET /api/openable (liste des IDs de tuiles ouvrables DN/VI/CD)
 """
 import json as _json
 import zipfile
@@ -25,7 +28,7 @@ from . import service as S
 
 ROOT = Path(__file__).resolve().parents[1]
 
-app = FastAPI(title="Kit Géomorphes D&D — API", version="1.2")
+app = FastAPI(title="Kit Géomorphes D&D — API", version="1.7")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ---------------------------------------------------------------------------
@@ -84,6 +87,14 @@ def catalog():
     return {t["id"]: [list(e) for e in t["edges"]] for t in G.CATALOGUE}
 
 # ---------------------------------------------------------------------------
+# NOUVEAU v1.7 : IDs de tuiles ouvrables sur un plan Intérieur (P22)
+# ---------------------------------------------------------------------------
+@app.get("/api/openable")
+def openable():
+    """Retourne la liste des IDs de tuiles ayant un profil Intérieur (DN/VI/CD)."""
+    return {"ids": S.openable_ids()}
+
+# ---------------------------------------------------------------------------
 # Métadonnées et données d'un monde
 # ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/meta")
@@ -95,7 +106,6 @@ def meta(wid: str):
 
 @app.get("/api/worlds/{wid}/data/{key}")
 def data(wid: str, key: str):
-    # CORRECTIF v1.1 : "meta" ajouté à la liste blanche
     allowed = {"meta", "grid", "monde", "etats", "fiches", "ev", "tables", "quetes", "bords"}
     if key not in allowed:
         raise HTTPException(400, "clé inconnue")
@@ -129,7 +139,6 @@ def gif(wid: str):
 # ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/interieur/{x}/{y}")
 def interieur(wid: str, x: int, y: int, sat: float = 1.0):
-    # CORRECTIF v1.2 : validation des bornes pour éviter IndexError
     W = S.load_world(wid)
     if not W:
         raise HTTPException(404, "monde absent")
@@ -142,7 +151,8 @@ def interieur(wid: str, x: int, y: int, sat: float = 1.0):
         )
     buf, prof = S.interieur_bytes(wid, x, y, sat)
     if buf is None:
-        raise HTTPException(404)
+        # v1.7 : 404 si la tuile n'est pas ouvrable (plaine, eau, montagne...)
+        raise HTTPException(404, "tuile non ouvrable (pas de plan intérieur)")
     return StreamingResponse(buf, media_type="image/png", headers={"X-Profil": prof or ""})
 
 # ---------------------------------------------------------------------------
@@ -269,7 +279,6 @@ def _mount_frontend():
 
         @app.get("/{path:path}")
         async def spa_fallback(path: str):
-            # CORRECTIF v1.1 : ne pas intercepter les routes /api/*
             if path.startswith("api/"):
                 raise HTTPException(404)
             fp = static_dir / path
