@@ -63,7 +63,7 @@ function Help({ text }: { text: string }) {
     <span className="relative inline-block align-middle">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
         className="w-4 h-4 rounded-full bg-stone-600 hover:bg-amber-600 text-stone-100 text-[10px] leading-none font-bold"
         title="Aide"
@@ -78,6 +78,14 @@ function Help({ text }: { text: string }) {
     </span>
   );
 }
+
+// Titre de bloc avec bulle d'aide intégrée
+const H = ({ label, help }: { label: string; help: string }) => (
+  <span className="flex items-center gap-1">
+    {label}
+    <Help text={help} />
+  </span>
+);
 
 // ---------------------------------------------------------------------------
 // App principal
@@ -463,7 +471,7 @@ function Carte({ wid, W }: { wid: string; W: any }) {
       </div>
 
       <div className="w-80 space-y-3 overflow-y-auto">
-        <Card title="Calques">
+        <Card title={<H label="Calques" help="Afficher/masquer les informations superposées à la carte." />}>
           <div className="space-y-2 text-xs">
             {LAYERS.map((ly) => (
               <label key={ly.key} className="flex items-start gap-2 cursor-pointer">
@@ -482,7 +490,7 @@ function Carte({ wid, W }: { wid: string; W: any }) {
         </Card>
 
         {sel && (
-          <Card title={`Tuile ${sel.id} · r${sel.k}`}>
+          <Card title={<H label={`Tuile ${sel.id} · r${sel.k}`} help="Codes des arêtes H/B/G/D, table de rencontres locale, panneau de bataille et accès au plan Intérieur (P22)." />}>
             <div className="text-xs space-y-1">
               <div><b>Codes H/B/G/D :</b> {formatEdges(sel.e)}</div>
               {insp && (
@@ -534,7 +542,7 @@ function InterieurView({ wid, x, y }: { wid: string; x: number; y: number }) {
   const src = `/api/worlds/${wid}/interieur/${x}/${y}?sat=${sat}`;
   useEffect(() => { setErr(false); }, [x, y]);
   return (
-    <Card title={`Intérieur (${x},${y})`}>
+    <Card title={<H label={`Intérieur (${x},${y})`} help="Plan plongé strict (P22) : murs double trait, connexions centrées, objets à plat. Slider = saturation (0 = noir & blanc)." />}>
       {err ? (
         <div className="text-red-400 text-xs">Image indisponible — tuile non ouvrable ou hors limites.</div>
       ) : (
@@ -550,27 +558,33 @@ function InterieurView({ wid, x, y }: { wid: string; x: number; y: number }) {
 }
 
 // ---------------------------------------------------------------------------
-// Dynamique
+// Dynamique — titres + bulles d'aide sur chaque bloc
 // ---------------------------------------------------------------------------
 function Dynamique({ wid, W }: { wid: string; W: any }) {
   const [an, setAn] = useState(W.meta.ans);
   const evs = W.ev?.filter((e: any) => e[0] === an) || [];
   return (
     <div className="space-y-3">
-      <Card title={`An ${an} / ${W.meta.ans}`}>
-        <input type="range" min={1} max={W.meta.ans} value={an}
-          onChange={(e) => setAn(+e.target.value)} className="w-full" />
-        <img src={`/api/worlds/${wid}/map.png?an=${an}`} className="rounded border border-stone-700 mt-2"
+      <Card title={<H label="Timeline de la chronique" help="Faites défiler les années pour voir la carte évoluer : péages détruits, routes déviées, embargos, nouvelles routes. Chaque année correspond à un état de la carte." />}>
+        <div className="flex items-center gap-2 mb-2">
+          <span className="text-xs text-stone-400">An</span>
+          <input type="range" min={1} max={W.meta.ans} value={an}
+            onChange={(e) => setAn(+e.target.value)} className="flex-1" />
+          <span className="text-xs text-amber-400 font-semibold w-12 text-right">{an} / {W.meta.ans}</span>
+        </div>
+        <img src={`/api/worlds/${wid}/map.png?an=${an}`} className="rounded border border-stone-700"
           onError={(e) => { (e.target as HTMLImageElement).src = `/api/worlds/${wid}/map.png`; }} />
       </Card>
-      <Card title="Événements de l'année">
+
+      <Card title={<H label="Événements de l'année" help="Liste des événements politiques et militaires survenus cette année-là (guerres, pactes, révoltes, raids…). Ils expliquent les changements visibles sur la carte." />}>
         <ul className="text-xs space-y-1">
           {evs.length === 0 ? (
-            <li className="text-stone-500">Aucun événement cette année.</li>
+            <li className="text-stone-500">Aucun événement cette année — statu quo.</li>
           ) : evs.map((e: any, i: number) => <li key={i}>• {e[1]}</li>)}
         </ul>
       </Card>
-      <Card title="GIF complet">
+
+      <Card title={<H label="GIF complet" help="Animation de toutes les années d'affilée : utile pour présenter l'évolution du monde à vos joueurs ou l'exporter." />}>
         <img src={`/api/worlds/${wid}/dyn.gif`} className="rounded" />
       </Card>
     </div>
@@ -578,7 +592,7 @@ function Dynamique({ wid, W }: { wid: string; W: any }) {
 }
 
 // ---------------------------------------------------------------------------
-// Rencontres + simulateur de voyage
+// Rencontres — biomes nommés + situations + simulateur
 // ---------------------------------------------------------------------------
 function Rencontres({ wid, W }: { wid: string; W: any }) {
   const [dep, setDep] = useState("0,0");
@@ -586,35 +600,57 @@ function Rencontres({ wid, W }: { wid: string; W: any }) {
   const [jr, setJr] = useState<any>(null);
   const tables = W.tables?.tables || {};
   const famSit = W.tables?.fam_sit || {};
+
   return (
     <div className="grid grid-cols-2 gap-4">
       <div className="space-y-3">
-        {Object.entries(tables).map(([f, tab]: any) => (
-          <details key={f} className="bg-stone-800 rounded p-2 text-xs">
-            <summary className="text-amber-400 cursor-pointer">
-              {f} {famSit[f]?.length ? "[" + famSit[f].join(",") + "]" : ""}
-            </summary>
-            <table className="w-full mt-1">
-              <tbody>
-                {tab.map((r: any, i: number) => (
-                  <tr key={i}>
-                    <td className="pr-2">{r[0]}–{r[1]}</td>
-                    <td>{r[2]} {r[3]}</td>
-                    <td className="text-stone-400">{(r[4] || []).join(",")}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </details>
-        ))}
+        <div className="flex items-center gap-1">
+          <h3 className="text-amber-400 font-semibold">Tables de rencontres par biome</h3>
+          <Help text="Chaque biome (plaines, forêts, désert…) possède sa table d20. Les situations dynamiques issues de la chronique (guerre, péage, axe dangereux) ajoutent des entrées." />
+        </div>
+
+        {Object.entries(tables).map(([f, tab]: any) => {
+          const sits = famSit[f] || [];
+          return (
+            <details key={f} className="bg-stone-800 rounded p-2 text-xs">
+              <summary className="text-amber-400 cursor-pointer flex items-center gap-1">
+                <b>{f}</b>
+                {sits.length > 0 && (
+                  <span className="text-rose-400">[{sits.join(", ")}]</span>
+                )}
+              </summary>
+              <table className="w-full mt-1">
+                <tbody>
+                  {tab.map((r: any, i: number) => (
+                    <tr key={i}>
+                      <td className="pr-2">{r[0]}–{r[1]}</td>
+                      <td>{r[2]} {r[3]}</td>
+                      <td className="text-stone-400">{(r[4] || []).join(",")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          );
+        })}
       </div>
-      <Card title="Simulateur de voyage">
-        <div className="space-y-2 text-xs">
-          <div className="flex items-center gap-2">
-            <input value={dep} onChange={(e) => setDep(e.target.value)} placeholder="x,y départ"
+
+      <Card title={<H label="Simulateur de voyage" help="Calcule un itinéraire jour par jour entre deux cases en suivant les routes et pistes du réseau, avec rencontres tirées sur les tables locales." />}>
+        <div className="space-y-3 text-xs">
+          <div>
+            <div className="flex items-center gap-1 mb-0.5">
+              <label className="text-stone-300 font-semibold">Départ (x,y)</label>
+              <Help text="Colonne,ligne de la case de départ. Ex : 0,0 = coin haut-gauche de la carte." />
+            </div>
+            <input value={dep} onChange={(e) => setDep(e.target.value)} placeholder="x,y"
               className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-24" />
-            <span>→</span>
-            <input value={arr} onChange={(e) => setArr(e.target.value)} placeholder="x,y arrivée"
+          </div>
+          <div>
+            <div className="flex items-center gap-1 mb-0.5">
+              <label className="text-stone-300 font-semibold">Arrivée (x,y)</label>
+              <Help text="Colonne,ligne de la case d'arrivée. Le trajet suit les routes (brun) et pistes (tirets) du réseau." />
+            </div>
+            <input value={arr} onChange={(e) => setArr(e.target.value)} placeholder="x,y"
               className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-24" />
           </div>
           <Btn onClick={async () => {
@@ -649,7 +685,7 @@ function Quetes({ W }: { W: any }) {
   return (
     <div className="grid grid-cols-2 gap-4">
       {W.quetes.map((q: any) => (
-        <Card key={q.id} title={`${q.id} — ${q.titre} (${q.reward} po)`}>
+        <Card key={q.id} title={<H label={`${q.id} — ${q.titre} (${q.reward} po)`} help="Quête branchée sur l'état réel du monde (péage, guerre, donjon). Scènes chaînées vers les planches du kit." />}>
           <div className="text-xs space-y-1">
             <i>{q.accroche}</i>
             <div>👤 {q.commanditaire} · 📍 {q.lieu} {JSON.stringify(q.coord)}</div>
@@ -676,7 +712,7 @@ function Interieur({ wid, W }: { wid: string; W: any }) {
   const x = Math.max(0, Math.min(xRaw, w - 1));
   const y = Math.max(0, Math.min(yRaw, h - 1));
   return (
-    <Card title="Ouvrir un plan Intérieur (P22)">
+    <Card title={<H label="Ouvrir un plan Intérieur (P22)" help="Indiquez les coordonnées d'une tuile ouvrable (donjon, village, cité) pour générer son plan plongé." />}>
       <div className="text-xs space-y-2">
         <div className="flex items-center gap-2">
           <input value={c} onChange={(e) => setC(e.target.value)} placeholder="x,y"
@@ -705,7 +741,7 @@ function Exports({ wid }: { wid: string }) {
     } catch (e) { setMsg("❌ " + key); }
   };
   return (
-    <Card title="Exports du monde">
+    <Card title={<H label="Exports du monde" help="Générez et téléchargez les livrables : atlas PDF, module Foundry, Markdown, JSON VTT, GIF animé." />}>
       <div className="flex flex-wrap gap-2 text-xs">
         <Btn onClick={() => run("atlas", "atlas")}>Atlas PDF</Btn>
         <Btn onClick={() => run("foundry", "foundry")}>Module Foundry (.zip)</Btn>
@@ -729,13 +765,19 @@ function Heraldique() {
   const [s, setS] = useState(1);
   const [u, setU] = useState("");
   return (
-    <Card title="Feuille d'armorial (P17+)">
+    <Card title={<H label="Feuille d'armorial (P17+)" help="Génère une grille de blasons héraldiques (règle des teintes, charges canoniques). Paramétrable en nombre et graine." />}>
       <div className="text-xs space-y-2">
         <div className="flex gap-2">
-          <label>n=<input type="number" value={n} onChange={(e) => setN(+e.target.value)}
-            className="w-16 bg-stone-900 border border-stone-700 rounded px-1 ml-1" /></label>
-          <label>seed=<input type="number" value={s} onChange={(e) => setS(+e.target.value)}
-            className="w-24 bg-stone-900 border border-stone-700 rounded px-1 ml-1" /></label>
+          <label className="flex items-center gap-1">
+            n=<input type="number" value={n} onChange={(e) => setN(+e.target.value)}
+              className="w-16 bg-stone-900 border border-stone-700 rounded px-1 ml-1" />
+            <Help text="Nombre de blasons générés (en plus des 6 canoniques)." />
+          </label>
+          <label className="flex items-center gap-1">
+            seed=<input type="number" value={s} onChange={(e) => setS(+e.target.value)}
+              className="w-24 bg-stone-900 border border-stone-700 rounded px-1 ml-1" />
+            <Help text="Graine : la même valeur redonne exactement les mêmes blasons." />
+          </label>
           <Btn onClick={() => setU(`/api/heraldique/sheet?n=${n}&seed=${s}&t=${Date.now()}`)}>Générer</Btn>
         </div>
         {u && <img src={u} className="rounded border border-stone-700" />}
@@ -750,7 +792,7 @@ function Heraldique() {
 function Audit() {
   const [r, setR] = useState<any>(null);
   return (
-    <Card title="Audit d'exhaustivité (Intérieur)">
+    <Card title={<H label="Audit d'exhaustivité (Intérieur)" help="Vérifie que les 22 profils d'architectures (donjon, château, caravansérail…) génèrent bien une grille valide. Doit retourner COUVERTURE OK." />}>
       <Btn onClick={() => j("/api/audit").then(setR)}>Lancer l'audit</Btn>
       {r && (
         <pre className="text-xs mt-2 whitespace-pre-wrap bg-stone-900 p-2 rounded">{r.report.join("\n")}</pre>
