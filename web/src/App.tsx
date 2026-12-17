@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { j, post, rotEdges, formatEdges } from "./api";
+import MapNavigator from "./MapNavigator";
 
 const CELL = 72;
 const MARG = 12;
@@ -294,7 +295,7 @@ function NewWorld({ onCreate }: any) {
 }
 
 // ---------------------------------------------------------------------------
-// Workspace : routeur d'onglets
+// Workspace : routeur d'onglets — CORRECTIF v1.12 : MapNavigator remplace Carte
 // ---------------------------------------------------------------------------
 function Workspace({ wid, tab }: { wid: string; tab: string }) {
   const [W, setW] = useState<any>(null);
@@ -330,7 +331,7 @@ function Workspace({ wid, tab }: { wid: string; tab: string }) {
   if (!W || !W.meta) return <div className="text-red-400">Erreur : données du monde indisponibles</div>;
 
   const components: Record<string, any> = {
-    carte: <Carte wid={wid} W={W} />,
+    carte: <MapNavigator wid={wid} W={W} />,
     dynamique: <Dynamique wid={wid} W={W} />,
     rencontres: <Rencontres wid={wid} W={W} />,
     quetes: <Quetes W={W} />,
@@ -340,242 +341,6 @@ function Workspace({ wid, tab }: { wid: string; tab: string }) {
     audit: <Audit />,
   };
   return components[tab] || null;
-}
-
-// ---------------------------------------------------------------------------
-// Pan/Zoom avec FIT automatique
-// ---------------------------------------------------------------------------
-function usePanZoom(containerRef: any, iw: number, ih: number) {
-  const [v, setV] = useState({ s: 1, x: 0, y: 0 });
-  const drag = useRef<any>(null);
-
-  const fit = useCallback(() => {
-    const el = containerRef.current;
-    if (!el || !iw || !ih) return;
-    const cw = el.clientWidth, ch = el.clientHeight;
-    if (cw === 0 || ch === 0) return;
-    const s = Math.min(cw / iw, ch / ih) * 0.96;
-    setV({ s, x: (cw - iw * s) / 2, y: (ch - ih * s) / 2 });
-  }, [containerRef, iw, ih]);
-
-  useEffect(() => {
-    fit();
-    const onResize = () => fit();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [fit]);
-
-  const onWheel = (e: any) => {
-    e.preventDefault();
-    setV((prev) => {
-      const s = Math.min(6, Math.max(0.2, prev.s * (e.deltaY < 0 ? 1.15 : 0.87)));
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return { ...prev, s };
-      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-      const k = s / prev.s;
-      return { s, x: mx - (mx - prev.x) * k, y: my - (my - prev.y) * k };
-    });
-  };
-  const down = (e: any) => (drag.current = { x: e.clientX - v.x, y: e.clientY - v.y });
-  const move = (e: any) => { if (drag.current) setV((p) => ({ ...p, x: e.clientX - drag.current.x, y: e.clientY - drag.current.y })); };
-  const up = () => (drag.current = null);
-  return { v, setV, onWheel, down, move, up, fit };
-}
-
-// ---------------------------------------------------------------------------
-// Carte interactive — calques avec descriptions
-// CORRECTIF v1.9.1 :
-//   1. click() réinitialise int (plan intérieur) quand on change de tuile
-//   2. Panneau inspecteur : ligne "Position (x,y)" ajoutée après les codes H/B/G/D
-// CORRECTIF v1.9.2 :
-//   3. Zoom slider + centrage sur tuile sélectionnée (ou centre de carte)
-// ---------------------------------------------------------------------------
-function Carte({ wid, W }: { wid: string; W: any }) {
-  const [sel, setSel] = useState<any>(null);
-  const [cal, setCal] = useState({ bords: true, peages: true, quetes: true });
-  const [insp, setInsp] = useState<any>(null);
-  const [int, setTabInt] = useState<any>(null);
-  const [catalog, setCatalog] = useState<any>({});
-  const [openable, setOpenable] = useState<Set<string>>(new Set());
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  const w = W.meta.w;
-  const h = W.meta.h;
-  const IW = w * CELL + 2 * MARG;
-  const IH = h * CELL + 2 * MARG;
-  const pz = usePanZoom(containerRef, IW, IH);
-
-  useEffect(() => {
-    j("/api/catalog").then(setCatalog).catch(() => {});
-    j("/api/openable").then((r) => setOpenable(new Set(r.ids || []))).catch(() => {});
-  }, []);
-
-  // CORRECTIF v1.9.1 : setTabInt(null) pour fermer le plan intérieur quand on change de tuile
-  const click = (x: number, y: number) => {
-    setTabInt(null);
-    const cell = W.grid[y]?.[x];
-    if (!cell || !Array.isArray(cell) || cell.length < 2) return;
-    const [id, k] = cell;
-    if (typeof id !== "string" || typeof k !== "number") return;
-    const rawEntry = catalog[id];
-    let safeEdges: any[] = [];
-    if (Array.isArray(rawEntry)) safeEdges = rawEntry;
-    else if (rawEntry && typeof rawEntry === "object" && Array.isArray(rawEntry.edges)) safeEdges = rawEntry.edges;
-    const e = rotEdges(safeEdges, k);
-    setSel({ x, y, id, k, e });
-    Promise.all([
-      fetch(`/api/worlds/${wid}/tables/local?x=${x}&y=${y}`).then((r) => r.json()).catch(() => null),
-      fetch(`/api/worlds/${wid}/bataille?tid=${id}`).then((r) => r.json()).catch(() => null),
-    ]).then(([t, b]) => setInsp({ t, b }));
-  };
-
-  const isOpenable = sel ? openable.has(sel.id) : false;
-
-  // CORRECTIF v1.9.2 : handler du slider de zoom avec centrage intelligent
-  const onZoomSlider = (e: any) => {
-    const newS = +e.target.value;
-    // Cible : tuile sélectionnée si elle existe, sinon centre de la carte
-    const targetX = sel ? MARG + sel.x * CELL + CELL / 2 : IW / 2;
-    const targetY = sel ? MARG + sel.y * CELL + CELL / 2 : IH / 2;
-    const el = containerRef.current;
-    if (!el) { pz.setV({ s: newS, x: 0, y: 0 }); return; }
-    const cw = el.clientWidth, ch = el.clientHeight;
-    // Formule : position du target au centre du conteneur après zoom
-    pz.setV({
-      s: newS,
-      x: cw / 2 - targetX * newS,
-      y: ch / 2 - targetY * newS,
-    });
-  };
-
-  return (
-    <div className="flex gap-4 h-full">
-      <div ref={containerRef}
-        className="relative flex-1 overflow-hidden bg-stone-950 rounded border border-stone-700"
-        onWheel={pz.onWheel} onMouseDown={pz.down} onMouseMove={pz.move}
-        onMouseUp={pz.up} onMouseLeave={pz.up}>
-        <div style={{
-          transform: `translate(${pz.v.x}px,${pz.v.y}px) scale(${pz.v.s})`,
-          transformOrigin: "0 0", width: IW, height: IH, position: "relative",
-        }}>
-          <img src={`/api/worlds/${wid}/map.png`} style={{ position: "absolute", inset: 0 }} draggable={false} />
-          <svg width={IW} height={IH} style={{ position: "absolute", inset: 0 }}>
-            {cal.bords && W.bords?.map((b: any, i: number) => (
-              <line key={"b" + i}
-                x1={MARG + (b[0] + (b[2] ? 1 : 0.5)) * CELL}
-                y1={MARG + (b[1] + (b[3] ? 1 : 0.5)) * CELL}
-                x2={MARG + (b[0] + (b[2] ? 1 : 0.5)) * CELL + (b[2] ? 0 : CELL)}
-                y2={MARG + (b[1] + (b[3] ? 1 : 0.5)) * CELL + (b[3] ? 0 : CELL)}
-                stroke="#f43f5e" strokeWidth={2} strokeDasharray="6 4" />
-            ))}
-            {cal.peages && W.monde?.peages?.map((p: any, i: number) => (
-              <circle key={"p" + i} cx={MARG + p.x * CELL + CELL / 2} cy={MARG + p.y * CELL + CELL / 2} r={6}
-                fill={p.etat === "detruit" ? "#111" : p.etat === "ferme" ? "#dc2626" : p.etat === "franc" ? "#fff" : "#b45309"}
-                stroke="#000" />
-            ))}
-            {cal.quetes && W.quetes?.map((q: any, i: number) => (
-              <text key={"q" + i} x={MARG + q.coord[0] * CELL + 8} y={MARG + q.coord[1] * CELL + 20} fontSize={18}>📍</text>
-            ))}
-            {sel && (
-              <rect x={MARG + sel.x * CELL} y={MARG + sel.y * CELL} width={CELL} height={CELL}
-                fill="none" stroke="#fbbf24" strokeWidth={3} />
-            )}
-            {W.grid.map((row: any, y: number) =>
-              row.map((_: any, x: number) => (
-                <rect key={x + "-" + y} x={MARG + x * CELL} y={MARG + y * CELL}
-                  width={CELL} height={CELL} fill="transparent"
-                  onClick={() => click(x, y)} style={{ cursor: "pointer" }} />
-              ))
-            )}
-          </svg>
-        </div>
-        {/* CORRECTIF v1.9.2 : barre de zoom avec slider + bouton Ajuster + pourcentage */}
-        <div className="absolute top-2 right-2 flex items-center gap-2 bg-stone-900/80 rounded border border-stone-600 px-2 py-1">
-          <button onClick={pz.fit}
-            className="text-xs text-stone-200 hover:text-amber-400"
-            title="Ajuster la carte à l'écran">⊡ Ajuster</button>
-          <span className="text-[10px] text-stone-400">🔍</span>
-          <input
-            type="range"
-            min={0.2}
-            max={6}
-            step={0.05}
-            value={pz.v.s}
-            onChange={onZoomSlider}
-            className="w-24 accent-amber-500"
-            title="Zoom (centré sur la tuile sélectionnée)"
-          />
-          <span className="text-[10px] text-amber-400 font-mono w-8 text-right">
-            {(pz.v.s * 100).toFixed(0)}%
-          </span>
-        </div>
-      </div>
-
-      <div className="w-80 space-y-3 overflow-y-auto">
-        <Card title={<H label="Calques" help="Afficher/masquer les informations superposées à la carte." />}>
-          <div className="space-y-2 text-xs">
-            {LAYERS.map((ly) => (
-              <label key={ly.key} className="flex items-start gap-2 cursor-pointer">
-                <input type="checkbox" checked={(cal as any)[ly.key]}
-                  onChange={() => setCal({ ...cal, [ly.key]: !(cal as any)[ly.key] })} className="mt-0.5" />
-                <span>
-                  <span className="flex items-center gap-1">
-                    <b className="text-stone-200">{ly.label}</b>
-                    <Help text={ly.help} />
-                  </span>
-                  <span className="block text-stone-400">{ly.desc}</span>
-                </span>
-              </label>
-            ))}
-          </div>
-        </Card>
-
-        {sel && (
-          <Card title={<H label={`Tuile ${sel.id} · r${sel.k}`} help="Codes des arêtes H/B/G/D, position, table de rencontres locale, panneau de bataille et accès au plan Intérieur (P22)." />}>
-            <div className="text-xs space-y-1">
-              <div><b>Codes H/B/G/D :</b> {formatEdges(sel.e)}</div>
-              {/* CORRECTIF v1.9.1 : position de la tuile sur la grille */}
-              <div className="text-stone-400">
-                <b>Position :</b> ({sel.x}, {sel.y}) — grille {w}×{h}
-              </div>
-              {insp && (
-                <>
-                  <div>
-                    <b>Rencontres locales :</b>{" "}
-                    {Array.isArray(insp.t?.tab) ? insp.t.tab.length : 0} entrées d20
-                  </div>
-                  {Array.isArray(insp.t?.tab) && insp.t.tab.length > 0 && (
-                    <details className="bg-stone-900 rounded p-1">
-                      <summary className="cursor-pointer text-amber-400">Voir la table</summary>
-                      <ul className="mt-1 space-y-0.5">
-                        {insp.t.tab.map((r: any, i: number) => (
-                          <li key={i} className="text-stone-300">
-                            <span className="text-amber-500">{r[0]}–{r[1]}</span> {r[2]}{r[3] ? ` — ${r[3]}` : ""}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-                  {Array.isArray(insp.t?.sits) && insp.t.sits.length > 0 && (
-                    <div className="text-rose-400">⚠ Situations : {insp.t.sits.join(", ")}</div>
-                  )}
-                  {insp.b?.panneau && (
-                    <div className="text-rose-400">⚔ {insp.b.panneau} — {insp.b.modifs}</div>
-                  )}
-                </>
-              )}
-              {isOpenable ? (
-                <Btn onClick={() => setTabInt({ x: sel.x, y: sel.y })}>Ouvrir l'Intérieur (P22)</Btn>
-              ) : (
-                <div className="text-stone-500 italic">— pas de plan intérieur pour cette tuile —</div>
-              )}
-            </div>
-          </Card>
-        )}
-        {int && <InterieurView wid={wid} x={int.x} y={int.y} />}
-      </div>
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------------------
