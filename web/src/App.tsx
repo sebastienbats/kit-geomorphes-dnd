@@ -278,65 +278,89 @@ function Workspace({ wid, tab }: { wid: string; tab: string }) {
 }
 
 // ---------------------------------------------------------------------------
-// Pan/Zoom maison
+// Pan/Zoom maison — CORRECTIF v1.7 : FIT automatique + zoom sur curseur
 // ---------------------------------------------------------------------------
-function usePanZoom() {
+function usePanZoom(containerRef: any, iw: number, ih: number) {
   const [v, setV] = useState({ s: 1, x: 0, y: 0 });
   const drag = useRef<any>(null);
+
+  const fit = useCallback(() => {
+    const el = containerRef.current;
+    if (!el || !iw || !ih) return;
+    const cw = el.clientWidth;
+    const ch = el.clientHeight;
+    if (cw === 0 || ch === 0) return;
+    const s = Math.min(cw / iw, ch / ih) * 0.96;
+    setV({ s, x: (cw - iw * s) / 2, y: (ch - ih * s) / 2 });
+  }, [containerRef, iw, ih]);
+
+  // Re-fit quand la carte ou le conteneur change de taille
+  useEffect(() => {
+    fit();
+    const onResize = () => fit();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [fit]);
+
   const onWheel = (e: any) => {
     e.preventDefault();
-    const s = Math.min(4, Math.max(0.4, v.s * (e.deltaY < 0 ? 1.15 : 0.87)));
-    setV({ ...v, s });
+    setV((prev) => {
+      const s = Math.min(6, Math.max(0.2, prev.s * (e.deltaY < 0 ? 1.15 : 0.87)));
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return { ...prev, s };
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const k = s / prev.s;
+      return { s, x: mx - (mx - prev.x) * k, y: my - (my - prev.y) * k };
+    });
   };
   const down = (e: any) => (drag.current = { x: e.clientX - v.x, y: e.clientY - v.y });
   const move = (e: any) => {
-    if (drag.current) setV({ ...v, x: e.clientX - drag.current.x, y: e.clientY - drag.current.y });
+    if (drag.current)
+      setV((p) => ({ ...p, x: e.clientX - drag.current.x, y: e.clientY - drag.current.y }));
   };
   const up = () => (drag.current = null);
-  return { v, setV, onWheel, down, move, up };
+
+  return { v, setV, onWheel, down, move, up, fit };
 }
 
 // ---------------------------------------------------------------------------
-// Carte interactive — CORRECTIFS v1.5 + v1.6
+// Carte interactive — CORRECTIFS v1.5 + v1.6 + v1.7
 // ---------------------------------------------------------------------------
 function Carte({ wid, W }: { wid: string; W: any }) {
   const [sel, setSel] = useState<any>(null);
   const [cal, setCal] = useState({ bords: true, peages: true, quetes: true });
   const [insp, setInsp] = useState<any>(null);
   const [int, setTabInt] = useState<any>(null);
-  const pz = usePanZoom();
   const [catalog, setCatalog] = useState<any>({});
-
-  useEffect(() => {
-    j("/api/catalog")
-      .then(setCatalog)
-      .catch(() => {});
-  }, []);
+  const [openable, setOpenable] = useState<Set<string>>(new Set());
+  const containerRef = useRef<HTMLDivElement>(null);
 
   const w = W.meta.w;
   const h = W.meta.h;
   const IW = w * CELL + 2 * MARG;
   const IH = h * CELL + 2 * MARG;
+  const pz = usePanZoom(containerRef, IW, IH);
+
+  useEffect(() => {
+    j("/api/catalog").then(setCatalog).catch(() => {});
+    j("/api/openable")
+      .then((r) => setOpenable(new Set(r.ids || [])))
+      .catch(() => {});
+  }, []);
 
   // CORRECTIF v1.5 : click() tolérant aux deux formats de catalogue
-  // Format 1 (backend actuel) : {T106: [["PL","c"], ["PL",null], ...]}
-  // Format 2 (ancien) : {T106: {edges: [["PL","c"], ...]}}
   const click = (x: number, y: number) => {
     const cell = W.grid[y]?.[x];
     if (!cell || !Array.isArray(cell) || cell.length < 2) return;
     const [id, k] = cell;
     if (typeof id !== "string" || typeof k !== "number") return;
 
-    // Récupération robuste des arêtes (gère les deux formats)
     const rawEntry = catalog[id];
     let safeEdges: any[] = [];
-    if (Array.isArray(rawEntry)) {
-      // Format 1 : tableau direct
-      safeEdges = rawEntry;
-    } else if (rawEntry && typeof rawEntry === "object" && Array.isArray(rawEntry.edges)) {
-      // Format 2 : objet avec propriété edges
+    if (Array.isArray(rawEntry)) safeEdges = rawEntry;
+    else if (rawEntry && typeof rawEntry === "object" && Array.isArray(rawEntry.edges))
       safeEdges = rawEntry.edges;
-    }
 
     const e = rotEdges(safeEdges, k);
 
@@ -347,9 +371,12 @@ function Carte({ wid, W }: { wid: string; W: any }) {
     ]).then(([t, b]) => setInsp({ t, b }));
   };
 
+  const isOpenable = sel ? openable.has(sel.id) : false;
+
   return (
     <div className="flex gap-4 h-full">
       <div
+        ref={containerRef}
         className="relative flex-1 overflow-hidden bg-stone-950 rounded border border-stone-700"
         onWheel={pz.onWheel}
         onMouseDown={pz.down}
@@ -442,7 +469,16 @@ function Carte({ wid, W }: { wid: string; W: any }) {
             )}
           </svg>
         </div>
+        {/* CORRECTIF v1.7 : bouton d'ajustement */}
+        <button
+          onClick={pz.fit}
+          className="absolute top-2 right-2 px-2 py-1 rounded bg-stone-800/80 hover:bg-stone-700 text-xs border border-stone-600"
+          title="Ajuster la carte à l'écran"
+        >
+          ⊡ Ajuster
+        </button>
       </div>
+
       <div className="w-80 space-y-3 overflow-y-auto">
         <Card title="Calques">
           <div className="flex gap-2 text-xs">
@@ -477,17 +513,18 @@ function Carte({ wid, W }: { wid: string; W: any }) {
                       <ul className="mt-1 space-y-0.5">
                         {insp.t.tab.map((r: any, i: number) => (
                           <li key={i} className="text-stone-300">
-                            <span className="text-amber-500">{r[0]}–{r[1]}</span>{" "}
-                            {r[2]}{r[3] ? ` — ${r[3]}` : ""}
+                            <span className="text-amber-500">
+                              {r[0]}–{r[1]}
+                            </span>{" "}
+                            {r[2]}
+                            {r[3] ? ` — ${r[3]}` : ""}
                           </li>
                         ))}
                       </ul>
                     </details>
                   )}
                   {Array.isArray(insp.t?.sits) && insp.t.sits.length > 0 && (
-                    <div className="text-rose-400">
-                      ⚠ Situations : {insp.t.sits.join(", ")}
-                    </div>
+                    <div className="text-rose-400">⚠ Situations : {insp.t.sits.join(", ")}</div>
                   )}
                   {insp.b?.panneau && (
                     <div className="text-rose-400">
@@ -496,9 +533,16 @@ function Carte({ wid, W }: { wid: string; W: any }) {
                   )}
                 </>
               )}
-              <Btn onClick={() => setTabInt({ x: sel.x, y: sel.y })}>
-                Ouvrir l'Intérieur (P22)
-              </Btn>
+              {/* CORRECTIF v1.7 : bouton affiché SEULEMENT si la tuile est ouvrable */}
+              {isOpenable ? (
+                <Btn onClick={() => setTabInt({ x: sel.x, y: sel.y })}>
+                  Ouvrir l'Intérieur (P22)
+                </Btn>
+              ) : (
+                <div className="text-stone-500 italic">
+                  — pas de plan intérieur pour cette tuile —
+                </div>
+              )}
             </div>
           </Card>
         )}
@@ -516,11 +560,15 @@ function InterieurView({ wid, x, y }: { wid: string; x: number; y: number }) {
   const [err, setErr] = useState(false);
   const src = `/api/worlds/${wid}/interieur/${x}/${y}?sat=${sat}`;
 
+  useEffect(() => {
+    setErr(false);
+  }, [x, y]);
+
   return (
     <Card title={`Intérieur (${x},${y})`}>
       {err ? (
         <div className="text-red-400 text-xs">
-          Image indisponible — coordonnées hors limites ou tuile non ouvrable.
+          Image indisponible — tuile non ouvrable ou hors limites.
         </div>
       ) : (
         <img
@@ -727,6 +775,9 @@ function Interieur({ wid, W }: { wid: string; W: any }) {
           <span className="text-stone-400">
             (x,y) — grille {w}×{h}
           </span>
+        </div>
+        <div className="text-stone-500">
+          Seules les tuiles <b>DN / VI / CD</b> (donjon, village, cité) ont un plan intérieur.
         </div>
         <InterieurView wid={wid} x={x} y={y} />
       </div>
