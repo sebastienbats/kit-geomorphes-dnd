@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v1.8.
+Couche service du Kit Géomorphes Web — consolidée v1.9.
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
@@ -19,6 +19,12 @@ CORRECTIFS v1.7 :
 CORRECTIFS v1.8 :
   * Paramètre `name` pour nommer les mondes (stocké dans meta.json + SQLite)
   * Fallback automatique "Monde <seed>" si aucun nom fourni
+CORRECTIFS v1.9 :
+  * load_world() normalise les tuples perdus par le round-trip JSON :
+    - routes[].pts : list[list] -> list[tuple]  (sinon set.update() plante :
+      "TypeError: unhashable type: 'list'" dans rencontres_dyn.precompute)
+    - peages[].pair : list -> tuple (sinon les comparaisons p["pair"]==k échouent)
+    - ev[] : 5e champ xy -> tuple
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -98,7 +104,34 @@ def _find_tile(tid):
     return fallback
 
 # ---------------------------------------------------------------------------
-# Construction d'un monde complet — CORRECTIF v1.8 : paramètre name
+# CORRECTIF v1.9 : normalisation JSON -> tuples
+# ---------------------------------------------------------------------------
+def _norm_pts(pts):
+    """[[x,y], ...] -> [(x,y), ...] ; tolère les éléments déjà en tuples."""
+    return [tuple(p) for p in pts] if pts else []
+
+def _normalize_monde(m):
+    """Remet en forme les structures perdues par le round-trip JSON."""
+    for r in m.get("routes", []):
+        if "pts" in r:
+            r["pts"] = _norm_pts(r["pts"])
+    for p in m.get("peages", []):
+        if isinstance(p.get("pair"), list):
+            p["pair"] = tuple(p["pair"])
+    return m
+
+def _normalize_ev(ev):
+    """Chaque événement : 5e champ (xy) -> tuple."""
+    out = []
+    for e in ev:
+        e = list(e)
+        if len(e) >= 5 and isinstance(e[4], list):
+            e[4] = tuple(e[4])
+        out.append(tuple(e))
+    return out
+
+# ---------------------------------------------------------------------------
+# Construction d'un monde complet
 # ---------------------------------------------------------------------------
 def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     b = WORLD_DIR / wid
@@ -168,7 +201,6 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     json.dump({"tables": tables, "fam_sit": {k: sorted(v) for k, v in fam_sit.items()}}, open(b / "tables.json", "w"))
     json.dump(qu, open(b / "quetes.json", "w"))
     json.dump([list(x) for x in bords], open(b / "bords.json", "w"))
-    # CORRECTIF v1.8 : nom stocké dans meta.json
     json.dump({"seed": seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
                "name": name or ("Monde %d" % seed), "created": time.time()},
               open(b / "meta.json", "w"))
@@ -222,7 +254,7 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     job.pct = 100
     job.stage = "terminé"
 
-    # Enregistrement bibliothèque — CORRECTIF v1.8 : nom stocké en base
+    # Enregistrement bibliothèque
     c = db()
     c.execute("INSERT OR REPLACE INTO worlds VALUES(?,?,?,?,?)",
               (wid, name or ("Monde %d" % seed), seed, json.dumps([w, h, royaumes, ans]), time.time()))
@@ -230,7 +262,6 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     c.close()
     return wid
 
-# CORRECTIF v1.8 : paramètre name ajouté
 def submit_build(seed, w, h, royaumes, ans, name=None):
     wid = uuid.uuid4().hex[:10]
     job = Job()
@@ -345,6 +376,8 @@ def load_world(wid):
     grid = [[(_find_tile(i), k, G.rot_edges(_find_tile(i)["edges"], k))
              for i, k in row] for row in grid_ser]
     m = json.load(open(b / "monde.json"))
+    # CORRECTIF v1.9 : normalisation des tuples perdus par JSON
+    _normalize_monde(m)
     monde = {
         "grid": grid,
         "realm": m["realm"],
@@ -355,10 +388,11 @@ def load_world(wid):
     }
     etats = {tuple(int(z) for z in k.split(",")): v for k, v in json.load(open(b / "etats.json")).items()}
     T = json.load(open(b / "tables.json"))
+    ev = _normalize_ev(json.load(open(b / "ev.json")))
     W = {
         "meta": meta, "seed": meta["seed"], "grid": grid, "monde": monde, "etats": etats,
         "fiches": json.load(open(b / "fiches.json")),
-        "ev": json.load(open(b / "ev.json")),
+        "ev": ev,
         "tables": T["tables"], "fam_sit": T["fam_sit"],
         "quetes": json.load(open(b / "quetes.json")),
         "bords": json.load(open(b / "bords.json")),
@@ -409,6 +443,10 @@ def interieur_bytes(wid, x, y, sat):
 def table_locale(wid, x, y):
     W = load_world(wid)
     if not W:
+        return None, None
+    h = len(W["grid"])
+    w = len(W["grid"][0]) if h > 0 else 0
+    if not (0 <= x < w and 0 <= y < h):
         return None, None
     return R.table_locale(W["grid"], W["P"], x, y)
 
