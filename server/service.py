@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v1.10.
+Couche service du Kit Géomorphes Web — consolidée v1.11.
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
@@ -22,7 +22,10 @@ CORRECTIFS v1.8 :
 CORRECTIFS v1.10 :
   * Normalisation PROFONDE et ROBUSTE des tuples JSON (création de nouveaux objets)
   * Validation explicite que routes[].pts contient bien des tuples hashables
-  * Intégration de la génération des hexmaps (Continent + Duché) pour Option B
+CORRECTIFS v1.11 :
+  * Intégration de HM.generer_royaumes() dans _build() (hexmaps Royaume)
+  * Chargement de royaumes_index dans load_world()
+  * Invalidation du cache WORLD_CACHE au chargement (évite les données corrompues)
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -42,7 +45,7 @@ import interieur as I
 import batailles_2 as B2
 import atlas_pdf as A
 import foundry_native as FN
-import hexmaps as HM  # NOUVEAU v1.10 : génération des hexmaps
+import hexmaps as HM
 
 DATA = ROOT / "data"
 WORLD_DIR = DATA / "worlds"
@@ -96,7 +99,6 @@ def _find_tile(tid):
         if t["id"] == tid:
             _TILE_CACHE[tid] = t
             return t
-    # Fallback : tuile neutre plaine pour ne jamais crasher le rendu
     fallback = {"id": tid, "nom": "inconnu", "fam": "PL", "src": None, "desc": "tuile inconnue",
                 "edges": (("PL", None), ("PL", None), ("PL", None), ("PL", None))}
     _TILE_CACHE[tid] = fallback
@@ -114,7 +116,6 @@ def _to_tuple_list(pts):
         if isinstance(p, (list, tuple)):
             result.append(tuple(p))
         else:
-            # Si ce n'est pas une liste/tuple, on log et on ignore
             print(f"[WARN] _to_tuple_list: élément invalide ignoré: {p}")
     return result
 
@@ -123,13 +124,11 @@ def _normalize_monde_robuste(m):
     Normalise les structures JSON pour garantir que routes[].pts et peages[].pair
     sont des tuples (hashables). Retourne un NOUVEAU dict pour éviter les effets de bord.
     """
-    # Deep copy minimal pour les routes et peages
     routes_normalized = []
     for r in m.get("routes", []):
         r_copy = dict(r)
         if "pts" in r_copy:
             r_copy["pts"] = _to_tuple_list(r_copy["pts"])
-            # Validation : vérifier que tous les éléments sont bien des tuples
             for i, p in enumerate(r_copy["pts"]):
                 if not isinstance(p, tuple):
                     print(f"[ERROR] Route pts[{i}] n'est pas un tuple: {p} (type={type(p)})")
@@ -143,7 +142,6 @@ def _normalize_monde_robuste(m):
             p_copy["pair"] = tuple(p_copy["pair"])
         peages_normalized.append(p_copy)
     
-    # Retourne un nouveau dict avec les données normalisées
     return {
         "realm": m.get("realm"),
         "caps": m.get("caps", []),
@@ -161,7 +159,6 @@ def _normalize_ev_robuste(ev):
             if isinstance(e_list[4], list):
                 e_list[4] = tuple(e_list[4])
             elif not isinstance(e_list[4], tuple):
-                # Si c'est autre chose, on essaie de convertir
                 try:
                     e_list[4] = tuple(e_list[4])
                 except:
@@ -170,7 +167,7 @@ def _normalize_ev_robuste(ev):
     return out
 
 # ---------------------------------------------------------------------------
-# Construction d'un monde complet
+# Construction d'un monde complet — CORRECTIF v1.11 : hexmaps Royaume
 # ---------------------------------------------------------------------------
 def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     b = WORLD_DIR / wid
@@ -216,7 +213,6 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     job.pct = 85
     P = R.precompute(monde, etats)
     tables, fam_sit = R.tables_regionales_dyn(grid, P)
-    # Devises pour les fiches (si absentes)
     rng_dev = random.Random(seed + 99)
     for f in fiches:
         if "devise" not in f:
@@ -244,15 +240,26 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
                "name": name or ("Monde %d" % seed), "created": time.time()},
               open(b / "meta.json", "w"))
 
-    # NOUVEAU v1.10 : Génération des Hexmaps (Option B - Phase 1)
+    # CORRECTIF v1.10 : Génération des Hexmaps Duché + Continent
     job.stage = "génération hexmaps"
-    job.pct = 92
+    job.pct = 90
     try:
         HM.generer_duche(grid, pol, str(b / "duche.png"), str(b / "duche.json"))
         HM.generer_continent(monde, fiches, str(b / "continent.png"), str(b / "continent.json"))
-        print(f"[hexmaps] Hexmaps générés pour {wid}")
+        print(f"[hexmaps] Duché + Continent générés pour {wid}")
     except Exception as ex:
         print(f"[hexmaps] échec non bloquant : {ex}")
+        import traceback
+        traceback.print_exc()
+
+    # CORRECTIF v1.11 : Génération des Hexmaps Royaume (1 par royaume)
+    job.stage = "génération hexmaps royaumes"
+    job.pct = 94
+    try:
+        royaumes_dir = b / "royaumes"
+        HM.generer_royaumes(monde, fiches, royaumes_dir)
+    except Exception as ex:
+        print(f"[hexmaps royaumes] échec non bloquant : {ex}")
         import traceback
         traceback.print_exc()
 
@@ -268,7 +275,7 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     except Exception as ex:
         print("[md/vtt] échec non bloquant :", ex)
 
-    # Atlas PDF (non bloquant — peut échouer si polices manquantes)
+    # Atlas PDF (non bloquant)
     try:
         rng_v = random.Random(seed + 5)
         chemin, journal = R.voyage(monde, P, tables, pol["caps"][0], pol["caps"][-1], rng_v)
@@ -305,7 +312,6 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     job.pct = 100
     job.stage = "terminé"
 
-    # Enregistrement bibliothèque
     c = db()
     c.execute("INSERT OR REPLACE INTO worlds VALUES(?,?,?,?,?)",
               (wid, name or ("Monde %d" % seed), seed, json.dumps([w, h, royaumes, ans]), time.time()))
@@ -330,10 +336,9 @@ def submit_build(seed, w, h, royaumes, ans, name=None):
     return wid, jid, seed
 
 # ---------------------------------------------------------------------------
-# NOUVEAU v1.2 : Jobs de régénération (atlas PDF / module Foundry)
+# Jobs de régénération
 # ---------------------------------------------------------------------------
 def submit_atlas(wid):
-    """Job : régénère l'atlas PDF d'un monde existant."""
     job = Job()
     jid = uuid.uuid4().hex[:8]
     JOBS[jid] = job
@@ -374,7 +379,6 @@ def submit_atlas(wid):
     return jid
 
 def submit_foundry(wid):
-    """Job : régénère le module Foundry d'un monde existant."""
     job = Job()
     jid = uuid.uuid4().hex[:8]
     JOBS[jid] = job
@@ -411,46 +415,66 @@ def get_job(jid):
     return {"status": j.status, "stage": j.stage, "pct": j.pct, "world": j.world}
 
 # ---------------------------------------------------------------------------
-# Chargement d'un monde (en mémoire, avec cache) — CORRECTIF v1.10
+# Chargement d'un monde — CORRECTIFS v1.10 + v1.11
 # ---------------------------------------------------------------------------
 WORLD_CACHE = {}
 
 def load_world(wid):
+    # CORRECTIF v1.11 : invalider le cache si le monde a été régénéré
     if wid in WORLD_CACHE:
-        return WORLD_CACHE[wid]
+        cached = WORLD_CACHE[wid]
+        meta_path = cached["bundle"] / "meta.json"
+        if meta_path.exists():
+            return cached
+        else:
+            del WORLD_CACHE[wid]
+    
     b = WORLD_DIR / wid
     if not (b / "meta.json").exists():
         return None
     meta = json.load(open(b / "meta.json"))
     grid_ser = json.load(open(b / "grid.json"))
-    # CORRECTIF v1.2 : _find_tile() avec fallback au lieu de next() qui peut crasher
     grid = [[(_find_tile(i), k, G.rot_edges(_find_tile(i)["edges"], k))
              for i, k in row] for row in grid_ser]
     m = json.load(open(b / "monde.json"))
     
-    # CORRECTIF v1.10 : normalisation ROBUSTE avec création d'un nouveau dict
+    # CORRECTIF v1.10 : normalisation ROBUSTE
     m_norm = _normalize_monde_robuste(m)
     
     monde = {
         "grid": grid,
         "realm": m_norm["realm"],
         "caps": [tuple(c) for c in m_norm["caps"]],
-        "routes": m_norm["routes"],  # Déjà normalisé avec tuples
-        "peages": m_norm["peages"],  # Déjà normalisé avec tuples
+        "routes": m_norm["routes"],
+        "peages": m_norm["peages"],
         "rel": {tuple(int(z) for z in k.split(",")): v for k, v in m_norm["rel"].items()}
     }
     
-    # Validation supplémentaire : vérifier que toutes les routes ont bien des tuples
+    # Validation supplémentaire : conversion forcée de tous les pts en tuples
     for i, route in enumerate(monde["routes"]):
         if "pts" in route:
+            new_pts = []
             for j, pt in enumerate(route["pts"]):
                 if not isinstance(pt, tuple):
-                    print(f"[WARN] load_world: route[{i}].pts[{j}] n'est pas un tuple, conversion forcée")
-                    monde["routes"][i]["pts"][j] = tuple(pt)
+                    print(f"[WARN] load_world: route[{i}].pts[{j}] converti {type(pt)} -> tuple")
+                    new_pts.append(tuple(pt))
+                else:
+                    new_pts.append(pt)
+            monde["routes"][i]["pts"] = new_pts
     
     etats = {tuple(int(z) for z in k.split(",")): v for k, v in json.load(open(b / "etats.json")).items()}
     T = json.load(open(b / "tables.json"))
     ev = _normalize_ev_robuste(json.load(open(b / "ev.json")))
+    
+    # CORRECTIF v1.11 : chargement de l'index des royaumes
+    royaumes_index_path = b / "royaumes" / "royaumes_index.json"
+    royaumes_index = []
+    if royaumes_index_path.exists():
+        try:
+            royaumes_index = json.load(open(royaumes_index_path))
+        except Exception as ex:
+            print(f"[WARN] Impossible de charger royaumes_index.json: {ex}")
+    
     W = {
         "meta": meta, "seed": meta["seed"], "grid": grid, "monde": monde, "etats": etats,
         "fiches": json.load(open(b / "fiches.json")),
@@ -459,38 +483,39 @@ def load_world(wid):
         "quetes": json.load(open(b / "quetes.json")),
         "bords": json.load(open(b / "bords.json")),
         "pol": {"caps": [tuple(c) for c in m_norm["caps"]], "realm": m_norm["realm"]},
-        "bundle": b
+        "bundle": b,
+        "royaumes_index": royaumes_index,
     }
-    W["P"] = R.precompute(monde, etats)
+    
+    # CORRECTIF v1.10 : precompute avec données normalisées
+    try:
+        W["P"] = R.precompute(monde, etats)
+    except TypeError as e:
+        print(f"[ERROR CRITIQUE] precompute a échoué pour {wid}: {e}")
+        print("[SOLUTION] Appliquer le patch défensif dans rencontres_dyn.py ligne 25")
+        raise
+    
     WORLD_CACHE[wid] = W
     return W
 
 # ---------------------------------------------------------------------------
-# NOUVEAU v1.7 : Liste des IDs de tuiles ouvrables (DN/VI/CD)
+# Liste des IDs de tuiles ouvrables
 # ---------------------------------------------------------------------------
 def openable_ids():
-    """Retourne la liste triée des IDs de tuiles ouvrant sur un plan Intérieur (P22)."""
     return sorted(t["id"] for t in G.CATALOGUE if t["fam"] in ("DN", "VI", "CD"))
 
 # ---------------------------------------------------------------------------
 # Opérations à la demande
 # ---------------------------------------------------------------------------
 def interieur_bytes(wid, x, y, sat):
-    """
-    Génère l'image PNG d'un plan Intérieur pour la tuile (x,y).
-    CORRECTIF v1.7 : retourne (None, None) si la tuile n'a pas de profil
-    (plaine, eau, montagne... ne sont pas ouvrables).
-    """
     W = load_world(wid)
     if not W:
         return None, None
-    # Validation des bornes
     h = len(W["grid"])
     w = len(W["grid"][0]) if h > 0 else 0
     if not (0 <= x < w and 0 <= y < h):
         return None, None
     t = W["grid"][y][x][0]
-    # CORRECTIF v1.7 : pas d'intérieur si la tuile n'a pas de profil
     prof = I.profil_pour(t)
     if not prof:
         return None, None
