@@ -297,7 +297,7 @@ function usePanZoom() {
 }
 
 // ---------------------------------------------------------------------------
-// Carte interactive
+// Carte interactive — CORRECTIFS v1.5 + v1.6
 // ---------------------------------------------------------------------------
 function Carte({ wid, W }: { wid: string; W: any }) {
   const [sel, setSel] = useState<any>(null);
@@ -464,11 +464,31 @@ function Carte({ wid, W }: { wid: string; W: any }) {
               <div>
                 <b>Codes H/B/G/D :</b> {formatEdges(sel.e)}
               </div>
+              {/* CORRECTIF v1.6 : insp.t est {tab, sits}, pas un tableau */}
               {insp && (
                 <>
                   <div>
-                    <b>Rencontres locales :</b> {insp.t?.length || 0} entrées d20
+                    <b>Rencontres locales :</b>{" "}
+                    {Array.isArray(insp.t?.tab) ? insp.t.tab.length : 0} entrées d20
                   </div>
+                  {Array.isArray(insp.t?.tab) && insp.t.tab.length > 0 && (
+                    <details className="bg-stone-900 rounded p-1">
+                      <summary className="cursor-pointer text-amber-400">Voir la table</summary>
+                      <ul className="mt-1 space-y-0.5">
+                        {insp.t.tab.map((r: any, i: number) => (
+                          <li key={i} className="text-stone-300">
+                            <span className="text-amber-500">{r[0]}–{r[1]}</span>{" "}
+                            {r[2]}{r[3] ? ` — ${r[3]}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                  {Array.isArray(insp.t?.sits) && insp.t.sits.length > 0 && (
+                    <div className="text-rose-400">
+                      ⚠ Situations : {insp.t.sits.join(", ")}
+                    </div>
+                  )}
                   {insp.b?.panneau && (
                     <div className="text-rose-400">
                       ⚔ {insp.b.panneau} — {insp.b.modifs}
