@@ -384,6 +384,9 @@ function usePanZoom(containerRef: any, iw: number, ih: number) {
 
 // ---------------------------------------------------------------------------
 // Carte interactive — calques avec descriptions
+// CORRECTIF v1.9.1 :
+//   1. click() réinitialise int (plan intérieur) quand on change de tuile
+//   2. Panneau inspecteur : ligne "Position (x,y)" ajoutée après les codes H/B/G/D
 // ---------------------------------------------------------------------------
 function Carte({ wid, W }: { wid: string; W: any }) {
   const [sel, setSel] = useState<any>(null);
@@ -405,7 +408,9 @@ function Carte({ wid, W }: { wid: string; W: any }) {
     j("/api/openable").then((r) => setOpenable(new Set(r.ids || []))).catch(() => {});
   }, []);
 
+  // CORRECTIF v1.9.1 : setTabInt(null) pour fermer le plan intérieur quand on change de tuile
   const click = (x: number, y: number) => {
+    setTabInt(null);
     const cell = W.grid[y]?.[x];
     if (!cell || !Array.isArray(cell) || cell.length < 2) return;
     const [id, k] = cell;
@@ -490,9 +495,13 @@ function Carte({ wid, W }: { wid: string; W: any }) {
         </Card>
 
         {sel && (
-          <Card title={<H label={`Tuile ${sel.id} · r${sel.k}`} help="Codes des arêtes H/B/G/D, table de rencontres locale, panneau de bataille et accès au plan Intérieur (P22)." />}>
+          <Card title={<H label={`Tuile ${sel.id} · r${sel.k}`} help="Codes des arêtes H/B/G/D, position, table de rencontres locale, panneau de bataille et accès au plan Intérieur (P22)." />}>
             <div className="text-xs space-y-1">
               <div><b>Codes H/B/G/D :</b> {formatEdges(sel.e)}</div>
+              {/* CORRECTIF v1.9.1 : position de la tuile sur la grille */}
+              <div className="text-stone-400">
+                <b>Position :</b> ({sel.x}, {sel.y}) — grille {w}×{h}
+              </div>
               {insp && (
                 <>
                   <div>
