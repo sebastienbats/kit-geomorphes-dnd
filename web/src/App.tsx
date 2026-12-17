@@ -387,6 +387,8 @@ function usePanZoom(containerRef: any, iw: number, ih: number) {
 // CORRECTIF v1.9.1 :
 //   1. click() réinitialise int (plan intérieur) quand on change de tuile
 //   2. Panneau inspecteur : ligne "Position (x,y)" ajoutée après les codes H/B/G/D
+// CORRECTIF v1.9.2 :
+//   3. Zoom slider + centrage sur tuile sélectionnée (ou centre de carte)
 // ---------------------------------------------------------------------------
 function Carte({ wid, W }: { wid: string; W: any }) {
   const [sel, setSel] = useState<any>(null);
@@ -429,6 +431,23 @@ function Carte({ wid, W }: { wid: string; W: any }) {
 
   const isOpenable = sel ? openable.has(sel.id) : false;
 
+  // CORRECTIF v1.9.2 : handler du slider de zoom avec centrage intelligent
+  const onZoomSlider = (e: any) => {
+    const newS = +e.target.value;
+    // Cible : tuile sélectionnée si elle existe, sinon centre de la carte
+    const targetX = sel ? MARG + sel.x * CELL + CELL / 2 : IW / 2;
+    const targetY = sel ? MARG + sel.y * CELL + CELL / 2 : IH / 2;
+    const el = containerRef.current;
+    if (!el) { pz.setV({ s: newS, x: 0, y: 0 }); return; }
+    const cw = el.clientWidth, ch = el.clientHeight;
+    // Formule : position du target au centre du conteneur après zoom
+    pz.setV({
+      s: newS,
+      x: cw / 2 - targetX * newS,
+      y: ch / 2 - targetY * newS,
+    });
+  };
+
   return (
     <div className="flex gap-4 h-full">
       <div ref={containerRef}
@@ -470,9 +489,26 @@ function Carte({ wid, W }: { wid: string; W: any }) {
             )}
           </svg>
         </div>
-        <button onClick={pz.fit}
-          className="absolute top-2 right-2 px-2 py-1 rounded bg-stone-800/80 hover:bg-stone-700 text-xs border border-stone-600"
-          title="Ajuster la carte à l'écran">⊡ Ajuster</button>
+        {/* CORRECTIF v1.9.2 : barre de zoom avec slider + bouton Ajuster + pourcentage */}
+        <div className="absolute top-2 right-2 flex items-center gap-2 bg-stone-900/80 rounded border border-stone-600 px-2 py-1">
+          <button onClick={pz.fit}
+            className="text-xs text-stone-200 hover:text-amber-400"
+            title="Ajuster la carte à l'écran">⊡ Ajuster</button>
+          <span className="text-[10px] text-stone-400">🔍</span>
+          <input
+            type="range"
+            min={0.2}
+            max={6}
+            step={0.05}
+            value={pz.v.s}
+            onChange={onZoomSlider}
+            className="w-24 accent-amber-500"
+            title="Zoom (centré sur la tuile sélectionnée)"
+          />
+          <span className="text-[10px] text-amber-400 font-mono w-8 text-right">
+            {(pz.v.s * 100).toFixed(0)}%
+          </span>
+        </div>
       </div>
 
       <div className="w-80 space-y-3 overflow-y-auto">
