@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v1.2.
+Couche service du Kit Géomorphes Web — consolidée v1.7.
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
@@ -13,6 +13,9 @@ CORRECTIFS v1.2 :
   * Ajout de submit_atlas() et submit_foundry() pour les endpoints POST
   * load_world() robuste : fallback si ID de tuile absent du catalogue
   * Helper _find_tile() centralisé
+CORRECTIFS v1.7 :
+  * interieur_bytes() retourne None si la tuile n'a pas de profil (plaine, eau...)
+  * openable_ids() : liste des IDs de tuiles ouvrables (DN/VI/CD)
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -361,19 +364,36 @@ def load_world(wid):
     return W
 
 # ---------------------------------------------------------------------------
+# NOUVEAU v1.7 : Liste des IDs de tuiles ouvrables (DN/VI/CD)
+# ---------------------------------------------------------------------------
+def openable_ids():
+    """Retourne la liste triée des IDs de tuiles ouvrant sur un plan Intérieur (P22)."""
+    return sorted(t["id"] for t in G.CATALOGUE if t["fam"] in ("DN", "VI", "CD"))
+
+# ---------------------------------------------------------------------------
 # Opérations à la demande
 # ---------------------------------------------------------------------------
 def interieur_bytes(wid, x, y, sat):
+    """
+    Génère l'image PNG d'un plan Intérieur pour la tuile (x,y).
+    CORRECTIF v1.7 : retourne (None, None) si la tuile n'a pas de profil
+    (plaine, eau, montagne... ne sont pas ouvrables).
+    """
     W = load_world(wid)
     if not W:
         return None, None
-    # CORRECTIF v1.2 : validation des bornes avant accès
+    # Validation des bornes
     h = len(W["grid"])
     w = len(W["grid"][0]) if h > 0 else 0
     if not (0 <= x < w and 0 <= y < h):
         return None, None
     t = W["grid"][y][x][0]
-    prof, gi = I.ouvrir_interieur(t, W["seed"] + x * 31 + y * 17)
+    # CORRECTIF v1.7 : pas d'intérieur si la tuile n'a pas de profil
+    prof = I.profil_pour(t)
+    if not prof:
+        return None, None
+    gi = I.generer_int(*I.TAILLES_PROFIL.get(prof, (6, 5)),
+                       W["seed"] + x * 31 + y * 17, pool=I.PROFILS[prof])
     img = I.rendu_interieur(gi, cell=140, sat=sat)
     buf = io.BytesIO()
     img.save(buf, "PNG")
