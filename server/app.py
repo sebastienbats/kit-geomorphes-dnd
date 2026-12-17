@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — consolidée v1.8.
+API FastAPI du Kit Géomorphes Web — consolidée v1.11.
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
@@ -16,6 +16,9 @@ CORRECTIFS v1.7 :
 CORRECTIFS v1.8 :
   * champ "name" ajouté à WorldIn pour nommer les mondes
   * transmission du nom au backend via submit_build()
+CORRECTIFS v1.11 :
+  * Endpoints Hexmaps : GET /api/worlds/{wid}/hex/{type} (JSON) et .png
+  * Support des cartes multi-échelles (Continent, Duché) pour Option B
 """
 import json as _json
 import zipfile
@@ -31,14 +34,14 @@ from . import service as S
 
 ROOT = Path(__file__).resolve().parents[1]
 
-app = FastAPI(title="Kit Géomorphes D&D — API", version="1.8")
+app = FastAPI(title="Kit Géomorphes D&D — API", version="1.11")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ---------------------------------------------------------------------------
 # Modèles
 # ---------------------------------------------------------------------------
 class WorldIn(BaseModel):
-    name: str | None = None          # CORRECTIF v1.8 : nom du monde
+    name: str | None = None
     seed: int | None = None
     w: int = 11
     h: int = 8
@@ -63,7 +66,7 @@ def worlds():
     return S.list_worlds()
 
 # ---------------------------------------------------------------------------
-# Création d'un monde — CORRECTIF v1.8 : transmission du nom
+# Création d'un monde
 # ---------------------------------------------------------------------------
 @app.post("/api/worlds")
 def create(w: WorldIn):
@@ -91,12 +94,42 @@ def catalog():
     return {t["id"]: [list(e) for e in t["edges"]] for t in G.CATALOGUE}
 
 # ---------------------------------------------------------------------------
-# NOUVEAU v1.7 : IDs de tuiles ouvrables sur un plan Intérieur (P22)
+# IDs de tuiles ouvrables sur un plan Intérieur (P22)
 # ---------------------------------------------------------------------------
 @app.get("/api/openable")
 def openable():
     """Retourne la liste des IDs de tuiles ayant un profil Intérieur (DN/VI/CD)."""
     return {"ids": S.openable_ids()}
+
+# ---------------------------------------------------------------------------
+# NOUVEAU v1.11 : Endpoints Hexmaps (Option B - Phase 2)
+# ---------------------------------------------------------------------------
+@app.get("/api/worlds/{wid}/hex/{type}")
+def hex_map(wid: str, type: str):
+    """
+    Sert les données JSON des cartes hex (continent, duche).
+    Retourne la structure des hexagones avec leurs métadonnées.
+    """
+    if type not in ("continent", "duche"):
+        raise HTTPException(400, "type doit être 'continent' ou 'duche'")
+    
+    p_json = B(wid) / f"{type}.json"
+    if not p_json.exists():
+        raise HTTPException(404, f"Carte {type} non générée pour ce monde")
+    
+    return JSONResponse(_json.load(open(p_json)))
+
+@app.get("/api/worlds/{wid}/hex/{type}.png")
+def hex_map_png(wid: str, type: str):
+    """Sert directement l'image PNG de la carte hex."""
+    if type not in ("continent", "duche"):
+        raise HTTPException(400, "type doit être 'continent' ou 'duche'")
+    
+    p_png = B(wid) / f"{type}.png"
+    if not p_png.exists():
+        raise HTTPException(404, f"Image {type}.png non générée pour ce monde")
+    
+    return FileResponse(p_png, media_type="image/png")
 
 # ---------------------------------------------------------------------------
 # Métadonnées et données d'un monde
