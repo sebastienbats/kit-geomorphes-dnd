@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v1.9.
+Couche service du Kit Géomorphes Web — consolidée v1.10.
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
 - Génération des intérieurs, tables locales, batailles à la demande
-- Tous les exports (MD, VTT, Atlas PDF, Foundry) en try/except non bloquants
+- Tous les exports (MD, VTT, Atlas PDF, Foundry, Hexmaps) en try/except non bloquants
 - Format d'événements unifié 5-tuples (an, txt, typ, pair, xy)
 - Références K.G.* pour CHARTE, TERRAINS, FAM_COLORS, CATALOGUE
 CORRECTIFS v1.2 :
@@ -19,12 +19,10 @@ CORRECTIFS v1.7 :
 CORRECTIFS v1.8 :
   * Paramètre `name` pour nommer les mondes (stocké dans meta.json + SQLite)
   * Fallback automatique "Monde <seed>" si aucun nom fourni
-CORRECTIFS v1.9 :
-  * load_world() normalise les tuples perdus par le round-trip JSON :
-    - routes[].pts : list[list] -> list[tuple]  (sinon set.update() plante :
-      "TypeError: unhashable type: 'list'" dans rencontres_dyn.precompute)
-    - peages[].pair : list -> tuple (sinon les comparaisons p["pair"]==k échouent)
-    - ev[] : 5e champ xy -> tuple
+CORRECTIFS v1.10 :
+  * Normalisation PROFONDE et ROBUSTE des tuples JSON (création de nouveaux objets)
+  * Validation explicite que routes[].pts contient bien des tuples hashables
+  * Intégration de la génération des hexmaps (Continent + Duché) pour Option B
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +42,7 @@ import interieur as I
 import batailles_2 as B2
 import atlas_pdf as A
 import foundry_native as FN
+import hexmaps as HM  # NOUVEAU v1.10 : génération des hexmaps
 
 DATA = ROOT / "data"
 WORLD_DIR = DATA / "worlds"
@@ -104,30 +103,70 @@ def _find_tile(tid):
     return fallback
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v1.9 : normalisation JSON -> tuples
+# CORRECTIF v1.10 : normalisation JSON -> tuples (version robuste)
 # ---------------------------------------------------------------------------
-def _norm_pts(pts):
-    """[[x,y], ...] -> [(x,y), ...] ; tolère les éléments déjà en tuples."""
-    return [tuple(p) for p in pts] if pts else []
+def _to_tuple_list(pts):
+    """Convertit [[x,y], ...] en [(x,y), ...] de façon défensive."""
+    if not pts:
+        return []
+    result = []
+    for p in pts:
+        if isinstance(p, (list, tuple)):
+            result.append(tuple(p))
+        else:
+            # Si ce n'est pas une liste/tuple, on log et on ignore
+            print(f"[WARN] _to_tuple_list: élément invalide ignoré: {p}")
+    return result
 
-def _normalize_monde(m):
-    """Remet en forme les structures perdues par le round-trip JSON."""
+def _normalize_monde_robuste(m):
+    """
+    Normalise les structures JSON pour garantir que routes[].pts et peages[].pair
+    sont des tuples (hashables). Retourne un NOUVEAU dict pour éviter les effets de bord.
+    """
+    # Deep copy minimal pour les routes et peages
+    routes_normalized = []
     for r in m.get("routes", []):
-        if "pts" in r:
-            r["pts"] = _norm_pts(r["pts"])
+        r_copy = dict(r)
+        if "pts" in r_copy:
+            r_copy["pts"] = _to_tuple_list(r_copy["pts"])
+            # Validation : vérifier que tous les éléments sont bien des tuples
+            for i, p in enumerate(r_copy["pts"]):
+                if not isinstance(p, tuple):
+                    print(f"[ERROR] Route pts[{i}] n'est pas un tuple: {p} (type={type(p)})")
+                    r_copy["pts"][i] = tuple(p)
+        routes_normalized.append(r_copy)
+    
+    peages_normalized = []
     for p in m.get("peages", []):
-        if isinstance(p.get("pair"), list):
-            p["pair"] = tuple(p["pair"])
-    return m
+        p_copy = dict(p)
+        if "pair" in p_copy and isinstance(p_copy["pair"], list):
+            p_copy["pair"] = tuple(p_copy["pair"])
+        peages_normalized.append(p_copy)
+    
+    # Retourne un nouveau dict avec les données normalisées
+    return {
+        "realm": m.get("realm"),
+        "caps": m.get("caps", []),
+        "routes": routes_normalized,
+        "peages": peages_normalized,
+        "rel": m.get("rel", {})
+    }
 
-def _normalize_ev(ev):
-    """Chaque événement : 5e champ (xy) -> tuple."""
+def _normalize_ev_robuste(ev):
+    """Chaque événement : 5e champ (xy) -> tuple. Version robuste."""
     out = []
     for e in ev:
-        e = list(e)
-        if len(e) >= 5 and isinstance(e[4], list):
-            e[4] = tuple(e[4])
-        out.append(tuple(e))
+        e_list = list(e) if not isinstance(e, list) else e[:]
+        if len(e_list) >= 5:
+            if isinstance(e_list[4], list):
+                e_list[4] = tuple(e_list[4])
+            elif not isinstance(e_list[4], tuple):
+                # Si c'est autre chose, on essaie de convertir
+                try:
+                    e_list[4] = tuple(e_list[4])
+                except:
+                    print(f"[WARN] _normalize_ev: impossible de convertir xy={e_list[4]}")
+        out.append(tuple(e_list))
     return out
 
 # ---------------------------------------------------------------------------
@@ -204,6 +243,18 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     json.dump({"seed": seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
                "name": name or ("Monde %d" % seed), "created": time.time()},
               open(b / "meta.json", "w"))
+
+    # NOUVEAU v1.10 : Génération des Hexmaps (Option B - Phase 1)
+    job.stage = "génération hexmaps"
+    job.pct = 92
+    try:
+        HM.generer_duche(grid, pol, str(b / "duche.png"), str(b / "duche.json"))
+        HM.generer_continent(monde, fiches, str(b / "continent.png"), str(b / "continent.json"))
+        print(f"[hexmaps] Hexmaps générés pour {wid}")
+    except Exception as ex:
+        print(f"[hexmaps] échec non bloquant : {ex}")
+        import traceback
+        traceback.print_exc()
 
     # Markdown + VTT (non bloquant)
     try:
@@ -360,7 +411,7 @@ def get_job(jid):
     return {"status": j.status, "stage": j.stage, "pct": j.pct, "world": j.world}
 
 # ---------------------------------------------------------------------------
-# Chargement d'un monde (en mémoire, avec cache)
+# Chargement d'un monde (en mémoire, avec cache) — CORRECTIF v1.10
 # ---------------------------------------------------------------------------
 WORLD_CACHE = {}
 
@@ -376,19 +427,30 @@ def load_world(wid):
     grid = [[(_find_tile(i), k, G.rot_edges(_find_tile(i)["edges"], k))
              for i, k in row] for row in grid_ser]
     m = json.load(open(b / "monde.json"))
-    # CORRECTIF v1.9 : normalisation des tuples perdus par JSON
-    _normalize_monde(m)
+    
+    # CORRECTIF v1.10 : normalisation ROBUSTE avec création d'un nouveau dict
+    m_norm = _normalize_monde_robuste(m)
+    
     monde = {
         "grid": grid,
-        "realm": m["realm"],
-        "caps": [tuple(c) for c in m["caps"]],
-        "routes": m["routes"],
-        "peages": m["peages"],
-        "rel": {tuple(int(z) for z in k.split(",")): v for k, v in m["rel"].items()}
+        "realm": m_norm["realm"],
+        "caps": [tuple(c) for c in m_norm["caps"]],
+        "routes": m_norm["routes"],  # Déjà normalisé avec tuples
+        "peages": m_norm["peages"],  # Déjà normalisé avec tuples
+        "rel": {tuple(int(z) for z in k.split(",")): v for k, v in m_norm["rel"].items()}
     }
+    
+    # Validation supplémentaire : vérifier que toutes les routes ont bien des tuples
+    for i, route in enumerate(monde["routes"]):
+        if "pts" in route:
+            for j, pt in enumerate(route["pts"]):
+                if not isinstance(pt, tuple):
+                    print(f"[WARN] load_world: route[{i}].pts[{j}] n'est pas un tuple, conversion forcée")
+                    monde["routes"][i]["pts"][j] = tuple(pt)
+    
     etats = {tuple(int(z) for z in k.split(",")): v for k, v in json.load(open(b / "etats.json")).items()}
     T = json.load(open(b / "tables.json"))
-    ev = _normalize_ev(json.load(open(b / "ev.json")))
+    ev = _normalize_ev_robuste(json.load(open(b / "ev.json")))
     W = {
         "meta": meta, "seed": meta["seed"], "grid": grid, "monde": monde, "etats": etats,
         "fiches": json.load(open(b / "fiches.json")),
@@ -396,7 +458,7 @@ def load_world(wid):
         "tables": T["tables"], "fam_sit": T["fam_sit"],
         "quetes": json.load(open(b / "quetes.json")),
         "bords": json.load(open(b / "bords.json")),
-        "pol": {"caps": [tuple(c) for c in m["caps"]], "realm": m["realm"]},
+        "pol": {"caps": [tuple(c) for c in m_norm["caps"]], "realm": m_norm["realm"]},
         "bundle": b
     }
     W["P"] = R.precompute(monde, etats)
