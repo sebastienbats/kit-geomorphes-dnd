@@ -64,7 +64,7 @@ export default function App() {
   // Polling pour les jobs d'export (atlas/foundry)
   useEffect(() => {
     const active = Object.entries(exportJobs).filter(
-      ([, j]) => j && j.status !== "done" && j.status !== "error"
+      ([, ej]) => ej && ej.status !== "done" && ej.status !== "error"
     );
     if (active.length === 0) return;
 
@@ -90,21 +90,6 @@ export default function App() {
       setJob({ ...r, status: "running", stage: "initialisation", pct: 0 });
     } catch (e) {
       console.error("Erreur création monde :", e);
-    }
-  };
-
-  const triggerExport = async (endpoint: string, key: string) => {
-    try {
-      const r = await post(`/api/worlds/${wid}/${endpoint}`);
-      setExportJobs((prev) => ({
-        ...prev,
-        [key]: { ...r, status: "running", stage: "en cours", pct: 0 },
-      }));
-    } catch (e) {
-      setExportJobs((prev) => ({
-        ...prev,
-        [key]: { status: "error", stage: "échec", pct: 0 },
-      }));
     }
   };
 
@@ -333,16 +318,26 @@ function Carte({ wid, W }: { wid: string; W: any }) {
   const IW = w * CELL + 2 * MARG;
   const IH = h * CELL + 2 * MARG;
 
-  // CORRECTIF v1.4 : click() avec gardes robustes
+  // CORRECTIF v1.5 : click() tolérant aux deux formats de catalogue
+  // Format 1 (backend actuel) : {T106: [["PL","c"], ["PL",null], ...]}
+  // Format 2 (ancien) : {T106: {edges: [["PL","c"], ...]}}
   const click = (x: number, y: number) => {
     const cell = W.grid[y]?.[x];
     if (!cell || !Array.isArray(cell) || cell.length < 2) return;
     const [id, k] = cell;
     if (typeof id !== "string" || typeof k !== "number") return;
 
-    // Clonage + rotation non-destructive (api.ts v1.1)
-    const rawEdges = catalog[id]?.edges;
-    const safeEdges = Array.isArray(rawEdges) ? rawEdges : [];
+    // Récupération robuste des arêtes (gère les deux formats)
+    const rawEntry = catalog[id];
+    let safeEdges: any[] = [];
+    if (Array.isArray(rawEntry)) {
+      // Format 1 : tableau direct
+      safeEdges = rawEntry;
+    } else if (rawEntry && typeof rawEntry === "object" && Array.isArray(rawEntry.edges)) {
+      // Format 2 : objet avec propriété edges
+      safeEdges = rawEntry.edges;
+    }
+
     const e = rotEdges(safeEdges, k);
 
     setSel({ x, y, id, k, e });
@@ -466,7 +461,6 @@ function Carte({ wid, W }: { wid: string; W: any }) {
         {sel && (
           <Card title={`Tuile ${sel.id} · r${sel.k}`}>
             <div className="text-xs space-y-1">
-              {/* CORRECTIF v1.4 : formatEdges() tolérant aux données mal formées */}
               <div>
                 <b>Codes H/B/G/D :</b> {formatEdges(sel.e)}
               </div>
@@ -726,7 +720,6 @@ function Interieur({ wid, W }: { wid: string; W: any }) {
 function Exports({ wid }: { wid: string }) {
   const [msg, setMsg] = useState("");
 
-  // CORRECTIF v1.4 : utilise triggerExport (POST) au lieu de run (GET)
   const run = async (endpoint: string, key: string) => {
     setMsg("⏳ " + key);
     try {
