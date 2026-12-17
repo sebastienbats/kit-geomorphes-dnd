@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v1.7.
+Couche service du Kit Géomorphes Web — consolidée v1.8.
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
@@ -16,6 +16,9 @@ CORRECTIFS v1.2 :
 CORRECTIFS v1.7 :
   * interieur_bytes() retourne None si la tuile n'a pas de profil (plaine, eau...)
   * openable_ids() : liste des IDs de tuiles ouvrables (DN/VI/CD)
+CORRECTIFS v1.8 :
+  * Paramètre `name` pour nommer les mondes (stocké dans meta.json + SQLite)
+  * Fallback automatique "Monde <seed>" si aucun nom fourni
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -95,9 +98,9 @@ def _find_tile(tid):
     return fallback
 
 # ---------------------------------------------------------------------------
-# Construction d'un monde complet
+# Construction d'un monde complet — CORRECTIF v1.8 : paramètre name
 # ---------------------------------------------------------------------------
-def _build(wid, seed, w, h, royaumes, ans, job):
+def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     b = WORLD_DIR / wid
     b.mkdir(parents=True, exist_ok=True)
     job.world = wid
@@ -165,7 +168,9 @@ def _build(wid, seed, w, h, royaumes, ans, job):
     json.dump({"tables": tables, "fam_sit": {k: sorted(v) for k, v in fam_sit.items()}}, open(b / "tables.json", "w"))
     json.dump(qu, open(b / "quetes.json", "w"))
     json.dump([list(x) for x in bords], open(b / "bords.json", "w"))
-    json.dump({"seed": seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans, "created": time.time()},
+    # CORRECTIF v1.8 : nom stocké dans meta.json
+    json.dump({"seed": seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
+               "name": name or ("Monde %d" % seed), "created": time.time()},
               open(b / "meta.json", "w"))
 
     # Markdown + VTT (non bloquant)
@@ -217,22 +222,23 @@ def _build(wid, seed, w, h, royaumes, ans, job):
     job.pct = 100
     job.stage = "terminé"
 
-    # Enregistrement bibliothèque
+    # Enregistrement bibliothèque — CORRECTIF v1.8 : nom stocké en base
     c = db()
     c.execute("INSERT OR REPLACE INTO worlds VALUES(?,?,?,?,?)",
-              (wid, "Monde %d" % seed, seed, json.dumps([w, h, royaumes, ans]), time.time()))
+              (wid, name or ("Monde %d" % seed), seed, json.dumps([w, h, royaumes, ans]), time.time()))
     c.commit()
     c.close()
     return wid
 
-def submit_build(seed, w, h, royaumes, ans):
+# CORRECTIF v1.8 : paramètre name ajouté
+def submit_build(seed, w, h, royaumes, ans, name=None):
     wid = uuid.uuid4().hex[:10]
     job = Job()
     jid = uuid.uuid4().hex[:8]
     JOBS[jid] = job
     def run():
         try:
-            _build(wid, seed, w, h, royaumes, ans, job)
+            _build(wid, seed, w, h, royaumes, ans, job, name)
         except Exception as e:
             job.status = "error"
             job.stage = str(e)[:500]
