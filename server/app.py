@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — consolidée v1.7.
+API FastAPI du Kit Géomorphes Web — consolidée v1.8.
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
@@ -13,6 +13,9 @@ CORRECTIFS v1.2 :
   * validation des bornes sur /interieur/{x}/{y} (IndexError)
 CORRECTIFS v1.7 :
   * endpoint GET /api/openable (liste des IDs de tuiles ouvrables DN/VI/CD)
+CORRECTIFS v1.8 :
+  * champ "name" ajouté à WorldIn pour nommer les mondes
+  * transmission du nom au backend via submit_build()
 """
 import json as _json
 import zipfile
@@ -28,13 +31,14 @@ from . import service as S
 
 ROOT = Path(__file__).resolve().parents[1]
 
-app = FastAPI(title="Kit Géomorphes D&D — API", version="1.7")
+app = FastAPI(title="Kit Géomorphes D&D — API", version="1.8")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ---------------------------------------------------------------------------
 # Modèles
 # ---------------------------------------------------------------------------
 class WorldIn(BaseModel):
+    name: str | None = None          # CORRECTIF v1.8 : nom du monde
     seed: int | None = None
     w: int = 11
     h: int = 8
@@ -59,13 +63,13 @@ def worlds():
     return S.list_worlds()
 
 # ---------------------------------------------------------------------------
-# Création d'un monde
+# Création d'un monde — CORRECTIF v1.8 : transmission du nom
 # ---------------------------------------------------------------------------
 @app.post("/api/worlds")
 def create(w: WorldIn):
     import random as rnd
     seed = w.seed if w.seed is not None else rnd.randrange(10 ** 6)
-    wid, jid, seed = S.submit_build(seed, w.w, w.h, w.royaumes, w.ans)
+    wid, jid, seed = S.submit_build(seed, w.w, w.h, w.royaumes, w.ans, w.name)
     return {"world_id": wid, "seed": seed, "job_id": jid}
 
 # ---------------------------------------------------------------------------
@@ -151,7 +155,6 @@ def interieur(wid: str, x: int, y: int, sat: float = 1.0):
         )
     buf, prof = S.interieur_bytes(wid, x, y, sat)
     if buf is None:
-        # v1.7 : 404 si la tuile n'est pas ouvrable (plaine, eau, montagne...)
         raise HTTPException(404, "tuile non ouvrable (pas de plan intérieur)")
     return StreamingResponse(buf, media_type="image/png", headers={"X-Profil": prof or ""})
 
