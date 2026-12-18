@@ -42,6 +42,27 @@ interface MapNavigatorProps {
 }
 
 // ---------------------------------------------------------------------------
+// CORRECTIF 2 : Helper pour normaliser le titre à l'échelle Royaume
+// ---------------------------------------------------------------------------
+function normaliserTitreRoyaume(titre: string | undefined): string {
+  if (!titre) return "Royaume";
+  // Remplace les titres féodaux par "Royaume de" pour cohérence d'échelle
+  return titre
+    .replace(/^Duché de /, "Royaume de ")
+    .replace(/^Duché d'/, "Royaume d'")
+    .replace(/^Comté de /, "Royaume de ")
+    .replace(/^Comté d'/, "Royaume d'")
+    .replace(/^Principauté de /, "Royaume de ")
+    .replace(/^Principauté d'/, "Royaume d'")
+    .replace(/^Baronnie de /, "Royaume de ")
+    .replace(/^Baronnie d'/, "Royaume d'")
+    .replace(/^Marquisat de /, "Royaume de ")
+    .replace(/^Marquisat d'/, "Royaume d'")
+    .replace(/^Région de /, "Royaume de ")
+    .replace(/^Région d'/, "Royaume d'");
+}
+
+// ---------------------------------------------------------------------------
 // Composant principal
 // ---------------------------------------------------------------------------
 export default function MapNavigator({ wid, W }: MapNavigatorProps) {
@@ -74,11 +95,13 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
     setEchelle(nextEchelle);
   };
 
-  // Charger les données d'un royaume au clic
+  // CORRECTIF 2 : Charger les données d'un royaume avec titre normalisé
   const chargerRoyaume = async (rid: number) => {
     try {
       const data = await j(`/api/worlds/${wid}/royaume/${rid}`);
-      setRoyaumeData(data);
+      // Normalisation du titre pour l'échelle Royaume
+      const titreNormalise = normaliserTitreRoyaume(data.titre);
+      setRoyaumeData({ ...data, titre: titreNormalise });
       descendre("royaume", `royaume_${rid}`, undefined, undefined, rid);
     } catch (e) {
       console.error("Erreur chargement royaume:", e);
