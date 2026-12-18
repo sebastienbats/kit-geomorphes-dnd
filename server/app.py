@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — consolidée v1.11.
+API FastAPI du Kit Géomorphes Web — consolidée v1.12.
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
@@ -19,6 +19,9 @@ CORRECTIFS v1.8 :
 CORRECTIFS v1.11 :
   * Endpoints Hexmaps : GET /api/worlds/{wid}/hex/{type} (JSON) et .png
   * Support des cartes multi-échelles (Continent, Duché) pour Option B
+CORRECTIFS v1.12 :
+  * Endpoints Royaume : GET /api/worlds/{wid}/royaumes et /royaume/{rid}
+  * Support de l'échelle Royaume (hexmap 25 km) dans la navigation multi-échelles
 """
 import json as _json
 import zipfile
@@ -34,7 +37,7 @@ from . import service as S
 
 ROOT = Path(__file__).resolve().parents[1]
 
-app = FastAPI(title="Kit Géomorphes D&D — API", version="1.11")
+app = FastAPI(title="Kit Géomorphes D&D — API", version="1.12")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ---------------------------------------------------------------------------
@@ -102,21 +105,16 @@ def openable():
     return {"ids": S.openable_ids()}
 
 # ---------------------------------------------------------------------------
-# NOUVEAU v1.11 : Endpoints Hexmaps (Option B - Phase 2)
+# NOUVEAU v1.11 : Endpoints Hexmaps (Continent + Duché)
 # ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/hex/{type}")
 def hex_map(wid: str, type: str):
-    """
-    Sert les données JSON des cartes hex (continent, duche).
-    Retourne la structure des hexagones avec leurs métadonnées.
-    """
+    """Sert les données JSON des cartes hex (continent, duche)."""
     if type not in ("continent", "duche"):
         raise HTTPException(400, "type doit être 'continent' ou 'duche'")
-    
     p_json = B(wid) / f"{type}.json"
     if not p_json.exists():
         raise HTTPException(404, f"Carte {type} non générée pour ce monde")
-    
     return JSONResponse(_json.load(open(p_json)))
 
 @app.get("/api/worlds/{wid}/hex/{type}.png")
@@ -124,12 +122,37 @@ def hex_map_png(wid: str, type: str):
     """Sert directement l'image PNG de la carte hex."""
     if type not in ("continent", "duche"):
         raise HTTPException(400, "type doit être 'continent' ou 'duche'")
-    
     p_png = B(wid) / f"{type}.png"
     if not p_png.exists():
         raise HTTPException(404, f"Image {type}.png non générée pour ce monde")
-    
     return FileResponse(p_png, media_type="image/png")
+
+# ---------------------------------------------------------------------------
+# NOUVEAU v1.12 : Endpoints Royaume (1 hexmap par royaume)
+# ---------------------------------------------------------------------------
+@app.get("/api/worlds/{wid}/royaumes")
+def royaumes_index(wid: str):
+    """Retourne l'index de tous les royaumes (liste de {id, titre, png, json})."""
+    p = B(wid) / "royaumes" / "royaumes_index.json"
+    if not p.exists():
+        raise HTTPException(404, "Aucun royaume généré pour ce monde")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/royaume/{rid}")
+def royaume_json(wid: str, rid: int):
+    """Retourne les données JSON d'un royaume spécifique."""
+    p = B(wid) / "royaumes" / f"royaume_{rid}.json"
+    if not p.exists():
+        raise HTTPException(404, f"Royaume {rid} non trouvé")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/royaume/{rid}.png")
+def royaume_png(wid: str, rid: int):
+    """Retourne l'image PNG d'un royaume spécifique."""
+    p = B(wid) / "royaumes" / f"royaume_{rid}.png"
+    if not p.exists():
+        raise HTTPException(404, f"Image royaume {rid} non trouvée")
+    return FileResponse(p, media_type="image/png")
 
 # ---------------------------------------------------------------------------
 # Métadonnées et données d'un monde
