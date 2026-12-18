@@ -16,12 +16,6 @@ const FIELDS = [
     help: "Nombre entier qui détermine TOUT le monde de façon reproductible. La même graine redonne exactement la même carte. Vide = graine aléatoire." },
   { key: "n_continents", label: "Nombre de continents", type: "number", placeholder: "1",
     help: "Combien de continents autonomes composeront ce monde. Chaque continent a sa propre grille, ses royaumes et sa chronique. 1 = monde classique ; 2+ = monde multi-continents avec carte géopolitique." },
-  { key: "w", label: "Largeur d'un continent (colonnes)", type: "number", placeholder: "21",
-    help: "Nombre de colonnes de tuiles POUR CHAQUE continent. 11 ≈ une région ; 21 ≈ un continent ; 40+ ≈ un super-continent. Plus grand = génération plus longue (×N continents)." },
-  { key: "h", label: "Hauteur d'un continent (lignes)", type: "number", placeholder: "8",
-    help: "Nombre de lignes de tuiles POUR CHAQUE continent. Une grille 21×8 = 168 cases à raccord compatible par continent." },
-  { key: "royaumes", label: "Royaumes par continent", type: "number", placeholder: "4",
-    help: "Nombre de puissances générées PAR CONTINENT : capitales, blasons, frontières, péages. 3 à 6 conseillé. Total = royaumes × continents." },
   { key: "ans", label: "Années de chronique", type: "number", placeholder: "3",
     help: "Durée simulée : combien d'années la carte évolue (guerres, péages détruits, routes déviées). Sert à l'onglet Dynamique." },
 ];
@@ -263,7 +257,7 @@ export default function App() {
 }
 
 // ---------------------------------------------------------------------------
-// Formulaire de création — CORRECTIF v2.0 : champs multi-continents + résumé dynamique
+// Formulaire de création — CORRECTIF v2.0 : toggle tailles séparées + résumé dynamique
 // ---------------------------------------------------------------------------
 function NewWorld({ onCreate }: any) {
   const [f, setF] = useState({
@@ -274,6 +268,8 @@ function NewWorld({ onCreate }: any) {
     h: 8,
     royaumes: 4,
     ans: 3,
+    tailles_separees: false,
+    continents_sizes: [] as Array<{ w: number; h: number; royaumes: number }>,
   });
 
   // Calcul du résumé dynamique
@@ -281,9 +277,39 @@ function NewWorld({ onCreate }: any) {
   const w = Math.max(5, parseInt(String(f.w)) || 21);
   const h = Math.max(5, parseInt(String(f.h)) || 8);
   const r = Math.max(1, parseInt(String(f.royaumes)) || 4);
-  const totalTuiles = nc * w * h;
-  const totalRoyaumes = nc * r;
+  const a = Math.max(1, parseInt(String(f.ans)) || 3);
+
+  // Calcul des totaux selon le mode
+  let totalTuiles = 0, totalRoyaumes = 0;
+  if (f.tailles_separees) {
+    f.continents_sizes.forEach(cs => {
+      totalTuiles += (cs.w || w) * (cs.h || h);
+      totalRoyaumes += (cs.royaumes || r);
+    });
+  } else {
+    totalTuiles = nc * w * h;
+    totalRoyaumes = nc * r;
+  }
   const tempsEstime = Math.round(totalTuiles / 50);
+
+  // Initialiser/mettre à jour le tableau de tailles quand n_continents change
+  useEffect(() => {
+    if (f.tailles_separees) {
+      const newSizes = [...f.continents_sizes];
+      while (newSizes.length < nc) {
+        newSizes.push({ w, h, royaumes: r });
+      }
+      if (newSizes.length !== f.continents_sizes.length) {
+        setF({ ...f, continents_sizes: newSizes });
+      }
+    }
+  }, [nc, f.tailles_separees]);
+
+  const updateContinentSize = (idx: number, field: string, value: number) => {
+    const newSizes = [...f.continents_sizes];
+    newSizes[idx] = { ...newSizes[idx], [field]: Math.max(1, value) };
+    setF({ ...f, continents_sizes: newSizes });
+  };
 
   return (
     <Card title="Nouveau monde">
@@ -304,26 +330,129 @@ function NewWorld({ onCreate }: any) {
           </div>
         ))}
 
+        {/* Toggle tailles séparées */}
+        <div className="bg-stone-900 rounded p-2 border border-stone-700">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={f.tailles_separees}
+              onChange={(e) => setF({ ...f, tailles_separees: e.target.checked })}
+            />
+            <span className="text-stone-200 font-semibold">🎛️ Tailles personnalisées par continent</span>
+          </label>
+          <p className="text-[10px] text-stone-400 mt-1">
+            {f.tailles_separees
+              ? "Chaque continent aura sa propre grille et son nombre de royaumes."
+              : "Tous les continents auront la même taille."}
+          </p>
+        </div>
+
+        {f.tailles_separees ? (
+          // Mode tailles séparées
+          <div className="space-y-2">
+            {Array.from({ length: nc }).map((_, idx) => (
+              <div key={idx} className="bg-stone-900 rounded p-2 border border-stone-700">
+                <div className="text-amber-400 font-semibold mb-1">Continent {idx}</div>
+                <div className="grid grid-cols-3 gap-1">
+                  <div>
+                    <label className="text-[10px] text-stone-400">Largeur</label>
+                    <input type="number" value={f.continents_sizes[idx]?.w || w}
+                      onChange={(e) => updateContinentSize(idx, "w", +e.target.value)}
+                      className="bg-stone-800 border border-stone-700 rounded px-1 py-0.5 w-full" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-stone-400">Hauteur</label>
+                    <input type="number" value={f.continents_sizes[idx]?.h || h}
+                      onChange={(e) => updateContinentSize(idx, "h", +e.target.value)}
+                      className="bg-stone-800 border border-stone-700 rounded px-1 py-0.5 w-full" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-stone-400">Royaumes</label>
+                    <input type="number" value={f.continents_sizes[idx]?.royaumes || r}
+                      onChange={(e) => updateContinentSize(idx, "royaumes", +e.target.value)}
+                      className="bg-stone-800 border border-stone-700 rounded px-1 py-0.5 w-full" />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          // Mode taille commune (champs classiques)
+          <>
+            <div>
+              <div className="flex items-center gap-1 mb-0.5">
+                <label className="text-stone-300 font-semibold">Largeur d'un continent (colonnes)</label>
+                <Help text="Nombre de colonnes de tuiles POUR CHAQUE continent. 11 ≈ région ; 21 ≈ continent." />
+              </div>
+              <input type="number" placeholder="21" value={f.w}
+                onChange={(e) => setF({ ...f, w: e.target.value })}
+                className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-full" />
+            </div>
+            <div>
+              <div className="flex items-center gap-1 mb-0.5">
+                <label className="text-stone-300 font-semibold">Hauteur d'un continent (lignes)</label>
+                <Help text="Nombre de lignes de tuiles POUR CHAQUE continent." />
+              </div>
+              <input type="number" placeholder="8" value={f.h}
+                onChange={(e) => setF({ ...f, h: e.target.value })}
+                className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-full" />
+            </div>
+            <div>
+              <div className="flex items-center gap-1 mb-0.5">
+                <label className="text-stone-300 font-semibold">Royaumes par continent</label>
+                <Help text="Nombre de puissances PAR CONTINENT. Total = royaumes × continents." />
+              </div>
+              <input type="number" placeholder="4" value={f.royaumes}
+                onChange={(e) => setF({ ...f, royaumes: e.target.value })}
+                className="bg-stone-900 border border-stone-700 rounded px-2 py-1 w-full" />
+            </div>
+          </>
+        )}
+
         {/* Résumé dynamique de la génération */}
         <div className="bg-stone-900 rounded p-2 border border-stone-700 text-[11px] text-stone-300">
           <div className="font-semibold text-amber-400 mb-1">📊 Résumé de la génération</div>
           <div>🌍 <b>{nc}</b> continent{nc > 1 ? "s" : ""}</div>
-          <div>🗺️ <b>{w}×{h}</b> tuiles par continent</div>
+          {f.tailles_separees ? (
+            f.continents_sizes.map((cs, i) => (
+              <div key={i} className="ml-2 text-stone-400">
+                └ Continent {i} : {cs.w || w}×{cs.h || h} · {cs.royaumes || r} roy.
+              </div>
+            ))
+          ) : (
+            <div>🗺️ <b>{w}×{h}</b> tuiles par continent</div>
+          )}
           <div>🏰 <b>{totalRoyaumes}</b> royaumes au total</div>
           <div>🟫 <b>{totalTuiles}</b> tuiles tactiques au total</div>
-          <div className="text-stone-500 mt-1 italic">
-            ⏱️ Temps estimé : ~{tempsEstime}s
-          </div>
+          <div className="text-stone-500 mt-1 italic">⏱️ Temps estimé : ~{tempsEstime}s</div>
         </div>
 
-        <Btn className="w-full" onClick={() => onCreate({
-          name: f.name.trim() || null,
-          seed: f.seed !== "" ? +f.seed : null,
-          n_continents: nc,
-          w, h,
-          royaumes: r,
-          ans: Math.max(1, parseInt(String(f.ans)) || 3),
-        })}>
+        <Btn className="w-full" onClick={() => {
+          if (f.tailles_separees) {
+            // Mode tailles séparées : on envoie le tableau
+            onCreate({
+              name: f.name.trim() || null,
+              seed: f.seed !== "" ? +f.seed : null,
+              n_continents: nc,
+              continents_sizes: f.continents_sizes.map(cs => ({
+                w: Math.max(5, cs.w || w),
+                h: Math.max(5, cs.h || h),
+                royaumes: Math.max(1, cs.royaumes || r),
+              })),
+              ans: a,
+            });
+          } else {
+            // Mode classique (rétrocompatibilité)
+            onCreate({
+              name: f.name.trim() || null,
+              seed: f.seed !== "" ? +f.seed : null,
+              n_continents: nc,
+              w, h,
+              royaumes: r,
+              ans: a,
+            });
+          }
+        }}>
           Générer 🎲
         </Btn>
       </div>
@@ -405,19 +534,22 @@ function InterieurView({ wid, x, y }: { wid: string; x: number; y: number }) {
 }
 
 // ---------------------------------------------------------------------------
-// Dynamique — titres + bulles d'aide sur chaque bloc
+// Dynamique — CORRECTIF v2.0 : fallback sur W.meta.ans || 1
 // ---------------------------------------------------------------------------
 function Dynamique({ wid, W }: { wid: string; W: any }) {
-  const [an, setAn] = useState(W.meta.ans);
+  // CORRECTIF v2.0 : dans le format multi-continents, meta.ans n'existe pas au niveau monde
+  const maxAn = W.meta?.ans || 1;
+  const [an, setAn] = useState(maxAn);
   const evs = W.ev?.filter((e: any) => e[0] === an) || [];
+
   return (
     <div className="space-y-3">
       <Card title={<H label="Timeline de la chronique" help="Faites défiler les années pour voir la carte évoluer : péages détruits, routes déviées, embargos, nouvelles routes. Chaque année correspond à un état de la carte." />}>
         <div className="flex items-center gap-2 mb-2">
           <span className="text-xs text-stone-400">An</span>
-          <input type="range" min={1} max={W.meta.ans} value={an}
+          <input type="range" min={1} max={maxAn} value={an}
             onChange={(e) => setAn(+e.target.value)} className="flex-1" />
-          <span className="text-xs text-amber-400 font-semibold w-12 text-right">{an} / {W.meta.ans}</span>
+          <span className="text-xs text-amber-400 font-semibold w-12 text-right">{an} / {maxAn}</span>
         </div>
         <img src={`/api/worlds/${wid}/map.png?an=${an}`} className="rounded border border-stone-700"
           onError={(e) => { (e.target as HTMLImageElement).src = `/api/worlds/${wid}/map.png`; }} />
