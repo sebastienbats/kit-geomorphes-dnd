@@ -7,11 +7,16 @@ CORRECTIF v1.12 : paramètre nombre_royaumes dans generer_continent() pour filtr
                   les royaumes affichés (évite les 6 royaumes canoniques).
 CORRECTIF v1.13 : récupération des VRAIS biomes depuis monde["grid"],
                   et dessin explicite de la couronne 👑 sur l'hex capitale.
+CORRECTIF v1.14 : capitale=False à l'échelle Continent (un royaume ≠ une case).
 CORRECTIF v1.15 : détection SIMPLIFIÉE et ROBUSTE de la capitale :
                   - Teste les DEUX ordres (y,x) ET (x,y) pour chaque capitale
                   - Garde celle qui vérifie realm[y][x] == rid
                   - Fallback par distance au centre du royaume (garantit 1 hex doré)
                   - Log de débogage pour tracer la capitale trouvée
+CORRECTIF v1.16 : ALIGNEMENT géométrie hexagonale ↔ tuiles tactiques dans Duché :
+                  - Décalage de colonne (col_off) sur les lignes impaires
+                  - Stockage de cap_xy (coordonnées exactes de la capitale)
+                  - Le frontend peut ainsi centrer la vue tactique sur la tuile capitale
 """
 import math, random, json
 from pathlib import Path
@@ -103,8 +108,18 @@ def _trouver_capitale_royaume(toutes_caps, realm, rid, h_tact, w_tact, y0, y1, x
 
 # ---------------------------------------------------------------------------
 # Échelle DUCHÉ (1 hex = 2x2 tuiles tactiques ≈ 5 km)
+# CORRECTIF v1.16 : alignement géométrie hexagonale ↔ tuiles + cap_xy
 # ---------------------------------------------------------------------------
 def generer_duche(grid, pol, out_png, out_json):
+    """
+    Génère la carte Duché globale (tous les royaumes).
+    
+    CORRECTIF v1.16 :
+    - Décalage de colonne (col_off) sur les lignes impaires pour aligner
+      les hexagones visuels avec les tuiles tactiques qu'ils recouvrent.
+    - Détection de la capitale avec mémorisation de ses coordonnées exactes
+      dans cap_xy, pour que le frontend centre la vue tactique dessus.
+    """
     h_tact, w_tact = len(grid), len(grid[0])
     h_hex, w_hex = h_tact // 2, w_tact // 2
     r = 40  # rayon de l'hexagone
@@ -119,6 +134,12 @@ def generer_duche(grid, pol, out_png, out_json):
 
     for j in range(h_hex):
         for i in range(w_hex):
+            # CORRECTIF v1.16 : décalage de colonne pour les lignes impaires
+            # Cela aligne l'hex visuel (décalé) avec les tuiles qu'il recouvre
+            col_off = 1 if (j % 2) else 0
+            tx0 = i * 2 + col_off
+            ty0 = j * 2
+
             # Coordonnées du centre de l'hexagone
             cx = 20 + dx/2 + i * dx + (dx/2 if j % 2 else 0)
             cy = 20 + r + j * dy
@@ -128,8 +149,8 @@ def generer_duche(grid, pol, out_png, out_json):
             tuiles = []
             for dy_t in range(2):
                 for dx_t in range(2):
-                    ty, tx = j*2 + dy_t, i*2 + dx_t
-                    if ty < h_tact and tx < w_tact:
+                    ty, tx = ty0 + dy_t, tx0 + dx_t
+                    if 0 <= ty < h_tact and 0 <= tx < w_tact:
                         fam = grid[ty][tx][0]["fam"]
                         biomes.append(fam)
                         tuiles.append([tx, ty])
@@ -138,19 +159,22 @@ def generer_duche(grid, pol, out_png, out_json):
             biome = max(set(biomes), key=biomes.count) if biomes else "PL"
             couleur = BIOME_COLORS.get(biome, (200, 200, 200))
 
-            # Vérifier si une capitale est dans ce bloc
-            # pol["caps"] est en (y, x) -> détection directe
-            est_capitale = False
-            for k, (cy_cap, cx_cap) in enumerate(caps):
-                if i*2 <= cx_cap < (i+1)*2 and j*2 <= cy_cap < (j+1)*2:
-                    est_capitale = True
+            # CORRECTIF v1.16 : détecter la capitale ET mémoriser ses coordonnées exactes
+            cap_xy = None
+            for (cy_cap, cx_cap) in caps:
+                # caps est en (y, x) -> on compare avec t[1]==cy et t[0]==cx
+                if any(t[0] == cx_cap and t[1] == cy_cap for t in tuiles):
+                    cap_xy = [cx_cap, cy_cap]
                     couleur = (255, 215, 0)  # Or pour les capitales
                     break
 
             draw_hex(d, cx, cy, r-2, fill=couleur)
             hex_id = f"hex_{i}_{j}"
             data["hex"][hex_id] = {
-                "biome": biome, "tuiles": tuiles, "capitale": est_capitale,
+                "biome": biome,
+                "tuiles": tuiles,
+                "capitale": cap_xy is not None,
+                "cap_xy": cap_xy,  # CORRECTIF v1.16 : coordonnées exactes de la capitale
                 "cx": cx, "cy": cy
             }
 
@@ -346,6 +370,7 @@ def generer_royaumes(monde, fiches, out_dir):
 # ---------------------------------------------------------------------------
 # Échelle CONTINENT (1 hex = 1 Royaume ≈ 100 km)
 # CORRECTIF v1.12 : paramètre nombre_royaumes pour filtrer
+# CORRECTIF v1.14 : capitale=False (un royaume n'est pas une case)
 # ---------------------------------------------------------------------------
 def generer_continent(monde, fiches, out_png, out_json, nombre_royaumes=None):
     """
