@@ -215,7 +215,8 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
       {loading ? (
         <div className="text-stone-400 text-center py-8">Chargement…</div>
       ) : echelle === "monde" ? (
-        <CarteMonde data={mondeData} onClickContinent={(cid) => chargerContinent(cid)} />
+        // CORRECTIF v2.0 : passer wid en prop à CarteMonde
+        <CarteMonde wid={wid} data={mondeData} onClickContinent={(cid) => chargerContinent(cid)} />
       ) : echelle === "continent" ? (
         <CarteHex
           data={continentData}
@@ -236,7 +237,6 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
           onClickHex={(hexId) => {
             const hex = royaumeData?.hex[hexId];
             if (hex && selection.cid !== undefined && selection.rid !== undefined) {
-              // Descendre au duché du royaume courant
               chargerDuche(selection.cid, selection.rid);
             }
           }}
@@ -252,7 +252,6 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
             onClickHex={(hexId) => {
               const hex = ducheData.hex[hexId];
               if (!hex) return;
-              // CORRECTIF v1.16 : cibler la tuile capitale si présente
               const target = hex.capitale && hex.cap_xy ? hex.cap_xy : hex.tuiles?.[0];
               if (target && selection.cid !== undefined && selection.rid !== undefined) {
                 descendre("tactique", selection.cid, selection.rid, hexId, target[0], target[1]);
@@ -281,16 +280,18 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
 
 // ---------------------------------------------------------------------------
 // Carte Monde (vue géopolitique)
+// CORRECTIF v2.0 : wid passé en prop (plus de hack window.location)
 // ---------------------------------------------------------------------------
-function CarteMonde({ data, onClickContinent }: { data: MondeData | null; onClickContinent: (cid: number) => void }) {
+function CarteMonde({ wid, data, onClickContinent }: { wid: string; data: MondeData | null; onClickContinent: (cid: number) => void }) {
   if (!data) return <div className="text-stone-400 text-center py-8">Carte monde non disponible.</div>;
   
   return (
     <div className="bg-stone-900 rounded-lg border border-stone-700 p-3 flex-1">
       <div className="text-amber-400 font-semibold mb-2">Carte Géopolitique du Monde ({data.n_cont} continent{data.n_cont > 1 ? "s" : ""})</div>
       <div className="relative overflow-auto bg-stone-950 rounded border border-stone-700" style={{ maxHeight: "70vh" }}>
+        {/* CORRECTIF : URL construite avec le wid reçu en prop */}
         <img
-          src={`/api/worlds/${(typeof window !== 'undefined' ? window.location.pathname.split('/').pop() || '' : '')}/monde.png`}
+          src={`/api/worlds/${wid}/monde.png`}
           className="rounded border border-stone-700 max-w-full"
           onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
         />
@@ -332,7 +333,6 @@ function CarteHex({
   const hexes = Object.entries(data.hex);
   if (hexes.length === 0) return <div className="text-stone-400 text-center py-8">Aucun hexagone.</div>;
 
-  // Calculer les bornes pour centrer la carte
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   hexes.forEach(([, h]) => {
     if (h.cx < minX) minX = h.cx;
@@ -345,7 +345,6 @@ function CarteHex({
   const width = maxX - minX + padding * 2;
   const height = maxY - minY + padding * 2;
 
-  // Couleurs par biome
   const BIOME_COLORS: Record<string, string> = {
     PL: "#b4dca0", FO: "#508c50", DE: "#dcc88c", MO: "#a0a0a0",
     MA: "#648c64", EA: "#64a0dc", TU: "#dce0e0", JU: "#28783c",
@@ -353,7 +352,7 @@ function CarteHex({
   };
 
   const getHexColor = (hex: any) => {
-    if (hex.capitale) return "#ffd700"; // Or pour les capitales
+    if (hex.capitale) return "#ffd700";
     if (couleurParNom && hex.nom) {
       const hash = hex.nom.split("").reduce((a: number, c: string) => a + c.charCodeAt(0), 0);
       const hues = ["#c85050", "#5080c8", "#50c878", "#c8a050", "#9050c8", "#c85090"];
@@ -378,7 +377,6 @@ function CarteHex({
               return `${cx + r * Math.cos(angle)},${cy + r * Math.sin(angle)}`;
             }).join(" ");
 
-            // Label à afficher
             let label = hexId;
             if (couleurParNom && hex.nom) {
               label = hex.nom.slice(0, 10);
@@ -471,7 +469,6 @@ function CarteTactique({
     j("/api/openable").then((r) => setOpenable(new Set(r.ids || []))).catch(() => {});
   }, []);
 
-  // Centrer sur la tuile focus au chargement
   useEffect(() => {
     if (focusX !== undefined && focusY !== undefined && containerRef.current) {
       const el = containerRef.current;
