@@ -6,9 +6,14 @@ CORRECTIF v1.11 : ajout de generer_royaumes() pour l'échelle intermédiaire (25
 CORRECTIF v1.12 : paramètre nombre_royaumes dans generer_continent() pour filtrer
                   les royaumes affichés (évite d'afficher les 6 royaumes canoniques
                   quand l'utilisateur n'en a demandé que 4).
+CORRECTIF v1.13 : détection ROBUSTE de la capitale du royaume via realm[y][x] == rid
+                  (évite les faux positifs dus aux bounding boxes chevauchantes),
+                  récupération des VRAIS biomes depuis monde["grid"],
+                  et dessin explicite de la couronne 👑 sur l'hex capitale.
 """
 import math, random, json
 from pathlib import Path
+from collections import Counter
 from PIL import Image, ImageDraw, ImageFont
 
 # Couleurs par biome (étendu avec VI, CD, DN)
@@ -54,19 +59,19 @@ def generer_duche(grid, pol, out_png, out_json):
     r = 40  # rayon de l'hexagone
     dx = math.sqrt(3) * r
     dy = 1.5 * r
-    
+
     img = Image.new("RGB", (int(w_hex * dx + dx/2 + 40), int(h_hex * dy + dy/2 + 40)), (240, 230, 205))
     d = ImageDraw.Draw(img)
     data = {"echelle": "duche", "hex": {}}
-    
+
     caps = pol.get("caps", [])
-    
+
     for j in range(h_hex):
         for i in range(w_hex):
             # Coordonnées du centre de l'hexagone
-            cx = 20 + dx/2 + i * dx + (dx/2 if j%2 else 0)
+            cx = 20 + dx/2 + i * dx + (dx/2 if j % 2 else 0)
             cy = 20 + r + j * dy
-            
+
             # Déterminer le biome dominant des 4 tuiles tactiques sous-jacentes
             biomes = []
             tuiles = []
@@ -77,11 +82,11 @@ def generer_duche(grid, pol, out_png, out_json):
                         fam = grid[ty][tx][0]["fam"]
                         biomes.append(fam)
                         tuiles.append([tx, ty])
-            
+
             # Biome le plus fréquent
             biome = max(set(biomes), key=biomes.count) if biomes else "PL"
             couleur = BIOME_COLORS.get(biome, (200, 200, 200))
-            
+
             # Vérifier si une capitale est dans ce bloc
             est_capitale = False
             for k, (cy_cap, cx_cap) in enumerate(caps):
@@ -89,14 +94,14 @@ def generer_duche(grid, pol, out_png, out_json):
                     est_capitale = True
                     couleur = (255, 215, 0)  # Or pour les capitales
                     break
-            
+
             draw_hex(d, cx, cy, r-2, fill=couleur)
             hex_id = f"hex_{i}_{j}"
             data["hex"][hex_id] = {
                 "biome": biome, "tuiles": tuiles, "capitale": est_capitale,
                 "cx": cx, "cy": cy
             }
-            
+
     img.save(out_png)
     with open(out_json, "w") as f:
         json.dump(data, f)
@@ -104,27 +109,29 @@ def generer_duche(grid, pol, out_png, out_json):
 
 # ---------------------------------------------------------------------------
 # Échelle ROYAUME (1 hex = 4x4 tuiles tactiques ≈ 25 km)
-# Un fichier par royaume : royaume_<id>.png + royaume_<id>.json
+# CORRECTIF v1.13 : détection robuste de la capitale + vrais biomes + couronne
 # ---------------------------------------------------------------------------
 def generer_royaumes(monde, fiches, out_dir):
     """
     Génère une carte hex par royaume.
-    
+
     monde["realm"] = grille 2D d'IDs de royaumes (0, 1, 2...)
     monde["caps"]  = [(y,x), ...] coordonnées des capitales
+    monde["grid"]  = (optionnel) grille tactique pour récupérer les vrais biomes
     fiches         = [{"nom", "titre", "capitale", "champ", ...}, ...]
     out_dir        = dossier où sauvegarder les fichiers (ex: b/"royaumes")
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    
+
     realm = monde.get("realm", [])
     if not realm:
         print("[hexmaps royaumes] realm vide, génération ignorée")
         return []
-    
+
     h_tact, w_tact = len(realm), len(realm[0])
-    
+    grid = monde.get("grid", [])  # CORRECTIF v1.13 : grille pour les vrais biomes
+
     # Regrouper les tuiles par royaume
     royaumes_cells = {}  # id_realm -> [(y,x), ...]
     for y in range(h_tact):
@@ -133,64 +140,96 @@ def generer_royaumes(monde, fiches, out_dir):
             if rid is None or rid < 0:
                 continue
             royaumes_cells.setdefault(rid, []).append((y, x))
-    
+
+    # Récupérer TOUTES les capitales du monde (format (y, x))
+    toutes_caps = monde.get("caps", [])
+
     # Pour chaque royaume, générer sa carte hex
     results = []
     for rid, cells in royaumes_cells.items():
         if not cells:
             continue
-        
+
         # Bounding box du royaume dans la grille tactique
         ys = [c[0] for c in cells]
         xs = [c[1] for c in cells]
         y0, y1 = min(ys), max(ys)
         x0, x1 = min(xs), max(xs)
-        
+
         # Taille du royaume en tuiles
         rh, rw = y1 - y0 + 1, x1 - x0 + 1
-        
+
         # 1 hex = 4x4 tuiles tactiques
         h_hex = max(1, (rh + 3) // 4)
         w_hex = max(1, (rw + 3) // 4)
-        
-        r = 50  # rayon hex (plus grand que duché pour meilleure lisibilité)
+
+        r = 50  # rayon hex
         dx = math.sqrt(3) * r
         dy = 1.5 * r
         padding = 60
         img_w = int(w_hex * dx + dx/2 + padding * 2)
         img_h = int(h_hex * dy + dy/2 + padding * 2 + 40)  # +40 pour le titre
-        
+
         # Couleur de fond basée sur le champ héraldique du royaume
         fiche = fiches[rid] if rid < len(fiches) else {}
         champ = fiche.get("champ", "azur")
         bg = CHAMP_BG.get(champ, (220, 220, 210))
         img = Image.new("RGB", (img_w, img_h), bg)
         d = ImageDraw.Draw(img)
-        
+
         # Titre
         titre = f"{fiche.get('titre', 'Royaume')} {fiche.get('nom', f'#{rid}')}"
         font_titre = get_font(22)
         bbox = d.textbbox((0, 0), titre, font=font_titre)
         tw = bbox[2] - bbox[0]
         d.text(((img_w - tw) // 2, 10), titre, fill=(40, 30, 20), font=font_titre)
-        
+
         # Légende échelle
         font_legende = get_font(14)
         d.text((10, img_h - 20), "1 hex ≈ 25 km", fill=(100, 80, 60), font=font_legende)
-        
-        # Capitale(s) du royaume
-        caps_set = set()
-        for cy_cap, cx_cap in monde.get("caps", []):
-            if y0 <= cy_cap <= y1 and x0 <= cx_cap <= x1:
-                caps_set.add((cy_cap, cx_cap))
-        
+
+        # ===================================================================
+        # CORRECTIF v1.13 : Détection ROBUSTE de la capitale du royaume
+        # ===================================================================
+        # On cherche la capitale qui appartient VRAIMENT à ce royaume
+        # (vérification via realm[cy][cx] == rid), pas juste dans la bounding box
+        # (car les bounding boxes de royaumes voisins peuvent se chevaucher).
+        capitale_du_royaume = None
+        for cap in toutes_caps:
+            if not isinstance(cap, (list, tuple)) or len(cap) < 2:
+                continue
+            cy_cap, cx_cap = cap[0], cap[1]
+            # Vérification des bornes de la grille
+            if not (0 <= cy_cap < h_tact and 0 <= cx_cap < w_tact):
+                continue
+            # Vérification que la capitale appartient bien à CE royaume
+            if realm[cy_cap][cx_cap] == rid:
+                capitale_du_royaume = (cy_cap, cx_cap)
+                break
+
+        # Fallback : si aucune capitale n'est trouvée dans le royaume
+        # (rare, mais possible si la capitale est sur une tuile d'un autre royaume),
+        # on prend la capitale la plus proche du centre du royaume.
+        if capitale_du_royaume is None and toutes_caps:
+            centre_y = (y0 + y1) / 2.0
+            centre_x = (x0 + x1) / 2.0
+            min_dist = float('inf')
+            for cap in toutes_caps:
+                if not isinstance(cap, (list, tuple)) or len(cap) < 2:
+                    continue
+                cy_cap, cx_cap = cap[0], cap[1]
+                dist = math.sqrt((cy_cap - centre_y) ** 2 + (cx_cap - centre_x) ** 2)
+                if dist < min_dist:
+                    min_dist = dist
+                    capitale_du_royaume = (cy_cap, cx_cap)
+
         data_hex = {}
         for j in range(h_hex):
             for i in range(w_hex):
                 cx_px = padding + dx/2 + i * dx + (dx/2 if j % 2 else 0)
                 cy_px = padding + r + 35 + j * dy  # +35 pour laisser place au titre
-                
-                # Tuiles tactiques couvertes par cet hex
+
+                # Tuiles tactiques couvertes par cet hex + VRAIS biomes
                 tuiles = []
                 biomes = []
                 for dy_t in range(4):
@@ -199,28 +238,34 @@ def generer_royaumes(monde, fiches, out_dir):
                         tx = x0 + i*4 + dx_t
                         if y0 <= ty <= y1 and x0 <= tx <= x1:
                             tuiles.append([tx, ty])
-                            # On pourrait récupérer le biome depuis grid, mais on utilise PL par défaut
-                            biomes.append("PL")
-                
+                            # CORRECTIF v1.13 : lire le vrai biome depuis la grille
+                            if grid and ty < len(grid) and tx < len(grid[0]):
+                                fam = grid[ty][tx][0]["fam"]
+                                biomes.append(fam)
+                            else:
+                                # Fallback : déduire le biome depuis realm si grille absente
+                                biomes.append("PL")
+
                 if not tuiles:
                     continue
-                
-                # Biome dominant
-                from collections import Counter
+
+                # Biome dominant (le plus fréquent parmi les 4x4 tuiles)
                 biome = Counter(biomes).most_common(1)[0][0] if biomes else "PL"
                 couleur = BIOME_COLORS.get(biome, (200, 200, 200))
-                
+
                 # Capitale ?
-                est_capitale = any(
-                    any(t[0] == cx and t[1] == cy for t in tuiles)
-                    for (cy, cx) in caps_set
-                )
+                est_capitale = False
+                if capitale_du_royaume is not None:
+                    cy_cap, cx_cap = capitale_du_royaume
+                    est_capitale = any(
+                        t[0] == cx_cap and t[1] == cy_cap for t in tuiles
+                    )
                 if est_capitale:
                     couleur = (255, 215, 0)  # Or
-                
+
                 # Dessiner l'hexagone
                 draw_hex(d, cx_px, cy_px, r-2, fill=couleur, outline=(60, 50, 40), width=2)
-                
+
                 # Numéro de l'hex (i,j)
                 font_hex = get_font(12)
                 label = f"{i},{j}"
@@ -228,7 +273,12 @@ def generer_royaumes(monde, fiches, out_dir):
                 lw = bbox_label[2] - bbox_label[0]
                 lh = bbox_label[3] - bbox_label[1]
                 d.text((cx_px - lw/2, cy_px - lh/2), label, fill=(40, 30, 20), font=font_hex)
-                
+
+                # CORRECTIF v1.13 : couronne 👑 sur l'hex capitale
+                if est_capitale:
+                    font_couronne = get_font(18)
+                    d.text((cx_px - 10, cy_px - r + 8), "👑", fill=(40, 20, 0), font=font_couronne)
+
                 hex_id = f"R{rid}_hex_{i}_{j}"
                 data_hex[hex_id] = {
                     "biome": biome,
@@ -237,7 +287,7 @@ def generer_royaumes(monde, fiches, out_dir):
                     "cx": cx_px, "cy": cy_px,
                     "royaume_id": rid,
                 }
-        
+
         # Sauvegarder
         out_png = out_dir / f"royaume_{rid}.png"
         out_json = out_dir / f"royaume_{rid}.json"
@@ -255,12 +305,13 @@ def generer_royaumes(monde, fiches, out_dir):
             "json": f"royaume_{rid}.json",
             "titre": titre,
             "champ": champ,
+            "capitale": capitale_du_royaume,  # CORRECTIF v1.13 : info utile
         })
-    
+
     # Index global
     with open(out_dir / "royaumes_index.json", "w") as f:
         json.dump(results, f)
-    
+
     print(f"[hexmaps] {len(results)} royaumes générés dans {out_dir}")
     return results
 
@@ -271,7 +322,7 @@ def generer_royaumes(monde, fiches, out_dir):
 def generer_continent(monde, fiches, out_png, out_json, nombre_royaumes=None):
     """
     Génère la carte continent avec 1 hex par royaume.
-    
+
     nombre_royaumes : limite le nombre de royaumes affichés (par défaut : tous).
                       Utile pour n'afficher que les N royaumes demandés par l'utilisateur
                       au lieu des 6 royaumes canoniques de H.CANON.
@@ -279,28 +330,28 @@ def generer_continent(monde, fiches, out_png, out_json, nombre_royaumes=None):
     # CORRECTIF v1.12 : limiter aux N premiers royaumes si spécifié
     if nombre_royaumes is not None:
         fiches = fiches[:nombre_royaumes]
-    
+
     n_royaumes = len(fiches)
     r = 60
     dx = math.sqrt(3) * r
     dy = 1.5 * r
-    
+
     # Disposition en grille simple
     cols = math.ceil(math.sqrt(n_royaumes))
     rows = math.ceil(n_royaumes / cols)
-    
+
     img = Image.new("RGB", (int(cols * dx + dx/2 + 60), int(rows * dy + dy/2 + 60)), (30, 40, 60))  # Fond océan
     d = ImageDraw.Draw(img)
     data = {"echelle": "continent", "hex": {}}
-    
+
     rng = random.Random(monde.get("seed", 42))
-    
+
     for idx, fiche in enumerate(fiches):
         i = idx % cols
         j = idx // cols
         cx = 30 + dx/2 + i * dx + (dx/2 if j % 2 else 0)
         cy = 30 + r + j * dy
-        
+
         # Couleur basée sur le champ héraldique
         champ = fiche.get("champ", "azur")
         couleur = BIOME_COLORS.get("PL", (100, 100, 100))  # Fallback
@@ -308,16 +359,16 @@ def generer_continent(monde, fiches, out_png, out_json, nombre_royaumes=None):
             couleur = BIOME_COLORS[champ]
         else:
             couleur = (rng.randint(50, 200), rng.randint(50, 200), rng.randint(50, 200))
-        
+
         draw_hex(d, cx, cy, r-2, fill=couleur, outline=(255, 255, 255), width=2)
-        
+
         hex_id = f"royaume_{idx}"
         data["hex"][hex_id] = {
             "nom": fiche.get("nom", "Inconnu"),
             "capitale": fiche.get("capitale", ""),
             "cx": cx, "cy": cy, "idx": idx
         }
-        
+
     img.save(out_png)
     with open(out_json, "w") as f:
         json.dump(data, f)
