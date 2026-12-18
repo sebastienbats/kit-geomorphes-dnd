@@ -26,6 +26,9 @@ CORRECTIFS v1.11 :
   * Intégration de HM.generer_royaumes() dans _build() (hexmaps Royaume)
   * Chargement de royaumes_index dans load_world()
   * Invalidation du cache WORLD_CACHE au chargement (évite les données corrompues)
+CORRECTIFS v1.12 :
+  * Filtrage des royaumes dans _build() : fiches[:royaumes] pour n'afficher que N royaumes
+  * Paramètre nombre_royaumes passé à HM.generer_continent()
 CORRECTIF v1.13 (PATCH NUCLÉAIRE) :
   * _force_tuples_in_monde() convertit TOUTES les listes en tuples AVANT precompute()
   * Rend le patch de rencontres_dyn.py OPTIONNEL
@@ -198,7 +201,7 @@ def _force_tuples_in_monde(monde):
     return monde
 
 # ---------------------------------------------------------------------------
-# Construction d'un monde complet
+# Construction d'un monde complet — v1.13 (tous correctifs intégrés)
 # ---------------------------------------------------------------------------
 def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     b = WORLD_DIR / wid
@@ -211,6 +214,12 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     job.stage = "politique & blasons"
     job.pct = 15
     royaumes_l, fiches = H.royaumes_pour_politique(seed, royaumes)
+    
+    # CORRECTIF v1.12 : tronquer fiches et royaumes_l au nombre demandé
+    # (H.royaumes_pour_politique retourne 6 royaumes canoniques + générés)
+    fiches = fiches[:royaumes]
+    royaumes_l = royaumes_l[:royaumes]
+    
     K.ROYAUMES = royaumes_l
     K._ecu = H.dessine_ecu
     pol = K.calcul_politique(grid, seed, min(royaumes, len(royaumes_l)))
@@ -242,6 +251,16 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
 
     job.stage = "tables & quêtes"
     job.pct = 85
+    
+    # CORRECTIF v1.13 : patch défensif AVANT precompute()
+    # Convertit les listes en tuples dans monde["routes"] (sécurité maximale)
+    for r in monde.get("routes", []):
+        if "pts" in r:
+            r["pts"] = [tuple(p) if isinstance(p, list) else p for p in r["pts"]]
+    for p in monde.get("peages", []):
+        if "pair" in p and isinstance(p["pair"], list):
+            p["pair"] = tuple(p["pair"])
+    
     P = R.precompute(monde, etats)
     tables, fam_sit = R.tables_regionales_dyn(grid, P)
     rng_dev = random.Random(seed + 99)
@@ -271,19 +290,20 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
                "name": name or ("Monde %d" % seed), "created": time.time()},
               open(b / "meta.json", "w"))
 
-    # CORRECTIF v1.10 : Génération des Hexmaps Duché + Continent
+    # CORRECTIF v1.10 + v1.11 + v1.12 : Génération des Hexmaps (Duché + Continent + Royaume)
     job.stage = "génération hexmaps"
     job.pct = 90
     try:
         HM.generer_duche(grid, pol, str(b / "duche.png"), str(b / "duche.json"))
-        HM.generer_continent(monde, fiches, str(b / "continent.png"), str(b / "continent.json"))
+        # CORRECTIF v1.12 : passer nombre_royaumes pour filtrer
+        HM.generer_continent(monde, fiches, str(b / "continent.png"), str(b / "continent.json"),
+                             nombre_royaumes=royaumes)
         print(f"[hexmaps] Duché + Continent générés pour {wid}")
     except Exception as ex:
         print(f"[hexmaps] échec non bloquant : {ex}")
         import traceback
         traceback.print_exc()
 
-    # CORRECTIF v1.11 : Génération des Hexmaps Royaume (1 par royaume)
     job.stage = "génération hexmaps royaumes"
     job.pct = 94
     try:
