@@ -15,6 +15,7 @@ interface HexData {
     biome?: string;
     tuiles?: number[][];
     capitale?: boolean;
+    cap_xy?: number[];  // CORRECTIF v1.16 : coordonnées exactes de la capitale [x, y]
     cx: number;
     cy: number;
     nom?: string;
@@ -197,8 +198,12 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
           data={ducheData}
           onClickHex={(hexId) => {
             const hex = ducheData?.hex[hexId];
-            if (hex?.tuiles?.[0]) {
-              descendre("tactique", hexId, hex.tuiles[0][0], hex.tuiles[0][1]);
+            if (!hex) return;
+            // CORRECTIF v1.16 : Si l'hex contient la capitale, on centre sur cap_xy,
+            // sinon on utilise la première tuile du bloc 2x2.
+            const target = hex.capitale && hex.cap_xy ? hex.cap_xy : hex.tuiles?.[0];
+            if (target) {
+              descendre("tactique", hexId, target[0], target[1]);
             }
           }}
           titre={`Duché (1 hex = 2×2 tuiles tactiques, 5 km) — ${W.meta.w}×${W.meta.h} tuiles`}
