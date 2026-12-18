@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — consolidée v1.12.
+API FastAPI du Kit Géomorphes Web — consolidée v2.0 (Multi-continents).
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
+- Support multi-continents (Option A : continents autonomes)
+- Rétrocompatibilité totale avec les mondes monolithiques (v1.x)
+
 CORRECTIFS v1.1 :
   * "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
   * fallback SPA robuste (chemins sans extension, exclusion /api/*)
@@ -22,12 +25,18 @@ CORRECTIFS v1.11 :
 CORRECTIFS v1.12 :
   * Endpoints Royaume : GET /api/worlds/{wid}/royaumes et /royaume/{rid}
   * Support de l'échelle Royaume (hexmap 25 km) dans la navigation multi-échelles
+CORRECTIF v2.0 (MULTI-CONTINENTS) :
+  * WorldIn : ajout de n_continents (défaut 1 = rétrocompatibilité)
+  * Nouveaux endpoints préfixés /continent/{cid}/ pour tous les accès
+  * Endpoint /api/worlds/{wid}/monde pour la vue géopolitique
+  * Endpoints /duches et /duche/{rid} pour les duchés nommés
+  * Rétrocompatibilité : les anciens endpoints redirigent vers cid=0
 """
 import json as _json
 import zipfile
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -37,7 +46,7 @@ from . import service as S
 
 ROOT = Path(__file__).resolve().parents[1]
 
-app = FastAPI(title="Kit Géomorphes D&D — API", version="1.12")
+app = FastAPI(title="Kit Géomorphes D&D — API", version="2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ---------------------------------------------------------------------------
@@ -50,6 +59,7 @@ class WorldIn(BaseModel):
     h: int = 8
     royaumes: int = 4
     ans: int = 8
+    n_continents: int = 1  # CORRECTIF v2.0 : nombre de continents (1 par défaut)
 
 class VoyageIn(BaseModel):
     dep: list[int]
@@ -61,6 +71,14 @@ class VoyageIn(BaseModel):
 def B(wid: str) -> Path:
     return S.WORLD_DIR / wid
 
+def continent_path(wid: str, cid: int) -> Path:
+    """Retourne le chemin du continent cid (ou racine pour rétrocompatibilité)."""
+    cb = B(wid) / "continents" / str(cid)
+    if cb.exists():
+        return cb
+    # Rétrocompatibilité : monde monolithique
+    return B(wid)
+
 # ---------------------------------------------------------------------------
 # Bibliothèque de mondes
 # ---------------------------------------------------------------------------
@@ -69,14 +87,17 @@ def worlds():
     return S.list_worlds()
 
 # ---------------------------------------------------------------------------
-# Création d'un monde
+# Création d'un monde — CORRECTIF v2.0 : n_continents
 # ---------------------------------------------------------------------------
 @app.post("/api/worlds")
 def create(w: WorldIn):
     import random as rnd
     seed = w.seed if w.seed is not None else rnd.randrange(10 ** 6)
-    wid, jid, seed = S.submit_build(seed, w.w, w.h, w.royaumes, w.ans, w.name)
-    return {"world_id": wid, "seed": seed, "job_id": jid}
+    wid, jid, seed = S.submit_build(
+        seed, w.w, w.h, w.royaumes, w.ans, w.name,
+        n_continents=w.n_continents
+    )
+    return {"world_id": wid, "seed": seed, "job_id": jid, "n_continents": w.n_continents}
 
 # ---------------------------------------------------------------------------
 # Jobs
@@ -104,58 +125,267 @@ def openable():
     """Retourne la liste des IDs de tuiles ayant un profil Intérieur (DN/VI/CD)."""
     return {"ids": S.openable_ids()}
 
+# ===========================================================================
+# CORRECTIF v2.0 : NOUVEAUX ENDPOINTS MULTI-CONTINENTS
+# ===========================================================================
+
 # ---------------------------------------------------------------------------
-# NOUVEAU v1.11 : Endpoints Hexmaps (Continent + Duché)
+# Vue d'ensemble du monde (carte géopolitique)
 # ---------------------------------------------------------------------------
+@app.get("/api/worlds/{wid}/monde")
+def monde(wid: str):
+    """Retourne les métadonnées de la carte monde (continents + capitales)."""
+    p = B(wid) / "monde.json"
+    if not p.exists():
+        raise HTTPException(404, "Carte monde non générée")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/monde.png")
+def monde_png(wid: str):
+    """Retourne l'image PNG de la carte monde."""
+    p = B(wid) / "monde.png"
+    if not p.exists():
+        raise HTTPException(404, "Image monde non générée")
+    return FileResponse(p, media_type="image/png")
+
+# ---------------------------------------------------------------------------
+# Endpoints préfixés par continent (cid)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/worlds/{wid}/continent/{cid}/meta")
+def continent_meta(wid: str, cid: int):
+    """Métadonnées d'un continent spécifique."""
+    p = continent_path(wid, cid) / "meta.json"
+    if not p.exists():
+        raise HTTPException(404, f"Continent {cid} introuvable")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/continent/{cid}/map.png")
+def continent_map(wid: str, cid: int, an: int = 0):
+    """Carte tactique d'un continent."""
+    cb = continent_path(wid, cid)
+    if an:
+        p = cb / "frames" / ("an%02d.png" % an)
+    else:
+        p = cb / "map.png"
+    if not p.exists():
+        raise HTTPException(404, f"Carte continent {cid} non trouvée")
+    return FileResponse(p)
+
+@app.get("/api/worlds/{wid}/continent/{cid}/dyn.gif")
+def continent_gif(wid: str, cid: int):
+    """GIF animé d'un continent."""
+    p = continent_path(wid, cid) / "dyn.gif"
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+# ---------------------------------------------------------------------------
+# Hexmaps par continent (Continent, Royaume, Duché)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/worlds/{wid}/continent/{cid}/hex/continent")
+def hex_continent(wid: str, cid: int):
+    """Carte continent (1 hex = 1 royaume, 100 km) d'un continent."""
+    p = continent_path(wid, cid) / "continent.json"
+    if not p.exists():
+        raise HTTPException(404, f"Carte continent {cid} non générée")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/continent/{cid}/hex/continent.png")
+def hex_continent_png(wid: str, cid: int):
+    p = continent_path(wid, cid) / "continent.png"
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/png")
+
+@app.get("/api/worlds/{wid}/continent/{cid}/hex/duche")
+def hex_duche(wid: str, cid: int):
+    """Carte duché globale (legacy) d'un continent."""
+    p = continent_path(wid, cid) / "duche.json"
+    if not p.exists():
+        raise HTTPException(404, f"Carte duché {cid} non générée")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/continent/{cid}/hex/duche.png")
+def hex_duche_png(wid: str, cid: int):
+    p = continent_path(wid, cid) / "duche.png"
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/png")
+
+# ---------------------------------------------------------------------------
+# Royaumes par continent
+# ---------------------------------------------------------------------------
+
+@app.get("/api/worlds/{wid}/continent/{cid}/royaumes")
+def royaumes_index(wid: str, cid: int):
+    """Index des royaumes d'un continent."""
+    p = continent_path(wid, cid) / "royaumes" / "royaumes_index.json"
+    if not p.exists():
+        raise HTTPException(404, f"Aucun royaume pour le continent {cid}")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/continent/{cid}/royaume/{rid}")
+def royaume_json(wid: str, cid: int, rid: int):
+    """Données JSON d'un royaume spécifique."""
+    p = continent_path(wid, cid) / "royaumes" / f"royaume_{rid}.json"
+    if not p.exists():
+        raise HTTPException(404, f"Royaume {rid} non trouvé dans continent {cid}")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/continent/{cid}/royaume/{rid}.png")
+def royaume_png(wid: str, cid: int, rid: int):
+    """Image PNG d'un royaume spécifique."""
+    p = continent_path(wid, cid) / "royaumes" / f"royaume_{rid}.png"
+    if not p.exists():
+        raise HTTPException(404, f"Image royaume {rid} non trouvée")
+    return FileResponse(p, media_type="image/png")
+
+# ---------------------------------------------------------------------------
+# Duchés nommés par continent (CORRECTIF v2.0)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/worlds/{wid}/continent/{cid}/duches")
+def duches_index(wid: str, cid: int):
+    """Index des duchés nommés d'un continent."""
+    p = continent_path(wid, cid) / "duches" / "duches_index.json"
+    if not p.exists():
+        raise HTTPException(404, f"Aucun duché pour le continent {cid}")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/continent/{cid}/duche/{rid}")
+def duche_json(wid: str, cid: int, rid: int):
+    """Données JSON d'un duché (carte 5 km/hex) d'un royaume."""
+    p = continent_path(wid, cid) / "duches" / f"duche_{rid}.json"
+    if not p.exists():
+        raise HTTPException(404, f"Duché {rid} non trouvé dans continent {cid}")
+    return JSONResponse(_json.load(open(p)))
+
+@app.get("/api/worlds/{wid}/continent/{cid}/duche/{rid}.png")
+def duche_png(wid: str, cid: int, rid: int):
+    """Image PNG d'un duché."""
+    p = continent_path(wid, cid) / "duches" / f"duche_{rid}.png"
+    if not p.exists():
+        raise HTTPException(404, f"Image duché {rid} non trouvée")
+    return FileResponse(p, media_type="image/png")
+
+# ---------------------------------------------------------------------------
+# Données brutes par continent (grid, monde, etats, etc.)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/worlds/{wid}/continent/{cid}/data/{key}")
+def continent_data(wid: str, cid: int, key: str):
+    """Données JSON brutes d'un continent."""
+    allowed = {"meta", "grid", "monde", "etats", "fiches", "ev", "tables", "quetes", "bords"}
+    if key not in allowed:
+        raise HTTPException(400, "clé inconnue")
+    p = continent_path(wid, cid) / (key + ".json")
+    if not p.exists():
+        raise HTTPException(404, f"Donnée {key} indisponible pour continent {cid}")
+    return JSONResponse(_json.load(open(p)))
+
+# ---------------------------------------------------------------------------
+# Tables locales, batailles, intérieurs, voyage (par continent)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/worlds/{wid}/continent/{cid}/tables/local")
+def tlocal_cid(wid: str, cid: int, x: int, y: int):
+    tab, sits = S.table_locale(wid, x, y, cid)
+    if tab is None:
+        raise HTTPException(404)
+    return {"tab": tab, "sits": sits}
+
+@app.get("/api/worlds/{wid}/continent/{cid}/bataille")
+def bataille_cid(wid: str, cid: int, tid: str):
+    import batailles_2 as B2
+    cle, mod = B2.panneau_urbain(tid)
+    return {"panneau": cle, "modifs": mod}
+
+@app.get("/api/worlds/{wid}/continent/{cid}/interieur/{x}/{y}")
+def interieur_cid(wid: str, cid: int, x: int, y: int, sat: float = 1.0):
+    W = S.load_world(wid, cid)
+    if not W:
+        raise HTTPException(404, f"Continent {cid} absent")
+    h = len(W["grid"])
+    w = len(W["grid"][0]) if h > 0 else 0
+    if not (0 <= x < w and 0 <= y < h):
+        raise HTTPException(400, f"coordonnées hors limites : grille {w}x{h}, reçu ({x},{y})")
+    buf, prof = S.interieur_bytes(wid, x, y, sat, cid)
+    if buf is None:
+        raise HTTPException(404, "tuile non ouvrable (pas de plan intérieur)")
+    return StreamingResponse(buf, media_type="image/png", headers={"X-Profil": prof or ""})
+
+@app.post("/api/worlds/{wid}/continent/{cid}/voyage")
+def voy_cid(wid: str, cid: int, v: VoyageIn):
+    res = S.voyage(wid, v.dep, v.arr, cid)
+    if res is None:
+        raise HTTPException(404)
+    return res
+
+# ===========================================================================
+# CORRECTIF v1.11/v1.12 : ENDPOINTS HÉRITÉS (rétrocompatibilité cid=0)
+# Ces endpoints restent fonctionnels pour les mondes monolithiques et
+# redirigent implicitement vers cid=0 pour les multi-continents.
+# ===========================================================================
+
 @app.get("/api/worlds/{wid}/hex/{type}")
 def hex_map(wid: str, type: str):
-    """Sert les données JSON des cartes hex (continent, duche)."""
+    """Sert les données JSON des cartes hex (continent, duche) — cid=0 implicite."""
     if type not in ("continent", "duche"):
         raise HTTPException(400, "type doit être 'continent' ou 'duche'")
     p_json = B(wid) / f"{type}.json"
+    if not p_json.exists():
+        # Fallback multi-continents : continent 0
+        p_json = continent_path(wid, 0) / f"{type}.json"
     if not p_json.exists():
         raise HTTPException(404, f"Carte {type} non générée pour ce monde")
     return JSONResponse(_json.load(open(p_json)))
 
 @app.get("/api/worlds/{wid}/hex/{type}.png")
 def hex_map_png(wid: str, type: str):
-    """Sert directement l'image PNG de la carte hex."""
+    """Sert directement l'image PNG de la carte hex — cid=0 implicite."""
     if type not in ("continent", "duche"):
         raise HTTPException(400, "type doit être 'continent' ou 'duche'")
     p_png = B(wid) / f"{type}.png"
     if not p_png.exists():
+        p_png = continent_path(wid, 0) / f"{type}.png"
+    if not p_png.exists():
         raise HTTPException(404, f"Image {type}.png non générée pour ce monde")
     return FileResponse(p_png, media_type="image/png")
 
-# ---------------------------------------------------------------------------
-# NOUVEAU v1.12 : Endpoints Royaume (1 hexmap par royaume)
-# ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/royaumes")
-def royaumes_index(wid: str):
-    """Retourne l'index de tous les royaumes (liste de {id, titre, png, json})."""
+def royaumes_index_legacy(wid: str):
+    """Index des royaumes — cid=0 implicite."""
     p = B(wid) / "royaumes" / "royaumes_index.json"
+    if not p.exists():
+        p = continent_path(wid, 0) / "royaumes" / "royaumes_index.json"
     if not p.exists():
         raise HTTPException(404, "Aucun royaume généré pour ce monde")
     return JSONResponse(_json.load(open(p)))
 
 @app.get("/api/worlds/{wid}/royaume/{rid}")
-def royaume_json(wid: str, rid: int):
-    """Retourne les données JSON d'un royaume spécifique."""
+def royaume_json_legacy(wid: str, rid: int):
+    """Données JSON d'un royaume — cid=0 implicite."""
     p = B(wid) / "royaumes" / f"royaume_{rid}.json"
+    if not p.exists():
+        p = continent_path(wid, 0) / "royaumes" / f"royaume_{rid}.json"
     if not p.exists():
         raise HTTPException(404, f"Royaume {rid} non trouvé")
     return JSONResponse(_json.load(open(p)))
 
 @app.get("/api/worlds/{wid}/royaume/{rid}.png")
-def royaume_png(wid: str, rid: int):
-    """Retourne l'image PNG d'un royaume spécifique."""
+def royaume_png_legacy(wid: str, rid: int):
+    """Image PNG d'un royaume — cid=0 implicite."""
     p = B(wid) / "royaumes" / f"royaume_{rid}.png"
+    if not p.exists():
+        p = continent_path(wid, 0) / "royaumes" / f"royaume_{rid}.png"
     if not p.exists():
         raise HTTPException(404, f"Image royaume {rid} non trouvée")
     return FileResponse(p, media_type="image/png")
 
 # ---------------------------------------------------------------------------
-# Métadonnées et données d'un monde
+# Métadonnées et données d'un monde (rétrocompatibilité)
 # ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/meta")
 def meta(wid: str):
@@ -166,23 +396,29 @@ def meta(wid: str):
 
 @app.get("/api/worlds/{wid}/data/{key}")
 def data(wid: str, key: str):
+    """Données brutes — cid=0 implicite."""
     allowed = {"meta", "grid", "monde", "etats", "fiches", "ev", "tables", "quetes", "bords"}
     if key not in allowed:
         raise HTTPException(400, "clé inconnue")
     p = B(wid) / (key + ".json")
     if not p.exists():
+        p = continent_path(wid, 0) / (key + ".json")
+    if not p.exists():
         raise HTTPException(404, "donnée indisponible")
     return JSONResponse(_json.load(open(p)))
 
 # ---------------------------------------------------------------------------
-# Carte et GIF
+# Carte et GIF (rétrocompatibilité)
 # ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/map.png")
 def map_png(wid: str, an: int = 0):
+    cb = B(wid)
+    if not (cb / "map.png").exists():
+        cb = continent_path(wid, 0)
     if an:
-        p = B(wid) / "frames" / ("an%02d.png" % an)
+        p = cb / "frames" / ("an%02d.png" % an)
     else:
-        p = B(wid) / "map.png"
+        p = cb / "map.png"
     if not p.exists():
         raise HTTPException(404)
     return FileResponse(p)
@@ -191,35 +427,34 @@ def map_png(wid: str, an: int = 0):
 def gif(wid: str):
     p = B(wid) / "dyn.gif"
     if not p.exists():
+        p = continent_path(wid, 0) / "dyn.gif"
+    if not p.exists():
         raise HTTPException(404)
     return FileResponse(p)
 
 # ---------------------------------------------------------------------------
-# Intérieurs (P22) — avec validation des bornes
+# Intérieurs (P22) — rétrocompatibilité cid=0
 # ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/interieur/{x}/{y}")
 def interieur(wid: str, x: int, y: int, sat: float = 1.0):
-    W = S.load_world(wid)
+    W = S.load_world(wid, 0)
     if not W:
         raise HTTPException(404, "monde absent")
     h = len(W["grid"])
     w = len(W["grid"][0]) if h > 0 else 0
     if not (0 <= x < w and 0 <= y < h):
-        raise HTTPException(
-            400,
-            f"coordonnées hors limites : grille {w}x{h}, reçu ({x},{y})"
-        )
-    buf, prof = S.interieur_bytes(wid, x, y, sat)
+        raise HTTPException(400, f"coordonnées hors limites : grille {w}x{h}, reçu ({x},{y})")
+    buf, prof = S.interieur_bytes(wid, x, y, sat, 0)
     if buf is None:
         raise HTTPException(404, "tuile non ouvrable (pas de plan intérieur)")
     return StreamingResponse(buf, media_type="image/png", headers={"X-Profil": prof or ""})
 
 # ---------------------------------------------------------------------------
-# Tables locales et batailles
+# Tables locales et batailles — rétrocompatibilité cid=0
 # ---------------------------------------------------------------------------
 @app.get("/api/worlds/{wid}/tables/local")
 def tlocal(wid: str, x: int, y: int):
-    tab, sits = S.table_locale(wid, x, y)
+    tab, sits = S.table_locale(wid, x, y, 0)
     if tab is None:
         raise HTTPException(404)
     return {"tab": tab, "sits": sits}
@@ -231,11 +466,11 @@ def bataille(wid: str, tid: str):
     return {"panneau": cle, "modifs": mod}
 
 # ---------------------------------------------------------------------------
-# Voyage
+# Voyage — rétrocompatibilité cid=0
 # ---------------------------------------------------------------------------
 @app.post("/api/worlds/{wid}/voyage")
 def voy(wid: str, v: VoyageIn):
-    res = S.voyage(wid, v.dep, v.arr)
+    res = S.voyage(wid, v.dep, v.arr, 0)
     if res is None:
         raise HTTPException(404)
     return res
@@ -248,7 +483,7 @@ def voy(wid: str, v: VoyageIn):
 @app.post("/api/worlds/{wid}/atlas")
 def trigger_atlas(wid: str):
     """Déclenche la génération de l'atlas PDF en job."""
-    W = S.load_world(wid)
+    W = S.load_world(wid, 0)
     if not W:
         raise HTTPException(404, "monde absent")
     jid = S.submit_atlas(wid)
@@ -265,7 +500,7 @@ def atlas_pdf(wid: str):
 @app.post("/api/worlds/{wid}/foundry")
 def trigger_foundry(wid: str):
     """Déclenche la génération du module Foundry en job."""
-    W = S.load_world(wid)
+    W = S.load_world(wid, 0)
     if not W:
         raise HTTPException(404, "monde absent")
     jid = S.submit_foundry(wid)
@@ -285,6 +520,8 @@ def md_zip(wid: str):
     if not p.exists():
         src = B(wid) / "world.md"
         if not src.exists():
+            src = continent_path(wid, 0) / "world.md"
+        if not src.exists():
             raise HTTPException(404, "world.md absent")
         with zipfile.ZipFile(p, "w") as zf:
             zf.write(src, arcname="world.md")
@@ -295,8 +532,12 @@ def md_zip(wid: str):
 def vtt(wid: str, kind: str):
     if kind == "foundry":
         p = B(wid) / "vtt.foundry.json"
+        if not p.exists():
+            p = continent_path(wid, 0) / "vtt.foundry.json"
     elif kind == "roll20":
         p = B(wid) / "vtt.roll20.json"
+        if not p.exists():
+            p = continent_path(wid, 0) / "vtt.roll20.json"
     else:
         raise HTTPException(400, "kind doit être foundry ou roll20")
     if not p.exists():
