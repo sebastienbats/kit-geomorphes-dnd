@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useCallback } from "react";
-import { j, post, rotEdges, formatEdges } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { j, rotEdges, formatEdges } from "./api";
 
 const CELL = 72;
 const MARG = 12;
@@ -7,7 +7,7 @@ const MARG = 12;
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-type Echelle = "continent" | "royaume" | "duche" | "tactique" | "interieur";
+type Echelle = "monde" | "continent" | "royaume" | "duche" | "tactique" | "interieur";
 
 interface HexData {
   echelle: string;
@@ -15,7 +15,8 @@ interface HexData {
     biome?: string;
     tuiles?: number[][];
     capitale?: boolean;
-    cap_xy?: number[];  // CORRECTIF v1.16 : coordonnées exactes de la capitale [x, y]
+    cap_xy?: number[];
+    nom_duche?: string;
     cx: number;
     cy: number;
     nom?: string;
@@ -26,12 +27,23 @@ interface HexData {
   royaume_id?: number;
 }
 
+interface MondeData {
+  continents: Array<{
+    cid: number;
+    nom: string;
+    caps: Array<{ nom: string; x: number; y: number }>;
+    bbox: [number, number, number, number];
+  }>;
+  n_cont: number;
+}
+
 interface Selection {
   echelle: Echelle;
+  cid?: number;
+  rid?: number;
   hexId?: string;
   tuileX?: number;
   tuileY?: number;
-  royaumeId?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -43,119 +55,152 @@ interface MapNavigatorProps {
 }
 
 // ---------------------------------------------------------------------------
-// CORRECTIF 2 : Helper pour normaliser le titre à l'échelle Royaume
+// Helper : normaliser le titre à l'échelle Royaume
 // ---------------------------------------------------------------------------
 function normaliserTitreRoyaume(titre: string | undefined): string {
   if (!titre) return "Royaume";
-  // Remplace les titres féodaux par "Royaume de" pour cohérence d'échelle
   return titre
-    .replace(/^Duché de /, "Royaume de ")
-    .replace(/^Duché d'/, "Royaume d'")
-    .replace(/^Comté de /, "Royaume de ")
-    .replace(/^Comté d'/, "Royaume d'")
-    .replace(/^Principauté de /, "Royaume de ")
-    .replace(/^Principauté d'/, "Royaume d'")
-    .replace(/^Baronnie de /, "Royaume de ")
-    .replace(/^Baronnie d'/, "Royaume d'")
-    .replace(/^Marquisat de /, "Royaume de ")
-    .replace(/^Marquisat d'/, "Royaume d'")
-    .replace(/^Région de /, "Royaume de ")
-    .replace(/^Région d'/, "Royaume d'");
+    .replace(/^Duché de /, "Royaume de ").replace(/^Duché d'/, "Royaume d'")
+    .replace(/^Comté de /, "Royaume de ").replace(/^Comté d'/, "Royaume d'")
+    .replace(/^Principauté de /, "Royaume de ").replace(/^Principauté d'/, "Royaume d'")
+    .replace(/^Baronnie de /, "Royaume de ").replace(/^Baronnie d'/, "Royaume d'")
+    .replace(/^Marquisat de /, "Royaume de ").replace(/^Marquisat d'/, "Royaume d'")
+    .replace(/^Sultanat de /, "Royaume de ").replace(/^Sultanat d'/, "Royaume d'")
+    .replace(/^Jarldoms de /, "Royaume de ").replace(/^Jarldoms d'/, "Royaume d'")
+    .replace(/^Région de /, "Royaume de ").replace(/^Région d'/, "Royaume d'");
 }
 
 // ---------------------------------------------------------------------------
 // Composant principal
 // ---------------------------------------------------------------------------
 export default function MapNavigator({ wid, W }: MapNavigatorProps) {
-  const [echelle, setEchelle] = useState<Echelle>("continent");
-  const [selection, setSelection] = useState<Selection>({ echelle: "continent" });
+  const [echelle, setEchelle] = useState<Echelle>("monde");
+  const [selection, setSelection] = useState<Selection>({ echelle: "monde" });
+  const [mondeData, setMondeData] = useState<MondeData | null>(null);
   const [continentData, setContinentData] = useState<HexData | null>(null);
-  const [ducheData, setDucheData] = useState<HexData | null>(null);
-  const [royaumesIndex, setRoyaumesIndex] = useState<any[]>([]);
   const [royaumeData, setRoyaumeData] = useState<HexData | null>(null);
+  const [ducheData, setDucheData] = useState<HexData | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Chargement des données hex au montage
+  // Chargement initial : carte monde
   useEffect(() => {
     setLoading(true);
+    setContinentData(null);
+    setRoyaumeData(null);
+    setDucheData(null);
+    
     Promise.all([
-      j(`/api/worlds/${wid}/hex/continent`).catch(() => null),
-      j(`/api/worlds/${wid}/hex/duche`).catch(() => null),
-      j(`/api/worlds/${wid}/royaumes`).catch(() => []),
-    ]).then(([cont, duch, royIdx]) => {
-      setContinentData(cont);
-      setDucheData(duch);
-      setRoyaumesIndex(royIdx);
+      j(`/api/worlds/${wid}/monde`).catch(() => null),
+    ]).then(([monde]) => {
+      if (monde && monde.continents) {
+        setMondeData(monde);
+      } else {
+        // Fallback : monde monolithique (v1.x)
+        // On simule un monde avec 1 continent
+        setMondeData({
+          continents: [{ cid: 0, nom: "Continent", caps: [], bbox: [0, 0, 0, 0] }],
+          n_cont: 1,
+        });
+      }
       setLoading(false);
     });
   }, [wid]);
 
-  // Navigation vers une échelle inférieure
-  const descendre = (nextEchelle: Echelle, hexId?: string, tuileX?: number, tuileY?: number, royaumeId?: number) => {
-    setSelection({ echelle: nextEchelle, hexId, tuileX, tuileY, royaumeId });
+  const descendre = (nextEchelle: Echelle, cid?: number, rid?: number, hexId?: string, tuileX?: number, tuileY?: number) => {
+    setSelection({ echelle: nextEchelle, cid, rid, hexId, tuileX, tuileY });
     setEchelle(nextEchelle);
   };
 
-  // CORRECTIF 2 : Charger les données d'un royaume avec titre normalisé
-  const chargerRoyaume = async (rid: number) => {
+  // Charger un continent (1 hex = 1 royaume)
+  const chargerContinent = async (cid: number) => {
     try {
-      const data = await j(`/api/worlds/${wid}/royaume/${rid}`);
-      // Normalisation du titre pour l'échelle Royaume
-      const titreNormalise = normaliserTitreRoyaume(data.titre);
-      setRoyaumeData({ ...data, titre: titreNormalise });
-      descendre("royaume", `royaume_${rid}`, undefined, undefined, rid);
+      const data = await j(`/api/worlds/${wid}/continent/${cid}/hex/continent`);
+      setContinentData(data);
+      descendre("continent", cid);
+    } catch (e) {
+      console.error("Erreur chargement continent:", e);
+    }
+  };
+
+  // Charger un royaume (1 hex = 4x4 tuiles, 25 km)
+  const chargerRoyaume = async (cid: number, rid: number) => {
+    try {
+      const data = await j(`/api/worlds/${wid}/continent/${cid}/royaume/${rid}`);
+      setRoyaumeData({ ...data, titre: normaliserTitreRoyaume(data.titre) });
+      descendre("royaume", cid, rid);
     } catch (e) {
       console.error("Erreur chargement royaume:", e);
     }
   };
 
+  // Charger un duché (1 hex = 2x2 tuiles, 5 km, duchés nommés)
+  const chargerDuche = async (cid: number, rid: number) => {
+    try {
+      const data = await j(`/api/worlds/${wid}/continent/${cid}/duche/${rid}`);
+      setDucheData(data);
+      descendre("duche", cid, rid);
+    } catch (e) {
+      console.error("Erreur chargement duché:", e);
+    }
+  };
+
   // Remonter d'une échelle
   const remonter = () => {
-    if (echelle === "interieur") descendre("tactique", selection.hexId);
-    else if (echelle === "tactique") descendre("duche");
-    else if (echelle === "duche") descendre("continent");
-    else if (echelle === "royaume") descendre("continent");
+    if (echelle === "interieur") descendre("tactique", selection.cid, selection.rid, selection.hexId, selection.tuileX, selection.tuileY);
+    else if (echelle === "tactique") descendre("duche", selection.cid, selection.rid);
+    else if (echelle === "duche") descendre("royaume", selection.cid, selection.rid);
+    else if (echelle === "royaume") descendre("continent", selection.cid);
+    else if (echelle === "continent") descendre("monde");
   };
 
   // Fil d'Ariane
-  const filAriane = [];
-  if (continentData) filAriane.push({ label: "Continent", echelle: "continent" as Echelle });
-  if (echelle === "royaume" && royaumeData) {
-    filAriane.push({ label: royaumeData.titre || "Royaume", echelle: "royaume" as Echelle });
-  } else if ((echelle === "duche" || echelle === "tactique" || echelle === "interieur") && royaumesIndex.length > 0) {
-    filAriane.push({ label: "Royaumes", echelle: "royaume" as Echelle });
+  const filAriane: { label: string; echelle: Echelle }[] = [];
+  filAriane.push({ label: "Monde", echelle: "monde" });
+  if (echelle !== "monde" && selection.cid !== undefined && mondeData) {
+    const cont = mondeData.continents.find(c => c.cid === selection.cid);
+    filAriane.push({ label: cont?.nom || `Continent ${selection.cid}`, echelle: "continent" });
   }
-  if (echelle === "duche") filAriane.push({ label: "Duché", echelle: "duche" as Echelle });
-  if (echelle === "tactique") filAriane.push({ label: "Tactique", echelle: "tactique" as Echelle });
-  if (echelle === "interieur") filAriane.push({ label: "Intérieur", echelle: "interieur" as Echelle });
+  if ((echelle === "royaume" || echelle === "duche" || echelle === "tactique" || echelle === "interieur") && royaumeData) {
+    filAriane.push({ label: royaumeData.titre || "Royaume", echelle: "royaume" });
+  }
+  if (echelle === "duche" || echelle === "tactique" || echelle === "interieur") {
+    filAriane.push({ label: "Duché", echelle: "duche" });
+  }
+  if (echelle === "tactique" || echelle === "interieur") {
+    filAriane.push({ label: "Tactique", echelle: "tactique" });
+  }
+  if (echelle === "interieur") {
+    filAriane.push({ label: "Intérieur", echelle: "interieur" });
+  }
+
+  const clicEtape = (e: Echelle) => {
+    if (e === "monde") descendre("monde");
+    else if (e === "continent") descendre("continent", selection.cid);
+    else if (e === "royaume") descendre("royaume", selection.cid, selection.rid);
+    else if (e === "duche") descendre("duche", selection.cid, selection.rid);
+    else if (e === "tactique") descendre("tactique", selection.cid, selection.rid, selection.hexId, selection.tuileX, selection.tuileY);
+  };
+
+  const nomRoyaume = royaumeData?.titre || "Royaume";
 
   return (
     <div className="flex flex-col h-full gap-3">
       {/* Barre de navigation hiérarchique */}
       <div className="flex items-center gap-2 bg-stone-800 rounded-lg p-2 border border-stone-700">
-        {filAriane.map((etape, i) => (
-          <div key={etape.echelle} className="flex items-center gap-2">
+        {filAriane.map((et, i) => (
+          <div key={et.echelle + i} className="flex items-center gap-2">
             {i > 0 && <span className="text-stone-500">›</span>}
             <button
-              onClick={() => {
-                if (etape.echelle === "continent") descendre("continent");
-                else if (etape.echelle === "royaume") {
-                  if (royaumeData) descendre("royaume", selection.hexId);
-                }
-                else if (etape.echelle === "duche") descendre("duche");
-                else if (etape.echelle === "tactique") descendre("tactique", undefined, selection.tuileX, selection.tuileY);
-              }}
+              onClick={() => clicEtape(et.echelle)}
               className={`px-2 py-1 rounded text-xs ${
-                echelle === etape.echelle
-                  ? "bg-amber-700 text-white"
-                  : "text-stone-300 hover:bg-stone-700"
+                echelle === et.echelle ? "bg-amber-700 text-white" : "text-stone-300 hover:bg-stone-700"
               }`}
             >
-              {etape.label}
+              {et.label}
             </button>
           </div>
         ))}
-        {echelle !== "continent" && (
+        {echelle !== "monde" && (
           <button
             onClick={remonter}
             className="ml-auto px-2 py-1 rounded text-xs bg-stone-700 hover:bg-stone-600 text-stone-200"
@@ -168,54 +213,60 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
 
       {/* Contenu selon l'échelle */}
       {loading ? (
-        <div className="text-stone-400 text-center py-8">Chargement des cartes hex…</div>
+        <div className="text-stone-400 text-center py-8">Chargement…</div>
+      ) : echelle === "monde" ? (
+        <CarteMonde data={mondeData} onClickContinent={(cid) => chargerContinent(cid)} />
       ) : echelle === "continent" ? (
         <CarteHex
           data={continentData}
+          couleurParNom
+          titre={`${mondeData?.continents.find(c => c.cid === selection.cid)?.nom || "Continent"} (1 hex = 1 royaume, 100 km)`}
           onClickHex={(hexId) => {
             const hex = continentData?.hex[hexId];
-            if (hex?.idx !== undefined) {
-              chargerRoyaume(hex.idx);
+            if (hex?.idx !== undefined && selection.cid !== undefined) {
+              chargerRoyaume(selection.cid, hex.idx);
             }
           }}
-          titre="Continent (1 hex = 1 royaume, 100 km)"
-          couleurParNom={true}
         />
       ) : echelle === "royaume" ? (
         <CarteHex
           data={royaumeData}
+          couleurParNom={false}
+          titre={`${nomRoyaume} — 1 hex ≈ 25 km`}
           onClickHex={(hexId) => {
             const hex = royaumeData?.hex[hexId];
-            if (hex?.tuiles?.[0]) {
-              descendre("duche", hexId, hex.tuiles[0][0], hex.tuiles[0][1]);
+            if (hex && selection.cid !== undefined && selection.rid !== undefined) {
+              // Descendre au duché du royaume courant
+              chargerDuche(selection.cid, selection.rid);
             }
           }}
-          titre={`${royaumeData?.titre || "Royaume"} — 1 hex ≈ 25 km`}
-          couleurParNom={false}
         />
       ) : echelle === "duche" ? (
-        <CarteHex
-          data={ducheData}
-          onClickHex={(hexId) => {
-            const hex = ducheData?.hex[hexId];
-            if (!hex) return;
-            // CORRECTIF v1.16 : Si l'hex contient la capitale, on centre sur cap_xy,
-            // sinon on utilise la première tuile du bloc 2x2.
-            const target = hex.capitale && hex.cap_xy ? hex.cap_xy : hex.tuiles?.[0];
-            if (target) {
-              descendre("tactique", hexId, target[0], target[1]);
-            }
-          }}
-          titre={`Duché (1 hex = 2×2 tuiles tactiques, 5 km) — ${W.meta.w}×${W.meta.h} tuiles`}
-          couleurParNom={false}
-        />
+        !ducheData ? (
+          <div className="text-stone-400 text-center py-8">Chargement du duché…</div>
+        ) : (
+          <CarteHex
+            data={ducheData}
+            couleurParNom={false}
+            titre={`${nomRoyaume} — Duché (1 hex ≈ 5 km, duchés nommés)`}
+            onClickHex={(hexId) => {
+              const hex = ducheData.hex[hexId];
+              if (!hex) return;
+              // CORRECTIF v1.16 : cibler la tuile capitale si présente
+              const target = hex.capitale && hex.cap_xy ? hex.cap_xy : hex.tuiles?.[0];
+              if (target && selection.cid !== undefined && selection.rid !== undefined) {
+                descendre("tactique", selection.cid, selection.rid, hexId, target[0], target[1]);
+              }
+            }}
+          />
+        )
       ) : echelle === "tactique" ? (
         <CarteTactique
           wid={wid}
           W={W}
           focusX={selection.tuileX}
           focusY={selection.tuileY}
-          onOpenInterieur={(x, y) => descendre("interieur", selection.hexId, x, y)}
+          onOpenInterieur={(x, y) => descendre("interieur", selection.cid, selection.rid, selection.hexId, x, y)}
         />
       ) : (
         <CarteInterieur
@@ -229,7 +280,39 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
 }
 
 // ---------------------------------------------------------------------------
-// Carte Hex (Continent, Royaume ou Duché)
+// Carte Monde (vue géopolitique)
+// ---------------------------------------------------------------------------
+function CarteMonde({ data, onClickContinent }: { data: MondeData | null; onClickContinent: (cid: number) => void }) {
+  if (!data) return <div className="text-stone-400 text-center py-8">Carte monde non disponible.</div>;
+  
+  return (
+    <div className="bg-stone-900 rounded-lg border border-stone-700 p-3 flex-1">
+      <div className="text-amber-400 font-semibold mb-2">Carte Géopolitique du Monde ({data.n_cont} continent{data.n_cont > 1 ? "s" : ""})</div>
+      <div className="relative overflow-auto bg-stone-950 rounded border border-stone-700" style={{ maxHeight: "70vh" }}>
+        <img
+          src={`/api/worlds/${(typeof window !== 'undefined' ? window.location.pathname.split('/').pop() || '' : '')}/monde.png`}
+          className="rounded border border-stone-700 max-w-full"
+          onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
+        />
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {data.continents.map((c) => (
+          <button
+            key={c.cid}
+            onClick={() => onClickContinent(c.cid)}
+            className="px-3 py-2 rounded bg-stone-700 hover:bg-amber-700 text-xs text-stone-200 border border-stone-600"
+          >
+            🌍 {c.nom}
+            {c.caps.length > 0 && <span className="ml-1 text-amber-400">({c.caps.length} cap.)</span>}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Carte Hex générique (Continent, Royaume, Duché)
 // ---------------------------------------------------------------------------
 function CarteHex({
   data,
@@ -269,14 +352,14 @@ function CarteHex({
     UD: "#643c8c", VI: "#c8a878", CD: "#a07850",
   };
 
-  const getHexColor = (hex: any, idx: number) => {
+  const getHexColor = (hex: any) => {
     if (hex.capitale) return "#ffd700"; // Or pour les capitales
     if (couleurParNom && hex.nom) {
       const hash = hex.nom.split("").reduce((a: number, c: string) => a + c.charCodeAt(0), 0);
       const hues = ["#c85050", "#5080c8", "#50c878", "#c8a050", "#9050c8", "#c85090"];
       return hues[hash % hues.length];
     }
-    return BIOME_COLORS[hex.biome] || "#888888";
+    return BIOME_COLORS[hex.biome || ""] || "#888888";
   };
 
   return (
@@ -285,7 +368,7 @@ function CarteHex({
       <div className="relative overflow-auto bg-stone-950 rounded border border-stone-700" style={{ maxHeight: "70vh" }}>
         <svg width={width} height={height} style={{ display: "block" }}>
           {hexes.map(([hexId, hex]) => {
-            const r = data.echelle === "continent" ? 60 : data.echelle === "royaume" ? 50 : 40;
+            const r = data.echelle === "continent" ? 60 : data.echelle === "royaume" ? 50 : 30;
             const cx = hex.cx - minX + padding;
             const cy = hex.cy - minY + padding;
             const isHovered = hovered === hexId;
@@ -294,6 +377,16 @@ function CarteHex({
               const angle = (Math.PI / 3) * i - Math.PI / 6;
               return `${cx + r * Math.cos(angle)},${cy + r * Math.sin(angle)}`;
             }).join(" ");
+
+            // Label à afficher
+            let label = hexId;
+            if (couleurParNom && hex.nom) {
+              label = hex.nom.slice(0, 10);
+            } else if (hex.nom_duche) {
+              label = hex.nom_duche.slice(0, 10);
+            } else if (hex.biome) {
+              label = hex.biome;
+            }
 
             return (
               <g
@@ -305,37 +398,25 @@ function CarteHex({
               >
                 <polygon
                   points={pts}
-                  fill={getHexColor(hex, hex.idx ?? 0)}
+                  fill={getHexColor(hex)}
                   stroke={isHovered ? "#fbbf24" : "#2a2a2a"}
                   strokeWidth={isHovered ? 3 : 1}
-                  opacity={isHovered ? 1 : 0.85}
+                  opacity={isHovered ? 1 : 0.9}
                 />
                 {hex.capitale && (
-                  <text x={cx} y={cy - r * 0.3} textAnchor="middle" fontSize={r * 0.4} fill="#000">👑</text>
+                  <text x={cx} y={cy - r * 0.3} textAnchor="middle" fontSize={r * 0.5} fill="#000">👑</text>
                 )}
                 <text
                   x={cx}
-                  y={cy + r * 0.1}
+                  y={cy + r * 0.15}
                   textAnchor="middle"
-                  fontSize={r * 0.25}
-                  fill="#000"
+                  fontSize={r * 0.3}
+                  fill="#1a1a1a"
                   fontWeight="bold"
                   style={{ pointerEvents: "none" }}
                 >
-                  {couleurParNom ? (hex.nom?.slice(0, 8) ?? hexId) : hexId}
+                  {label}
                 </text>
-                {hex.biome && !couleurParNom && (
-                  <text
-                    x={cx}
-                    y={cy + r * 0.4}
-                    textAnchor="middle"
-                    fontSize={r * 0.2}
-                    fill="#333"
-                    style={{ pointerEvents: "none" }}
-                  >
-                    {hex.biome}
-                  </text>
-                )}
               </g>
             );
           })}
@@ -343,7 +424,7 @@ function CarteHex({
       </div>
       {hovered && data.hex[hovered] && (
         <div className="mt-2 text-xs bg-stone-800 rounded p-2 border border-stone-700">
-          <b>{data.hex[hovered].nom || hovered}</b>
+          <b>{data.hex[hovered].nom_duche || data.hex[hovered].nom || hovered}</b>
           {data.hex[hovered].biome && <span className="ml-2 text-stone-400">Biome: {data.hex[hovered].biome}</span>}
           {data.hex[hovered].capitale && <span className="ml-2 text-amber-400">👑 Capitale</span>}
           {data.hex[hovered].tuiles && (
