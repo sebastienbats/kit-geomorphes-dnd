@@ -7,19 +7,22 @@ const MARG = 12;
 
 // ---------------------------------------------------------------------------
 // Configuration des champs du formulaire (label + aide cliquable)
+// CORRECTIF v2.0 : ajout de n_continents, labels clarifiés pour w/h/royaumes
 // ---------------------------------------------------------------------------
 const FIELDS = [
   { key: "name", label: "Nom du monde", type: "text", placeholder: "Aeloria",
     help: "Un nom pour retrouver votre carte dans la bibliothèque à gauche. Laissez vide pour un nom automatique « Monde <graine> »." },
   { key: "seed", label: "Graine (seed)", type: "number", placeholder: "aléatoire",
     help: "Nombre entier qui détermine TOUT le monde de façon reproductible. La même graine redonne exactement la même carte. Vide = graine aléatoire." },
-  { key: "w", label: "Largeur (colonnes)", type: "number", placeholder: "11",
-    help: "Nombre de colonnes de tuiles. 11 ≈ une région ; 20+ ≈ un continent. Plus grand = génération plus longue." },
-  { key: "h", label: "Hauteur (lignes)", type: "number", placeholder: "8",
-    help: "Nombre de lignes de tuiles. Une grille 11×8 = 88 cases à raccord compatible." },
-  { key: "royaumes", label: "Royaumes", type: "number", placeholder: "4",
-    help: "Nombre de puissances générées : capitales, blasons, frontières, péages. 3 à 6 conseillé." },
-  { key: "ans", label: "Années de chronique", type: "number", placeholder: "8",
+  { key: "n_continents", label: "Nombre de continents", type: "number", placeholder: "1",
+    help: "Combien de continents autonomes composeront ce monde. Chaque continent a sa propre grille, ses royaumes et sa chronique. 1 = monde classique ; 2+ = monde multi-continents avec carte géopolitique." },
+  { key: "w", label: "Largeur d'un continent (colonnes)", type: "number", placeholder: "21",
+    help: "Nombre de colonnes de tuiles POUR CHAQUE continent. 11 ≈ une région ; 21 ≈ un continent ; 40+ ≈ un super-continent. Plus grand = génération plus longue (×N continents)." },
+  { key: "h", label: "Hauteur d'un continent (lignes)", type: "number", placeholder: "8",
+    help: "Nombre de lignes de tuiles POUR CHAQUE continent. Une grille 21×8 = 168 cases à raccord compatible par continent." },
+  { key: "royaumes", label: "Royaumes par continent", type: "number", placeholder: "4",
+    help: "Nombre de puissances générées PAR CONTINENT : capitales, blasons, frontières, péages. 3 à 6 conseillé. Total = royaumes × continents." },
+  { key: "ans", label: "Années de chronique", type: "number", placeholder: "3",
     help: "Durée simulée : combien d'années la carte évolue (guerres, péages détruits, routes déviées). Sert à l'onglet Dynamique." },
 ];
 
@@ -72,7 +75,7 @@ function Help({ text }: { text: string }) {
         ?
       </button>
       {open && (
-        <div className="absolute z-50 top-5 left-0 w-56 bg-stone-950 border border-amber-600 rounded p-2 text-[11px] text-stone-200 shadow-xl">
+        <div className="absolute z-50 top-5 left-0 w-64 bg-stone-950 border border-amber-600 rounded p-2 text-[11px] text-stone-200 shadow-xl">
           {text}
         </div>
       )}
@@ -260,10 +263,28 @@ export default function App() {
 }
 
 // ---------------------------------------------------------------------------
-// Formulaire de création — titres + bulles d'aide
+// Formulaire de création — CORRECTIF v2.0 : champs multi-continents + résumé dynamique
 // ---------------------------------------------------------------------------
 function NewWorld({ onCreate }: any) {
-  const [f, setF] = useState({ name: "", seed: "", w: 11, h: 8, royaumes: 4, ans: 8 });
+  const [f, setF] = useState({
+    name: "",
+    seed: "",
+    n_continents: 1,
+    w: 21,
+    h: 8,
+    royaumes: 4,
+    ans: 3,
+  });
+
+  // Calcul du résumé dynamique
+  const nc = Math.max(1, parseInt(String(f.n_continents)) || 1);
+  const w = Math.max(5, parseInt(String(f.w)) || 21);
+  const h = Math.max(5, parseInt(String(f.h)) || 8);
+  const r = Math.max(1, parseInt(String(f.royaumes)) || 4);
+  const totalTuiles = nc * w * h;
+  const totalRoyaumes = nc * r;
+  const tempsEstime = Math.round(totalTuiles / 50);
+
   return (
     <Card title="Nouveau monde">
       <div className="space-y-2 text-xs">
@@ -282,10 +303,26 @@ function NewWorld({ onCreate }: any) {
             />
           </div>
         ))}
+
+        {/* Résumé dynamique de la génération */}
+        <div className="bg-stone-900 rounded p-2 border border-stone-700 text-[11px] text-stone-300">
+          <div className="font-semibold text-amber-400 mb-1">📊 Résumé de la génération</div>
+          <div>🌍 <b>{nc}</b> continent{nc > 1 ? "s" : ""}</div>
+          <div>🗺️ <b>{w}×{h}</b> tuiles par continent</div>
+          <div>🏰 <b>{totalRoyaumes}</b> royaumes au total</div>
+          <div>🟫 <b>{totalTuiles}</b> tuiles tactiques au total</div>
+          <div className="text-stone-500 mt-1 italic">
+            ⏱️ Temps estimé : ~{tempsEstime}s
+          </div>
+        </div>
+
         <Btn className="w-full" onClick={() => onCreate({
           name: f.name.trim() || null,
           seed: f.seed !== "" ? +f.seed : null,
-          w: +f.w, h: +f.h, royaumes: +f.royaumes, ans: +f.ans,
+          n_continents: nc,
+          w, h,
+          royaumes: r,
+          ans: Math.max(1, parseInt(String(f.ans)) || 3),
         })}>
           Générer 🎲
         </Btn>
