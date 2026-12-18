@@ -3,6 +3,9 @@
 """
 Génération des cartes hexagonales multi-échelles (Continent, Royaume, Duché).
 CORRECTIF v1.11 : ajout de generer_royaumes() pour l'échelle intermédiaire (25 km/hex).
+CORRECTIF v1.12 : paramètre nombre_royaumes dans generer_continent() pour filtrer
+                  les royaumes affichés (évite d'afficher les 6 royaumes canoniques
+                  quand l'utilisateur n'en a demandé que 4).
 """
 import math, random, json
 from pathlib import Path
@@ -263,9 +266,20 @@ def generer_royaumes(monde, fiches, out_dir):
 
 # ---------------------------------------------------------------------------
 # Échelle CONTINENT (1 hex = 1 Royaume ≈ 100 km)
+# CORRECTIF v1.12 : paramètre nombre_royaumes pour filtrer
 # ---------------------------------------------------------------------------
-def generer_continent(monde, fiches, out_png, out_json):
-    # Pour le continent, on utilise une grille abstraite basée sur les royaumes
+def generer_continent(monde, fiches, out_png, out_json, nombre_royaumes=None):
+    """
+    Génère la carte continent avec 1 hex par royaume.
+    
+    nombre_royaumes : limite le nombre de royaumes affichés (par défaut : tous).
+                      Utile pour n'afficher que les N royaumes demandés par l'utilisateur
+                      au lieu des 6 royaumes canoniques de H.CANON.
+    """
+    # CORRECTIF v1.12 : limiter aux N premiers royaumes si spécifié
+    if nombre_royaumes is not None:
+        fiches = fiches[:nombre_royaumes]
+    
     n_royaumes = len(fiches)
     r = 60
     dx = math.sqrt(3) * r
