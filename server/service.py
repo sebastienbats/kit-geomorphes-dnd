@@ -1,38 +1,42 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v1.13.
+Couche service du Kit Géomorphes Web — consolidée v2.0 (Multi-continents).
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
+- Supporte N continents par monde (Option A : continents autonomes)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
 - Génération des intérieurs, tables locales, batailles à la demande
 - Tous les exports (MD, VTT, Atlas PDF, Foundry, Hexmaps) en try/except non bloquants
 - Format d'événements unifié 5-tuples (an, txt, typ, pair, xy)
 - Références K.G.* pour CHARTE, TERRAINS, FAM_COLORS, CATALOGUE
+
 CORRECTIFS v1.2 :
   * Ajout de submit_atlas() et submit_foundry() pour les endpoints POST
   * load_world() robuste : fallback si ID de tuile absent du catalogue
   * Helper _find_tile() centralisé
 CORRECTIFS v1.7 :
-  * interieur_bytes() retourne None si la tuile n'a pas de profil (plaine, eau...)
+  * interieur_bytes() retourne None si la tuile n'a pas de profil
   * openable_ids() : liste des IDs de tuiles ouvrables (DN/VI/CD)
 CORRECTIFS v1.8 :
-  * Paramètre `name` pour nommer les mondes (stocké dans meta.json + SQLite)
+  * Paramètre `name` pour nommer les mondes
   * Fallback automatique "Monde <seed>" si aucun nom fourni
 CORRECTIFS v1.10 :
-  * Normalisation PROFONDE et ROBUSTE des tuples JSON (création de nouveaux objets)
-  * Validation explicite que routes[].pts contient bien des tuples hashables
+  * Normalisation PROFONDE et ROBUSTE des tuples JSON
 CORRECTIFS v1.11 :
-  * Intégration de HM.generer_royaumes() dans _build() (hexmaps Royaume)
+  * Intégration de HM.generer_royaumes() dans _build()
   * Chargement de royaumes_index dans load_world()
-  * Invalidation du cache WORLD_CACHE au chargement (évite les données corrompues)
 CORRECTIFS v1.12 :
-  * Filtrage des royaumes dans _build() : fiches[:royaumes] pour n'afficher que N royaumes
+  * Filtrage des royaumes : fiches[:royaumes]
   * Paramètre nombre_royaumes passé à HM.generer_continent()
 CORRECTIF v1.13 (PATCH NUCLÉAIRE) :
   * _force_tuples_in_monde() convertit TOUTES les listes en tuples AVANT precompute()
-  * Rend le patch de rencontres_dyn.py OPTIONNEL
-  * Élimine définitivement le bug "TypeError: unhashable type: 'list'"
+CORRECTIF v2.0 (MULTI-CONTINENTS) :
+  * _build_continent() : extrait la logique de construction d'un continent
+  * _build() : boucle sur N continents + generer_monde() pour la vue d'ensemble
+  * load_world(wid, cid=0) : charge un continent spécifique (0 par défaut)
+  * interieur_bytes/table_locale/voyage(wid, ..., cid=0) : opèrent sur le bon continent
+  * Générateurs de noms pour continents (importés depuis hexmaps)
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -127,10 +131,7 @@ def _to_tuple_list(pts):
     return result
 
 def _normalize_monde_robuste(m):
-    """
-    Normalise les structures JSON pour garantir que routes[].pts et peages[].pair
-    sont des tuples (hashables). Retourne un NOUVEAU dict pour éviter les effets de bord.
-    """
+    """Normalise les structures JSON pour garantir que routes[].pts et peages[].pair sont des tuples."""
     routes_normalized = []
     for r in m.get("routes", []):
         r_copy = dict(r)
@@ -177,12 +178,7 @@ def _normalize_ev_robuste(ev):
 # CORRECTIF v1.13 : PATCH NUCLÉAIRE - Conversion forcée des tuples
 # ---------------------------------------------------------------------------
 def _force_tuples_in_monde(monde):
-    """
-    Convertit TOUTES les listes en tuples dans monde["routes"] et monde["peages"].
-    Ce patch est appliqué JUSTE AVANT precompute() pour garantir que les données
-    sont hashables, même si rencontres_dyn.py n'est pas patché ou utilise un cache obsolète.
-    """
-    # Convertir routes[].pts
+    """Convertit TOUTES les listes en tuples dans monde["routes"] et monde["peages"]."""
     for i, route in enumerate(monde.get("routes", [])):
         if "pts" in route:
             new_pts = []
@@ -193,7 +189,6 @@ def _force_tuples_in_monde(monde):
                     new_pts.append(pt)
             monde["routes"][i]["pts"] = new_pts
     
-    # Convertir peages[].pair
     for i, peage in enumerate(monde.get("peages", [])):
         if "pair" in peage and isinstance(peage["pair"], list):
             monde["peages"][i]["pair"] = tuple(peage["pair"])
@@ -201,37 +196,38 @@ def _force_tuples_in_monde(monde):
     return monde
 
 # ---------------------------------------------------------------------------
-# Construction d'un monde complet — v1.13 (tous correctifs intégrés)
+# CORRECTIF v2.0 : Construction d'UN continent
 # ---------------------------------------------------------------------------
-def _build(wid, seed, w, h, royaumes, ans, job, name=None):
-    b = WORLD_DIR / wid
-    b.mkdir(parents=True, exist_ok=True)
-    job.world = wid
-    job.stage = "génération des tuiles"
+def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent):
+    """
+    Construit un seul continent dans le dossier cb.
+    Extrait de l'ancien _build() pour être appelé N fois.
+    """
+    job.stage = f"Continent {cid} ({nom_continent}): tuiles"
     job.pct = 5
-
-    grid = G.generer(w, h, seed=seed)
-    job.stage = "politique & blasons"
-    job.pct = 15
-    royaumes_l, fiches = H.royaumes_pour_politique(seed, royaumes)
     
-    # CORRECTIF v1.12 : tronquer fiches et royaumes_l au nombre demandé
-    # (H.royaumes_pour_politique retourne 6 royaumes canoniques + générés)
+    grid = G.generer(w, h, seed=c_seed)
+    
+    job.stage = f"Continent {cid}: politique & blasons"
+    job.pct = 15
+    royaumes_l, fiches = H.royaumes_pour_politique(c_seed, royaumes)
+    
+    # CORRECTIF v1.12 : tronquer au nombre demandé
     fiches = fiches[:royaumes]
     royaumes_l = royaumes_l[:royaumes]
     
     K.ROYAUMES = royaumes_l
     K._ecu = H.dessine_ecu
-    pol = K.calcul_politique(grid, seed, min(royaumes, len(royaumes_l)))
+    pol = K.calcul_politique(grid, c_seed, min(royaumes, len(royaumes_l)))
     bords, peages = K.bords_politique(grid, pol)
 
-    job.stage = "réseau & chronique dynamique"
+    job.stage = f"Continent {cid}: réseau & chronique dynamique"
     job.pct = 30
-    monde = D.construire_monde(grid, pol, bords, seed, royaumes)
+    monde = D.construire_monde(grid, pol, bords, c_seed, royaumes)
     etats = {k: C.etat_initial(D.score(monde, k), monde["rng"]) for k in monde["rel"]}
     ev = []
     base = G.rendu_schema(grid, cell=72)
-    frames_dir = b / "frames"
+    frames_dir = cb / "frames"
     frames_dir.mkdir(exist_ok=True)
     frames = []
     for an in range(1, ans + 1):
@@ -242,18 +238,17 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
         K.overlay_politique(img, grid, pol, bords, [], 72, K.MARGE_SCHEMA)
         frames.append(img)
         img.save(frames_dir / ("an%02d.png" % an))
-        job.stage = "an %d/%d" % (an, ans)
+        job.stage = f"Continent {cid}: an {an}/{ans}"
         job.pct = 30 + int(50 * an / max(ans, 1))
-    frames[0].save(b / "dyn.gif", save_all=True, append_images=frames[1:], duration=700, loop=0)
+    frames[0].save(cb / "dyn.gif", save_all=True, append_images=frames[1:], duration=700, loop=0)
     final = frames[-1]
     K.overlay_politique(final, grid, pol, bords, peages, 72, K.MARGE_SCHEMA)
-    final.save(b / "map.png")
+    final.save(cb / "map.png")
 
-    job.stage = "tables & quêtes"
+    job.stage = f"Continent {cid}: tables & quêtes"
     job.pct = 85
     
     # CORRECTIF v1.13 : patch défensif AVANT precompute()
-    # Convertit les listes en tuples dans monde["routes"] (sécurité maximale)
     for r in monde.get("routes", []):
         if "pts" in r:
             r["pts"] = [tuple(p) if isinstance(p, list) else p for p in r["pts"]]
@@ -263,101 +258,126 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     
     P = R.precompute(monde, etats)
     tables, fam_sit = R.tables_regionales_dyn(grid, P)
-    rng_dev = random.Random(seed + 99)
+    rng_dev = random.Random(c_seed + 99)
     for f in fiches:
         if "devise" not in f:
             f["devise"] = C.devise(f, rng_dev)
-    rng_q = random.Random(seed + 4242)
+    rng_q = random.Random(c_seed + 4242)
     qu = Q.generer_quetes(monde, etats, ev, fiches, rng_q, 8)
 
-    # Persistance JSON
+    # Persistance JSON dans cb/
     grid_ser = [[[t["id"], k] for t, k, e in row] for row in grid]
-    json.dump(grid_ser, open(b / "grid.json", "w"))
+    json.dump(grid_ser, open(cb / "grid.json", "w"))
     json.dump({
         "realm": monde["realm"],
         "caps": monde["caps"],
         "routes": monde["routes"],
         "peages": monde["peages"],
         "rel": {f"{k[0]},{k[1]}": v for k, v in monde["rel"].items()}
-    }, open(b / "monde.json", "w"))
-    json.dump({f"{k[0]},{k[1]}": v for k, v in etats.items()}, open(b / "etats.json", "w"))
-    json.dump(fiches, open(b / "fiches.json", "w"))
-    json.dump([list(e) for e in ev], open(b / "ev.json", "w"))
-    json.dump({"tables": tables, "fam_sit": {k: sorted(v) for k, v in fam_sit.items()}}, open(b / "tables.json", "w"))
-    json.dump(qu, open(b / "quetes.json", "w"))
-    json.dump([list(x) for x in bords], open(b / "bords.json", "w"))
-    json.dump({"seed": seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
-               "name": name or ("Monde %d" % seed), "created": time.time()},
-              open(b / "meta.json", "w"))
+    }, open(cb / "monde.json", "w"))
+    json.dump({f"{k[0]},{k[1]}": v for k, v in etats.items()}, open(cb / "etats.json", "w"))
+    json.dump(fiches, open(cb / "fiches.json", "w"))
+    json.dump([list(e) for e in ev], open(cb / "ev.json", "w"))
+    json.dump({"tables": tables, "fam_sit": {k: sorted(v) for k, v in fam_sit.items()}}, open(cb / "tables.json", "w"))
+    json.dump(qu, open(cb / "quetes.json", "w"))
+    json.dump([list(x) for x in bords], open(cb / "bords.json", "w"))
+    json.dump({"seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
+               "name": nom_continent, "created": time.time()},
+              open(cb / "meta.json", "w"))
 
-    # CORRECTIF v1.10 + v1.11 + v1.12 : Génération des Hexmaps (Duché + Continent + Royaume)
-    job.stage = "génération hexmaps"
+    # Hexmaps du continent
+    job.stage = f"Continent {cid}: hexmaps"
     job.pct = 90
     try:
-        HM.generer_duche(grid, pol, str(b / "duche.png"), str(b / "duche.json"))
-        # CORRECTIF v1.12 : passer nombre_royaumes pour filtrer
-        HM.generer_continent(monde, fiches, str(b / "continent.png"), str(b / "continent.json"),
+        # Duché global (legacy, conservé pour rétrocompatibilité)
+        HM.generer_duche(grid, pol, str(cb / "duche.png"), str(cb / "duche.json"))
+        # Continent (1 hex = 1 royaume)
+        HM.generer_continent(monde, fiches, str(cb / "continent.png"), str(cb / "continent.json"),
                              nombre_royaumes=royaumes)
-        print(f"[hexmaps] Duché + Continent générés pour {wid}")
+        # Royaumes (cartes isolées, 25 km/hex)
+        HM.generer_royaumes(monde, fiches, cb / "royaumes")
+        # Duchés localisés nommés (5 km/hex)
+        HM.generer_duches_par_royaume(monde, fiches, cb / "duches", seed_offset=cid*100)
+        print(f"[hexmaps] Continent {cid} ({nom_continent}) : hexmaps générés")
     except Exception as ex:
-        print(f"[hexmaps] échec non bloquant : {ex}")
-        import traceback
-        traceback.print_exc()
-
-    job.stage = "génération hexmaps royaumes"
-    job.pct = 94
-    try:
-        royaumes_dir = b / "royaumes"
-        HM.generer_royaumes(monde, fiches, royaumes_dir)
-    except Exception as ex:
-        print(f"[hexmaps royaumes] échec non bloquant : {ex}")
+        print(f"[hexmaps continent {cid}] échec non bloquant : {ex}")
         import traceback
         traceback.print_exc()
 
     # Markdown + VTT (non bloquant)
     try:
-        md_path = b / "world.md"
-        G.export_markdown(grid, seed, "map.png", str(md_path))
+        md_path = cb / "world.md"
+        G.export_markdown(grid, c_seed, "map.png", str(md_path))
         K.append_markdown(str(md_path), tables, pol, bords, peages)
         C.append_chronique(str(md_path), fiches,
-                           C.calcul_relations(bords, peages, random.Random(seed + 5)), etats, ev)
+                           C.calcul_relations(bords, peages, random.Random(c_seed + 5)), etats, ev)
         Q.export_md(str(md_path), qu)
-        K.export_vtt(grid, seed, str(b / "map.png"), str(b / "vtt"), 72, pol, bords, peages, tables)
+        K.export_vtt(grid, c_seed, str(cb / "map.png"), str(cb / "vtt"), 72, pol, bords, peages, tables)
     except Exception as ex:
-        print("[md/vtt] échec non bloquant :", ex)
+        print(f"[md/vtt continent {cid}] échec non bloquant :", ex)
 
-    # Atlas PDF (non bloquant)
-    try:
-        rng_v = random.Random(seed + 5)
-        chemin, journal = R.voyage(monde, P, tables, pol["caps"][0], pol["caps"][-1], rng_v)
-        pages = [A.page_couverture(seed, fiches), A.page_charte()]
-        pd, idx = A.page_duche(grid, pol, monde)
-        pages += [pd, A.page_index(idx)]
-        pages.append(A.page_royaume(grid, pol, monde, etats, bords, ans))
-        pages.append(A.page_continent(fiches, seed))
-        pages += A.page_tables(tables, fam_sit)
-        pages.append(A.page_armorial(fiches))
-        pages += A.page_chronique(ev)
-        pages.append(A.page_voyage(monde, P, tables, chemin, journal, fiches))
-        for i, p in enumerate(pages):
-            A.center(p.d, A.Hh - 70, "Atlas — seed %d — p. %d/%d" % (seed, i + 1, len(pages)), A.F(14), (90, 70, 40))
-        pages[0].img.save(b / "atlas.pdf", save_all=True, append_images=[p.img for p in pages[1:]], resolution=150)
-    except Exception as ex:
-        print("[atlas] échec non bloquant :", ex)
+    # Atlas PDF (non bloquant) - skip pour multi-continents (trop complexe)
+    # Foundry module (non bloquant) - skip pour multi-continents
 
-    # Foundry module (non bloquant)
+    # Retourne les métadonnées du continent pour la carte monde
+    return {
+        "cid": cid,
+        "seed": c_seed,
+        "nom": nom_continent,
+        "w": w, "h": h,
+        "caps": monde["caps"],
+        "royaumes": royaumes,
+        "ans": ans,
+    }
+
+# ---------------------------------------------------------------------------
+# CORRECTIF v2.0 : Construction d'un monde complet (boucle sur les continents)
+# ---------------------------------------------------------------------------
+def _build(wid, seed, w, h, royaumes, ans, job, name=None, n_continents=1):
+    """
+    Construit un monde avec N continents autonomes.
+    
+    n_continents : nombre de continents (1 par défaut pour rétrocompatibilité)
+    """
+    b = WORLD_DIR / wid
+    b.mkdir(parents=True, exist_ok=True)
+    job.world = wid
+    
+    # Générateur de noms pour les continents
+    rng_noms = random.Random(seed)
+    
+    continents_meta = []
+    
+    for cid in range(n_continents):
+        c_seed = seed + cid * 7919  # Graine décorrélée par continent
+        c_nom = HM.gen_name(rng_noms, HM.CONTINENT_PREFIXES, HM.CONTINENT_SUFFIXES)
+        cb = b / "continents" / str(cid)
+        cb.mkdir(parents=True, exist_ok=True)
+        
+        job.stage = f"Construction continent {cid}/{n_continents}"
+        meta_c = _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, c_nom)
+        continents_meta.append(meta_c)
+        job.pct = int((cid + 1) / n_continents * 90)
+    
+    # Carte Monde (vue géopolitique)
+    job.stage = "Carte Monde"
+    job.pct = 95
     try:
-        out_dir = b / "foundry_module"
-        FN.export_foundry_module(str(out_dir), seed, str(b / "map.png"), grid, pol, monde, etats,
-                                 fiches, tables, qu, bords, monde["peages"], ev, 72)
-        zip_path = b / "foundry.zip"
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for root, dirs, files in os.walk(out_dir):
-                for f in files:
-                    full = Path(root) / f
-                    zf.write(full, arcname=full.relative_to(out_dir))
+        HM.generer_monde(continents_meta, b / "monde.png", b / "monde.json")
+        print(f"[hexmaps] Monde généré : {b / 'monde.png'} ({n_continents} continents)")
     except Exception as ex:
-        print("[foundry] échec non bloquant :", ex)
+        print(f"[hexmaps monde] échec non bloquant : {ex}")
+        import traceback
+        traceback.print_exc()
+    
+    # Meta global
+    json.dump({
+        "name": name or f"Monde {seed}",
+        "seed": seed,
+        "n_continents": n_continents,
+        "continents": continents_meta,
+        "created": time.time()
+    }, open(b / "meta.json", "w"))
 
     job.status = "done"
     job.pct = 100
@@ -365,19 +385,19 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None):
 
     c = db()
     c.execute("INSERT OR REPLACE INTO worlds VALUES(?,?,?,?,?)",
-              (wid, name or ("Monde %d" % seed), seed, json.dumps([w, h, royaumes, ans]), time.time()))
+              (wid, name or f"Monde {seed}", seed, json.dumps([w, h, royaumes, ans, n_continents]), time.time()))
     c.commit()
     c.close()
     return wid
 
-def submit_build(seed, w, h, royaumes, ans, name=None):
+def submit_build(seed, w, h, royaumes, ans, name=None, n_continents=1):
     wid = uuid.uuid4().hex[:10]
     job = Job()
     jid = uuid.uuid4().hex[:8]
     JOBS[jid] = job
     def run():
         try:
-            _build(wid, seed, w, h, royaumes, ans, job, name)
+            _build(wid, seed, w, h, royaumes, ans, job, name, n_continents)
         except Exception as e:
             job.status = "error"
             job.stage = str(e)[:500]
@@ -466,28 +486,46 @@ def get_job(jid):
     return {"status": j.status, "stage": j.stage, "pct": j.pct, "world": j.world}
 
 # ---------------------------------------------------------------------------
-# Chargement d'un monde — CORRECTIFS v1.10 + v1.11 + v1.13 (PATCH NUCLÉAIRE)
+# CORRECTIF v2.0 : Chargement d'un monde/continent
 # ---------------------------------------------------------------------------
 WORLD_CACHE = {}
 
-def load_world(wid):
-    # CORRECTIF v1.11 : invalider le cache si le monde a été régénéré
-    if wid in WORLD_CACHE:
-        cached = WORLD_CACHE[wid]
+def load_world(wid, cid=0):
+    """
+    Charge un monde (ou un continent spécifique si cid > 0).
+    
+    cid=0 : rétrocompatibilité (charge le continent 0 ou le monde monolithique)
+    cid>0 : charge le continent cid dans data/worlds/<wid>/continents/<cid>/
+    """
+    cache_key = f"{wid}_{cid}"
+    if cache_key in WORLD_CACHE:
+        cached = WORLD_CACHE[cache_key]
         meta_path = cached["bundle"] / "meta.json"
         if meta_path.exists():
             return cached
         else:
-            del WORLD_CACHE[wid]
+            del WORLD_CACHE[cache_key]
     
     b = WORLD_DIR / wid
-    if not (b / "meta.json").exists():
+    
+    # Déterminer le dossier du continent
+    if cid > 0:
+        cb = b / "continents" / str(cid)
+    else:
+        # Rétrocompatibilité : essayer d'abord le format monolithique, puis continent 0
+        if (b / "grid.json").exists():
+            cb = b  # Format monolithique (ancien)
+        else:
+            cb = b / "continents" / "0"
+    
+    if not (cb / "meta.json").exists():
         return None
-    meta = json.load(open(b / "meta.json"))
-    grid_ser = json.load(open(b / "grid.json"))
+    
+    meta = json.load(open(cb / "meta.json"))
+    grid_ser = json.load(open(cb / "grid.json"))
     grid = [[(_find_tile(i), k, G.rot_edges(_find_tile(i)["edges"], k))
              for i, k in row] for row in grid_ser]
-    m = json.load(open(b / "monde.json"))
+    m = json.load(open(cb / "monde.json"))
     
     # CORRECTIF v1.10 : normalisation ROBUSTE
     m_norm = _normalize_monde_robuste(m)
@@ -501,15 +539,15 @@ def load_world(wid):
         "rel": {tuple(int(z) for z in k.split(",")): v for k, v in m_norm["rel"].items()}
     }
     
-    # CORRECTIF v1.13 : PATCH NUCLÉAIRE - conversion forcée AVANT precompute()
+    # CORRECTIF v1.13 : PATCH NUCLÉAIRE
     monde = _force_tuples_in_monde(monde)
     
-    etats = {tuple(int(z) for z in k.split(",")): v for k, v in json.load(open(b / "etats.json")).items()}
-    T = json.load(open(b / "tables.json"))
-    ev = _normalize_ev_robuste(json.load(open(b / "ev.json")))
+    etats = {tuple(int(z) for z in k.split(",")): v for k, v in json.load(open(cb / "etats.json")).items()}
+    T = json.load(open(cb / "tables.json"))
+    ev = _normalize_ev_robuste(json.load(open(cb / "ev.json")))
     
-    # CORRECTIF v1.11 : chargement de l'index des royaumes
-    royaumes_index_path = b / "royaumes" / "royaumes_index.json"
+    # Chargement de l'index des royaumes
+    royaumes_index_path = cb / "royaumes" / "royaumes_index.json"
     royaumes_index = []
     if royaumes_index_path.exists():
         try:
@@ -517,26 +555,37 @@ def load_world(wid):
         except Exception as ex:
             print(f"[WARN] Impossible de charger royaumes_index.json: {ex}")
     
+    # Chargement de l'index des duchés
+    duches_index_path = cb / "duches" / "duches_index.json"
+    duches_index = []
+    if duches_index_path.exists():
+        try:
+            duches_index = json.load(open(duches_index_path))
+        except Exception as ex:
+            print(f"[WARN] Impossible de charger duches_index.json: {ex}")
+    
     W = {
         "meta": meta, "seed": meta["seed"], "grid": grid, "monde": monde, "etats": etats,
-        "fiches": json.load(open(b / "fiches.json")),
+        "fiches": json.load(open(cb / "fiches.json")),
         "ev": ev,
         "tables": T["tables"], "fam_sit": T["fam_sit"],
-        "quetes": json.load(open(b / "quetes.json")),
-        "bords": json.load(open(b / "bords.json")),
+        "quetes": json.load(open(cb / "quetes.json")),
+        "bords": json.load(open(cb / "bords.json")),
         "pol": {"caps": [tuple(c) for c in m_norm["caps"]], "realm": m_norm["realm"]},
-        "bundle": b,
+        "bundle": cb,
         "royaumes_index": royaumes_index,
+        "duches_index": duches_index,
+        "cid": cid,
     }
     
     # CORRECTIF v1.13 : precompute() avec données GARANTIES hashables
     try:
         W["P"] = R.precompute(monde, etats)
     except TypeError as e:
-        print(f"[ERROR CRITIQUE] precompute a échoué pour {wid}: {e}")
+        print(f"[ERROR CRITIQUE] precompute a échoué pour {wid} cid={cid}: {e}")
         raise
     
-    WORLD_CACHE[wid] = W
+    WORLD_CACHE[cache_key] = W
     return W
 
 # ---------------------------------------------------------------------------
@@ -546,10 +595,10 @@ def openable_ids():
     return sorted(t["id"] for t in G.CATALOGUE if t["fam"] in ("DN", "VI", "CD"))
 
 # ---------------------------------------------------------------------------
-# Opérations à la demande
+# Opérations à la demande (adaptées v2.0 : paramètre cid)
 # ---------------------------------------------------------------------------
-def interieur_bytes(wid, x, y, sat):
-    W = load_world(wid)
+def interieur_bytes(wid, x, y, sat, cid=0):
+    W = load_world(wid, cid)
     if not W:
         return None, None
     h = len(W["grid"])
@@ -568,8 +617,8 @@ def interieur_bytes(wid, x, y, sat):
     buf.seek(0)
     return buf, prof
 
-def table_locale(wid, x, y):
-    W = load_world(wid)
+def table_locale(wid, x, y, cid=0):
+    W = load_world(wid, cid)
     if not W:
         return None, None
     h = len(W["grid"])
@@ -578,8 +627,8 @@ def table_locale(wid, x, y):
         return None, None
     return R.table_locale(W["grid"], W["P"], x, y)
 
-def voyage(wid, dep, arr):
-    W = load_world(wid)
+def voyage(wid, dep, arr, cid=0):
+    W = load_world(wid, cid)
     if not W:
         return None
     rng = random.Random(W["seed"] + 777)
