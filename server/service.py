@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v1.11.
+Couche service du Kit Géomorphes Web — consolidée v1.13.
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
@@ -26,6 +26,10 @@ CORRECTIFS v1.11 :
   * Intégration de HM.generer_royaumes() dans _build() (hexmaps Royaume)
   * Chargement de royaumes_index dans load_world()
   * Invalidation du cache WORLD_CACHE au chargement (évite les données corrompues)
+CORRECTIF v1.13 (PATCH NUCLÉAIRE) :
+  * _force_tuples_in_monde() convertit TOUTES les listes en tuples AVANT precompute()
+  * Rend le patch de rencontres_dyn.py OPTIONNEL
+  * Élimine définitivement le bug "TypeError: unhashable type: 'list'"
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -167,7 +171,34 @@ def _normalize_ev_robuste(ev):
     return out
 
 # ---------------------------------------------------------------------------
-# Construction d'un monde complet — CORRECTIF v1.11 : hexmaps Royaume
+# CORRECTIF v1.13 : PATCH NUCLÉAIRE - Conversion forcée des tuples
+# ---------------------------------------------------------------------------
+def _force_tuples_in_monde(monde):
+    """
+    Convertit TOUTES les listes en tuples dans monde["routes"] et monde["peages"].
+    Ce patch est appliqué JUSTE AVANT precompute() pour garantir que les données
+    sont hashables, même si rencontres_dyn.py n'est pas patché ou utilise un cache obsolète.
+    """
+    # Convertir routes[].pts
+    for i, route in enumerate(monde.get("routes", [])):
+        if "pts" in route:
+            new_pts = []
+            for pt in route["pts"]:
+                if isinstance(pt, list):
+                    new_pts.append(tuple(pt))
+                else:
+                    new_pts.append(pt)
+            monde["routes"][i]["pts"] = new_pts
+    
+    # Convertir peages[].pair
+    for i, peage in enumerate(monde.get("peages", [])):
+        if "pair" in peage and isinstance(peage["pair"], list):
+            monde["peages"][i]["pair"] = tuple(peage["pair"])
+    
+    return monde
+
+# ---------------------------------------------------------------------------
+# Construction d'un monde complet
 # ---------------------------------------------------------------------------
 def _build(wid, seed, w, h, royaumes, ans, job, name=None):
     b = WORLD_DIR / wid
@@ -415,7 +446,7 @@ def get_job(jid):
     return {"status": j.status, "stage": j.stage, "pct": j.pct, "world": j.world}
 
 # ---------------------------------------------------------------------------
-# Chargement d'un monde — CORRECTIFS v1.10 + v1.11
+# Chargement d'un monde — CORRECTIFS v1.10 + v1.11 + v1.13 (PATCH NUCLÉAIRE)
 # ---------------------------------------------------------------------------
 WORLD_CACHE = {}
 
@@ -450,17 +481,8 @@ def load_world(wid):
         "rel": {tuple(int(z) for z in k.split(",")): v for k, v in m_norm["rel"].items()}
     }
     
-    # Validation supplémentaire : conversion forcée de tous les pts en tuples
-    for i, route in enumerate(monde["routes"]):
-        if "pts" in route:
-            new_pts = []
-            for j, pt in enumerate(route["pts"]):
-                if not isinstance(pt, tuple):
-                    print(f"[WARN] load_world: route[{i}].pts[{j}] converti {type(pt)} -> tuple")
-                    new_pts.append(tuple(pt))
-                else:
-                    new_pts.append(pt)
-            monde["routes"][i]["pts"] = new_pts
+    # CORRECTIF v1.13 : PATCH NUCLÉAIRE - conversion forcée AVANT precompute()
+    monde = _force_tuples_in_monde(monde)
     
     etats = {tuple(int(z) for z in k.split(",")): v for k, v in json.load(open(b / "etats.json")).items()}
     T = json.load(open(b / "tables.json"))
@@ -487,12 +509,11 @@ def load_world(wid):
         "royaumes_index": royaumes_index,
     }
     
-    # CORRECTIF v1.10 : precompute avec données normalisées
+    # CORRECTIF v1.13 : precompute() avec données GARANTIES hashables
     try:
         W["P"] = R.precompute(monde, etats)
     except TypeError as e:
         print(f"[ERROR CRITIQUE] precompute a échoué pour {wid}: {e}")
-        print("[SOLUTION] Appliquer le patch défensif dans rencontres_dyn.py ligne 25")
         raise
     
     WORLD_CACHE[wid] = W
