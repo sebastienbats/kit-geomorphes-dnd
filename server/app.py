@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — consolidée v2.0 (Multi-continents).
+API FastAPI du Kit Géomorphes Web — consolidée v2.1 (Multi-continents + tailles individuelles).
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
 - Support multi-continents (Option A : continents autonomes)
+- Support des tailles individuelles par continent (continents_sizes)
 - Rétrocompatibilité totale avec les mondes monolithiques (v1.x)
 
 CORRECTIFS v1.1 :
@@ -31,6 +32,10 @@ CORRECTIF v2.0 (MULTI-CONTINENTS) :
   * Endpoint /api/worlds/{wid}/monde pour la vue géopolitique
   * Endpoints /duches et /duche/{rid} pour les duchés nommés
   * Rétrocompatibilité : les anciens endpoints redirigent vers cid=0
+CORRECTIF v2.1 (TAILLES INDIVIDUELLES) :
+  * Nouveau modèle ContinentSize (w, h, royaumes)
+  * WorldIn.continents_sizes : liste optionnelle de tailles par continent
+  * Endpoint create() : construit le tableau sizes selon le mode
 """
 import json as _json
 import zipfile
@@ -46,20 +51,27 @@ from . import service as S
 
 ROOT = Path(__file__).resolve().parents[1]
 
-app = FastAPI(title="Kit Géomorphes D&D — API", version="2.0")
+app = FastAPI(title="Kit Géomorphes D&D — API", version="2.1")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ---------------------------------------------------------------------------
 # Modèles
 # ---------------------------------------------------------------------------
+class ContinentSize(BaseModel):
+    """Taille individuelle d'un continent (CORRECTIF v2.1)."""
+    w: int = 21
+    h: int = 8
+    royaumes: int = 4
+
 class WorldIn(BaseModel):
     name: str | None = None
     seed: int | None = None
-    w: int = 11
+    w: int = 21           # Taille commune (rétrocompatibilité)
     h: int = 8
     royaumes: int = 4
-    ans: int = 8
-    n_continents: int = 1  # CORRECTIF v2.0 : nombre de continents (1 par défaut)
+    ans: int = 3
+    n_continents: int = 1
+    continents_sizes: list[ContinentSize] | None = None  # CORRECTIF v2.1 : tailles individuelles
 
 class VoyageIn(BaseModel):
     dep: list[int]
@@ -87,17 +99,27 @@ def worlds():
     return S.list_worlds()
 
 # ---------------------------------------------------------------------------
-# Création d'un monde — CORRECTIF v2.0 : n_continents
+# Création d'un monde — CORRECTIF v2.1 : support continents_sizes
 # ---------------------------------------------------------------------------
 @app.post("/api/worlds")
 def create(w: WorldIn):
     import random as rnd
     seed = w.seed if w.seed is not None else rnd.randrange(10 ** 6)
+    
+    # CORRECTIF v2.1 : construire le tableau sizes selon le mode
+    if w.continents_sizes and len(w.continents_sizes) > 0:
+        # Mode tailles individuelles : utiliser le tableau fourni
+        sizes = [{"w": cs.w, "h": cs.h, "royaumes": cs.royaumes} for cs in w.continents_sizes]
+        n_cont = len(sizes)
+    else:
+        # Mode classique : tous les continents ont la même taille
+        sizes = [{"w": w.w, "h": w.h, "royaumes": w.royaumes}] * w.n_continents
+        n_cont = w.n_continents
+    
     wid, jid, seed = S.submit_build(
-        seed, w.w, w.h, w.royaumes, w.ans, w.name,
-        n_continents=w.n_continents
+        seed, sizes, w.ans, w.name, n_continents=n_cont
     )
-    return {"world_id": wid, "seed": seed, "job_id": jid, "n_continents": w.n_continents}
+    return {"world_id": wid, "seed": seed, "job_id": jid, "n_continents": n_cont}
 
 # ---------------------------------------------------------------------------
 # Jobs
