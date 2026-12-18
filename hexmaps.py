@@ -4,12 +4,14 @@
 Génération des cartes hexagonales multi-échelles (Continent, Royaume, Duché).
 CORRECTIF v1.11 : ajout de generer_royaumes() pour l'échelle intermédiaire (25 km/hex).
 CORRECTIF v1.12 : paramètre nombre_royaumes dans generer_continent() pour filtrer
-                  les royaumes affichés (évite d'afficher les 6 royaumes canoniques
-                  quand l'utilisateur n'en a demandé que 4).
-CORRECTIF v1.13 : détection ROBUSTE de la capitale du royaume via realm[y][x] == rid
-                  (évite les faux positifs dus aux bounding boxes chevauchantes),
-                  récupération des VRAIS biomes depuis monde["grid"],
+                  les royaumes affichés (évite les 6 royaumes canoniques).
+CORRECTIF v1.13 : récupération des VRAIS biomes depuis monde["grid"],
                   et dessin explicite de la couronne 👑 sur l'hex capitale.
+CORRECTIF v1.15 : détection SIMPLIFIÉE et ROBUSTE de la capitale :
+                  - Teste les DEUX ordres (y,x) ET (x,y) pour chaque capitale
+                  - Garde celle qui vérifie realm[y][x] == rid
+                  - Fallback par distance au centre du royaume (garantit 1 hex doré)
+                  - Log de débogage pour tracer la capitale trouvée
 """
 import math, random, json
 from pathlib import Path
@@ -51,6 +53,55 @@ def get_font(size):
     return ImageFont.load_default()
 
 # ---------------------------------------------------------------------------
+# CORRECTIF v1.15 : détection robuste de la capitale d'un royaume
+# ---------------------------------------------------------------------------
+def _trouver_capitale_royaume(toutes_caps, realm, rid, h_tact, w_tact, y0, y1, x0, x1):
+    """
+    Retourne (y, x) de la capitale du royaume `rid`.
+    
+    Stratégie en 2 passes :
+    1) Pour chaque capitale, on teste les DEUX interprétations (y,x) et (x,y)
+       contre realm[y][x] == rid. On garde la première qui matche.
+    2) Fallback : si aucune ne matche, on prend la capitale la plus proche
+       du centre du royaume (garantit qu'au moins 1 hex sera doré).
+    """
+    # Pass 1 : recherche exacte via realm[y][x] == rid
+    for cap in toutes_caps:
+        if not isinstance(cap, (list, tuple)) or len(cap) < 2:
+            continue
+        a, b = int(cap[0]), int(cap[1])
+        
+        # Test interprétation (y, x) = (a, b)
+        if 0 <= a < h_tact and 0 <= b < w_tact:
+            if realm[a][b] == rid:
+                return (a, b)
+        
+        # Test interprétation (y, x) = (b, a)
+        if 0 <= b < h_tact and 0 <= a < w_tact:
+            if realm[b][a] == rid:
+                return (b, a)
+    
+    # Pass 2 : fallback par distance au centre du royaume
+    if toutes_caps:
+        centre_y = (y0 + y1) / 2.0
+        centre_x = (x0 + x1) / 2.0
+        best, best_dist = None, float('inf')
+        for cap in toutes_caps:
+            if not isinstance(cap, (list, tuple)) or len(cap) < 2:
+                continue
+            a, b = int(cap[0]), int(cap[1])
+            # On teste les deux interprétations et on garde la plus proche
+            for cy_test, cx_test in [(a, b), (b, a)]:
+                if 0 <= cy_test < h_tact and 0 <= cx_test < w_tact:
+                    dist = (cy_test - centre_y) ** 2 + (cx_test - centre_x) ** 2
+                    if dist < best_dist:
+                        best_dist = dist
+                        best = (cy_test, cx_test)
+        return best
+    
+    return None
+
+# ---------------------------------------------------------------------------
 # Échelle DUCHÉ (1 hex = 2x2 tuiles tactiques ≈ 5 km)
 # ---------------------------------------------------------------------------
 def generer_duche(grid, pol, out_png, out_json):
@@ -88,6 +139,7 @@ def generer_duche(grid, pol, out_png, out_json):
             couleur = BIOME_COLORS.get(biome, (200, 200, 200))
 
             # Vérifier si une capitale est dans ce bloc
+            # pol["caps"] est en (y, x) -> détection directe
             est_capitale = False
             for k, (cy_cap, cx_cap) in enumerate(caps):
                 if i*2 <= cx_cap < (i+1)*2 and j*2 <= cy_cap < (j+1)*2:
@@ -109,14 +161,15 @@ def generer_duche(grid, pol, out_png, out_json):
 
 # ---------------------------------------------------------------------------
 # Échelle ROYAUME (1 hex = 4x4 tuiles tactiques ≈ 25 km)
-# CORRECTIF v1.13 : détection robuste de la capitale + vrais biomes + couronne
+# CORRECTIF v1.15 : détection capitale robuste (test des deux ordres)
 # ---------------------------------------------------------------------------
 def generer_royaumes(monde, fiches, out_dir):
     """
     Génère une carte hex par royaume.
 
     monde["realm"] = grille 2D d'IDs de royaumes (0, 1, 2...)
-    monde["caps"]  = [(y,x), ...] coordonnées des capitales
+    monde["caps"]  = [(y,x) ou (x,y), ...] coordonnées des capitales
+                     (ordre INCERTAIN -> testé par _trouver_capitale_royaume)
     monde["grid"]  = (optionnel) grille tactique pour récupérer les vrais biomes
     fiches         = [{"nom", "titre", "capitale", "champ", ...}, ...]
     out_dir        = dossier où sauvegarder les fichiers (ex: b/"royaumes")
@@ -129,7 +182,8 @@ def generer_royaumes(monde, fiches, out_dir):
         print("[hexmaps royaumes] realm vide, génération ignorée")
         return []
 
-    h_tact, w_tact = len(realm), len(realm[0])
+    h_tact = len(realm)
+    w_tact = len(realm[0]) if h_tact else 0
     grid = monde.get("grid", [])  # CORRECTIF v1.13 : grille pour les vrais biomes
 
     # Regrouper les tuiles par royaume
@@ -141,7 +195,7 @@ def generer_royaumes(monde, fiches, out_dir):
                 continue
             royaumes_cells.setdefault(rid, []).append((y, x))
 
-    # Récupérer TOUTES les capitales du monde (format (y, x))
+    # Récupérer TOUTES les capitales du monde
     toutes_caps = monde.get("caps", [])
 
     # Pour chaque royaume, générer sa carte hex
@@ -189,39 +243,12 @@ def generer_royaumes(monde, fiches, out_dir):
         d.text((10, img_h - 20), "1 hex ≈ 25 km", fill=(100, 80, 60), font=font_legende)
 
         # ===================================================================
-        # CORRECTIF v1.13 : Détection ROBUSTE de la capitale du royaume
+        # CORRECTIF v1.15 : Détection ROBUSTE de la capitale du royaume
         # ===================================================================
-        # On cherche la capitale qui appartient VRAIMENT à ce royaume
-        # (vérification via realm[cy][cx] == rid), pas juste dans la bounding box
-        # (car les bounding boxes de royaumes voisins peuvent se chevaucher).
-        capitale_du_royaume = None
-        for cap in toutes_caps:
-            if not isinstance(cap, (list, tuple)) or len(cap) < 2:
-                continue
-            cy_cap, cx_cap = cap[0], cap[1]
-            # Vérification des bornes de la grille
-            if not (0 <= cy_cap < h_tact and 0 <= cx_cap < w_tact):
-                continue
-            # Vérification que la capitale appartient bien à CE royaume
-            if realm[cy_cap][cx_cap] == rid:
-                capitale_du_royaume = (cy_cap, cx_cap)
-                break
-
-        # Fallback : si aucune capitale n'est trouvée dans le royaume
-        # (rare, mais possible si la capitale est sur une tuile d'un autre royaume),
-        # on prend la capitale la plus proche du centre du royaume.
-        if capitale_du_royaume is None and toutes_caps:
-            centre_y = (y0 + y1) / 2.0
-            centre_x = (x0 + x1) / 2.0
-            min_dist = float('inf')
-            for cap in toutes_caps:
-                if not isinstance(cap, (list, tuple)) or len(cap) < 2:
-                    continue
-                cy_cap, cx_cap = cap[0], cap[1]
-                dist = math.sqrt((cy_cap - centre_y) ** 2 + (cx_cap - centre_x) ** 2)
-                if dist < min_dist:
-                    min_dist = dist
-                    capitale_du_royaume = (cy_cap, cx_cap)
+        capitale_du_royaume = _trouver_capitale_royaume(
+            toutes_caps, realm, rid, h_tact, w_tact, y0, y1, x0, x1
+        )
+        print(f"[hexmaps royaume {rid}] capitale (y,x) = {capitale_du_royaume}")
 
         data_hex = {}
         for j in range(h_hex):
@@ -237,7 +264,7 @@ def generer_royaumes(monde, fiches, out_dir):
                         ty = y0 + j*4 + dy_t
                         tx = x0 + i*4 + dx_t
                         if y0 <= ty <= y1 and x0 <= tx <= x1:
-                            tuiles.append([tx, ty])
+                            tuiles.append([tx, ty])  # ordre [x, y]
                             # CORRECTIF v1.13 : lire le vrai biome depuis la grille
                             if grid and ty < len(grid) and tx < len(grid[0]):
                                 fam = grid[ty][tx][0]["fam"]
@@ -257,6 +284,7 @@ def generer_royaumes(monde, fiches, out_dir):
                 est_capitale = False
                 if capitale_du_royaume is not None:
                     cy_cap, cx_cap = capitale_du_royaume
+                    # tuiles est en [x, y] -> on compare t[0]==cx et t[1]==cy
                     est_capitale = any(
                         t[0] == cx_cap and t[1] == cy_cap for t in tuiles
                     )
@@ -337,8 +365,8 @@ def generer_continent(monde, fiches, out_png, out_json, nombre_royaumes=None):
     dy = 1.5 * r
 
     # Disposition en grille simple
-    cols = math.ceil(math.sqrt(n_royaumes))
-    rows = math.ceil(n_royaumes / cols)
+    cols = math.ceil(math.sqrt(n_royaumes)) if n_royaumes else 1
+    rows = math.ceil(n_royaumes / cols) if cols else 0
 
     img = Image.new("RGB", (int(cols * dx + dx/2 + 60), int(rows * dy + dy/2 + 60)), (30, 40, 60))  # Fond océan
     d = ImageDraw.Draw(img)
@@ -365,7 +393,7 @@ def generer_continent(monde, fiches, out_png, out_json, nombre_royaumes=None):
         hex_id = f"royaume_{idx}"
         data["hex"][hex_id] = {
             "nom": fiche.get("nom", "Inconnu"),
-            "capitale": fiche.get("capitale", ""),
+            "capitale": False,  # CORRECTIF v1.14 : un royaume n'est pas une case
             "cx": cx, "cy": cy, "idx": idx
         }
 
