@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v2.1 (Multi-continents + tailles individuelles).
+Couche service du Kit Géomorphes Web — consolidée v2.2 (Multi-continents + tailles individuelles + noms uniques).
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Supporte N continents par monde (Option A : continents autonomes)
 - Support des tailles individuelles par continent (continents_sizes)
+- Déduplication GLOBALE des noms de royaumes entre continents (registry partagé)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
 - Génération des intérieurs, tables locales, batailles à la demande
@@ -42,6 +43,14 @@ CORRECTIF v2.1 (TAILLES INDIVIDUELLES) :
   * _build() et submit_build() acceptent continents_sizes (liste de dicts {w, h, royaumes})
   * Rétrocompatibilité : si continents_sizes absent, construit depuis w/h/royaumes communs
   * Chaque continent peut avoir sa propre grille et son nombre de royaumes
+CORRECTIF v2.2 (NOMS UNIQUES) :
+  * _build_continent() accepte un paramètre `noms_royaumes_pris` (set partagé)
+  * Après le slicing des fiches, chaque nom de royaume est vérifié :
+    - Si déjà présent dans le set, on régénère un nom via HM.ROYAUME_PREFIXES/SUFFIXES
+    - Le champ "titre" est mis à jour si l'ancien nom y apparaissait
+    - Le nouveau nom est ajouté au set pour les continents suivants
+  * _build() crée le set `noms_royaumes_pris` et le passe à chaque continent
+  * Log de vérification : "[noms] Continent {cid}: [...]"
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -201,12 +210,15 @@ def _force_tuples_in_monde(monde):
     return monde
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.0 : Construction d'UN continent
+# CORRECTIF v2.0 + v2.2 : Construction d'UN continent (avec déduplication des noms)
 # ---------------------------------------------------------------------------
-def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent):
+def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, noms_royaumes_pris=None):
     """
     Construit un seul continent dans le dossier cb.
     Extrait de l'ancien _build() pour être appelé N fois.
+    
+    CORRECTIF v2.2 : noms_royaumes_pris est un set partagé entre continents
+    pour garantir l'unicité des noms de royaumes à l'échelle du monde.
     """
     job.stage = f"Continent {cid} ({nom_continent}): tuiles"
     job.pct = 5
@@ -220,6 +232,35 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent):
     # CORRECTIF v1.12 : tronquer au nombre demandé
     fiches = fiches[:royaumes]
     royaumes_l = royaumes_l[:royaumes]
+    
+    # CORRECTIF v2.2 : déduplication GLOBALE des noms de royaumes
+    # Si le set n'est pas fourni, on en crée un local (rétrocompatibilité)
+    if noms_royaumes_pris is None:
+        noms_royaumes_pris = set()
+    
+    # Graine dédiée au renommage (décorrélée de c_seed pour éviter les collisions systématiques)
+    rng_nom = random.Random(c_seed + 31337)
+    
+    for f in fiches:
+        base_nom = f.get("nom", "")
+        # Tant que le nom existe déjà dans un autre continent, on régénère
+        tentatives = 0
+        while f["nom"] in noms_royaumes_pris:
+            f["nom"] = HM.gen_name(rng_nom, HM.ROYAUME_PREFIXES, HM.ROYAUME_SUFFIXES)
+            tentatives += 1
+            if tentatives > 100:
+                # Sécurité : si trop de collisions, on ajoute un suffixe numérique
+                f["nom"] = f"{f['nom']}{cid}"
+                break
+        # Mettre à jour le titre si l'ancien nom y apparaissait
+        if "titre" in f and base_nom and base_nom in f["titre"]:
+            f["titre"] = f["titre"].replace(base_nom, f["nom"])
+        # Ajouter au set global
+        noms_royaumes_pris.add(f["nom"])
+    
+    # Log de vérification
+    noms_fiches = sorted(f["nom"] for f in fiches)
+    print(f"[noms] Continent {cid} ({nom_continent}): {noms_fiches}")
     
     K.ROYAUMES = royaumes_l
     K._ecu = H.dessine_ecu
@@ -336,11 +377,14 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent):
     }
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.1 : Construction d'un monde complet (boucle avec tailles individuelles)
+# CORRECTIF v2.1 + v2.2 : Construction d'un monde complet (boucle avec tailles individuelles + noms uniques)
 # ---------------------------------------------------------------------------
 def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
     """
     Construit un monde avec N continents autonomes, chacun pouvant avoir sa propre taille.
+    
+    CORRECTIF v2.2 : un set `noms_royaumes_pris` est partagé entre tous les continents
+    pour garantir l'unicité des noms de royaumes à l'échelle du monde.
     
     continents_sizes : liste de dicts [{"w": 21, "h": 8, "royaumes": 4}, ...]
                        Si None ou vide, utilise les valeurs par défaut.
@@ -366,6 +410,9 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
     # Générateur de noms pour les continents
     rng_noms = random.Random(seed)
     
+    # CORRECTIF v2.2 : registry global des noms de royaumes (set partagé)
+    noms_royaumes_pris = set()
+    
     continents_meta = []
     
     for cid in range(n_continents):
@@ -381,7 +428,8 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
         c_royaumes = cs.get("royaumes", 4)
         
         job.stage = f"Construction continent {cid}/{n_continents} ({c_nom}: {c_w}×{c_h})"
-        meta_c = _build_continent(cb, c_seed, c_w, c_h, c_royaumes, ans, job, cid, c_nom)
+        # CORRECTIF v2.2 : on passe le set partagé à chaque continent
+        meta_c = _build_continent(cb, c_seed, c_w, c_h, c_royaumes, ans, job, cid, c_nom, noms_royaumes_pris)
         continents_meta.append(meta_c)
         job.pct = int((cid + 1) / n_continents * 90)
     
