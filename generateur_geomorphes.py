@@ -1,14 +1,36 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE DE BASE (consolidé)
+"""KIT GÉOMORPHES D&D — MODULE DE BASE (consolidé v2.5)
 Catalogue de tuiles (ID, famille, codes H/B/G/D, source planche), standard de connexion
 (terrain+traversée, matrice de raccord), rotations 90°, génération backtracking+MRV
 (contraintes sur les 4 voisins assignés), rendus schématique/images, exports PNG+MD,
 historique complet des chartes graphiques.
+
+CORRECTIF v2.5 (solution définitive au blocage) :
+  * Exception BacktrackLimit + compteur d'itérations intégré DIRECTEMENT dans
+    generer() (plus besoin de threading côté service.py).
+  * MAX_ITER = 200 000 : au-delà, on considère le seed "malchanceux".
+  * Restart automatique avec seed dérivé (jusqu'à MAX_RETRIES=8 tentatives).
+  * Si toutes les tentatives échouent -> RuntimeError clair (le job passe en
+    statut "error" au lieu de tourner en boucle silencieuse).
+  * Prints [generer] pour tracer chaque tentative.
+  * Le GIL Python empêche de tuer un thread CPU-bound : le compteur interne
+    est LA seule solution fiable.
+
 Dépendance : pip install pillow
 CLI : python generateur_geomorphes.py --w 10 --h 8 --seed 42 --out carte.png
 """
 import random, argparse, os, sys
+
+# ---------------------------------------------------------------------------
+# CORRECTIF v2.5 : contrôle du backtracking
+# ---------------------------------------------------------------------------
+class BacktrackLimit(Exception):
+    """Levée quand le backtracking dépasse MAX_ITER."""
+    pass
+
+MAX_ITER = 200_000      # seuil d'itérations par tentative
+MAX_RETRIES = 8         # nombre de seeds dérivés tentés
 
 # ---------------------------------------------------------------------------
 # 1) CODES, FAMILLES, MATRICE DE RACCORD
@@ -145,44 +167,89 @@ CATALOGUE=[
 ]
 
 # ---------------------------------------------------------------------------
-# 3) GÉNÉRATION — backtracking + MRV, contraintes sur les 4 voisins assignés
+# 3) GÉNÉRATION — backtracking + MRV avec compteur d'itérations (v2.5)
 # ---------------------------------------------------------------------------
-def generer(w,h,seed=None,rotations=True,familles=None):
-    rng=random.Random(seed)
-    pool=[t for t in CATALOGUE if not familles or t["fam"] in familles]
-    if not pool: raise SystemExit("Aucune tuile dans les familles choisies.")
-    variants=[(t,k,rot_edges(t["edges"],k)) for t in pool for k in ([0,1,2,3] if rotations else [0])]
-    grid=[[None]*w for _ in range(h)]
-    libres=[(x,y) for y in range(h) for x in range(w)]
-    hh,hw=h,w
-    def candidats(x,y):
-        out=[]
-        for v in variants:
-            e=v[2]
-            if y>0    and grid[y-1][x] is not None and not compat(e[0],grid[y-1][x][2][2]): continue
-            if y+1<hh and grid[y+1][x] is not None and not compat(e[2],grid[y+1][x][2][0]): continue
-            if x>0    and grid[y][x-1] is not None and not compat(e[3],grid[y][x-1][2][1]): continue
-            if x+1<hw and grid[y][x+1] is not None and not compat(e[1],grid[y][x+1][2][3]): continue
-            out.append(v)
-        return out
-    def bt():
-        if not libres: return True
-        meil=None; mc=None
-        for i,(x,y) in enumerate(libres):
-            c=candidats(x,y)
-            if not c: return False
-            if mc is None or len(c)<len(mc): meil,mc=i,c
-            if len(mc)==1: break
-        x,y=libres.pop(meil)
-        for ch in rng.sample(mc,len(mc)):
-            grid[y][x]=ch
-            if bt(): return True
-            grid[y][x]=None
-        libres.insert(meil,(x,y))
-        return False
-    if not bt():
-        raise SystemExit("Impasse globale : autre seed, plus de tuiles ou moins de contraintes.")
-    return grid
+def generer(w, h, seed=None, rotations=True, familles=None, max_retries=MAX_RETRIES,
+            max_iter=MAX_ITER):
+    """
+    Génère une grille w×h (backtracking + MRV) avec PROTECTION anti-boucle infinie.
+
+    CORRECTIF v2.5 :
+      - Compteur d'itérations intégré (BacktrackLimit au-delà de max_iter)
+      - Restart auto avec seed dérivé (jusqu'à max_retries tentatives)
+      - RuntimeError clair si tout échoue (le job passe en "error", pas en boucle)
+    Retourne la grille (list[list[(tuile, k, edges)]]).
+    """
+    pool = [t for t in CATALOGUE if not familles or t["fam"] in familles]
+    if not pool:
+        raise SystemExit("Aucune tuile dans les familles choisies.")
+    variants = [(t, k, rot_edges(t["edges"], k)) for t in pool
+                for k in ([0, 1, 2, 3] if rotations else [0])]
+    hh, hw = h, w
+
+    base_seed = seed if seed is not None else random.randrange(10 ** 6)
+    last_err = None
+
+    for attempt in range(max_retries):
+        cur_seed = base_seed + attempt * 10007
+        rng = random.Random(cur_seed)
+        grid = [[None] * w for _ in range(h)]
+        libres = [(x, y) for y in range(h) for x in range(w)]
+        counter = [0]
+
+        def candidats(x, y):
+            out = []
+            for v in variants:
+                e = v[2]
+                if y > 0    and grid[y-1][x] is not None and not compat(e[0], grid[y-1][x][2][2]): continue
+                if y+1 < hh and grid[y+1][x] is not None and not compat(e[2], grid[y+1][x][2][0]): continue
+                if x > 0    and grid[y][x-1] is not None and not compat(e[3], grid[y][x-1][2][1]): continue
+                if x+1 < hw and grid[y][x+1] is not None and not compat(e[1], grid[y][x+1][2][3]): continue
+                out.append(v)
+            return out
+
+        def bt():
+            counter[0] += 1
+            if counter[0] > max_iter:
+                raise BacktrackLimit(f"dépassé {max_iter} itérations")
+            if not libres:
+                return True
+            meil = None; mc = None
+            for i, (x, y) in enumerate(libres):
+                c = candidats(x, y)
+                if not c:
+                    return False
+                if mc is None or len(c) < len(mc):
+                    meil, mc = i, c
+                if len(mc) == 1:
+                    break
+            x, y = libres.pop(meil)
+            for ch in rng.sample(mc, len(mc)):
+                grid[y][x] = ch
+                if bt():
+                    return True
+                grid[y][x] = None
+            libres.insert(meil, (x, y))
+            return False
+
+        try:
+            if bt():
+                print(f"[generer] OK {w}×{h} seed={cur_seed} itérations={counter[0]}")
+                return grid
+            last_err = f"impasse après {counter[0]} itérations (seed={cur_seed})"
+            print(f"[generer] {last_err} — seed dérivé")
+        except BacktrackLimit as e:
+            last_err = str(e)
+            print(f"[generer] {e} (seed={cur_seed}) — seed dérivé")
+        except RecursionError:
+            last_err = "récursion trop profonde"
+            print(f"[generer] {last_err} (seed={cur_seed}) — seed dérivé")
+
+    raise RuntimeError(
+        f"generer({w},{h}) impossible après {max_retries} tentatives. "
+        f"Dernier problème : {last_err}. "
+        f"Vérifiez les dimensions (min 5×5) ou changez de seed."
+    )
 
 # ---------------------------------------------------------------------------
 # 4) RENDUS (Pillow)
