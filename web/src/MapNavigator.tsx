@@ -27,13 +27,25 @@ interface HexData {
   royaume_id?: number;
 }
 
-interface MondeData {
-  continents: Array<{
-    cid: number;
-    nom: string;
-    caps: Array<{ nom: string; x: number; y: number }>;
-    bbox: [number, number, number, number];
+// CORRECTIF v2.1 : MondeData enrichi avec hexmaps agrégés
+interface MondeContinent {
+  cid: number;
+  nom: string;
+  caps?: Array<{ nom: string; x: number; y: number }>;
+  bbox: [number, number, number, number];
+  r?: number;
+  hex?: Record<string, {
+    nom?: string;
+    cx: number;
+    cy: number;
+    idx?: number;
+    capitale?: boolean;
   }>;
+}
+
+interface MondeData {
+  echelle?: string;
+  continents: MondeContinent[];
   n_cont: number;
 }
 
@@ -96,7 +108,6 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
         setMondeData(monde);
       } else {
         // Fallback : monde monolithique (v1.x)
-        // On simule un monde avec 1 continent
         setMondeData({
           continents: [{ cid: 0, nom: "Continent", caps: [], bbox: [0, 0, 0, 0] }],
           n_cont: 1,
@@ -215,7 +226,6 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
       {loading ? (
         <div className="text-stone-400 text-center py-8">Chargement…</div>
       ) : echelle === "monde" ? (
-        // CORRECTIF v2.0 : passer wid en prop à CarteMonde
         <CarteMonde wid={wid} data={mondeData} onClickContinent={(cid) => chargerContinent(cid)} />
       ) : echelle === "continent" ? (
         <CarteHex
@@ -279,32 +289,130 @@ export default function MapNavigator({ wid, W }: MapNavigatorProps) {
 }
 
 // ---------------------------------------------------------------------------
-// Carte Monde (vue géopolitique)
-// CORRECTIF v2.0 : wid passé en prop (plus de hack window.location)
+// Carte Monde (vue géopolitique avec hexmaps agrégés cliquables)
+// CORRECTIF v2.1 : SVG cliquable construit depuis continents[].hex
 // ---------------------------------------------------------------------------
-function CarteMonde({ wid, data, onClickContinent }: { wid: string; data: MondeData | null; onClickContinent: (cid: number) => void }) {
+function CarteMonde({ wid, data, onClickContinent }: {
+  wid: string; data: MondeData | null; onClickContinent: (cid: number) => void;
+}) {
   if (!data) return <div className="text-stone-400 text-center py-8">Carte monde non disponible.</div>;
-  
+
+  // Vérifie que le backend a bien renvoyé des hexmaps agrégés
+  const hasHex = data.continents.some(c => c.hex && Object.keys(c.hex).length > 0);
+
+  if (!hasHex) {
+    // Fallback ancien format : image PNG + boutons
+    return (
+      <div className="bg-stone-900 rounded-lg border border-stone-700 p-3 flex-1">
+        <div className="text-amber-400 font-semibold mb-2">
+          Carte Géopolitique du Monde ({data.n_cont} continent{data.n_cont > 1 ? "s" : ""})
+        </div>
+        <div className="relative overflow-auto bg-stone-950 rounded border border-stone-700" style={{ maxHeight: "70vh" }}>
+          <img
+            src={`/api/worlds/${wid}/monde.png`}
+            className="rounded border border-stone-700 max-w-full"
+            onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
+          />
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {data.continents.map((c) => (
+            <button
+              key={c.cid}
+              onClick={() => onClickContinent(c.cid)}
+              className="px-3 py-2 rounded bg-stone-700 hover:bg-amber-700 text-xs text-stone-200 border border-stone-600"
+            >
+              🌍 {c.nom}
+              {c.caps && c.caps.length > 0 && <span className="ml-1 text-amber-400">({c.caps.length} cap.)</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // Bornes globales pour le viewBox SVG
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  data.continents.forEach(c => {
+    const [x0, y0, x1, y1] = c.bbox;
+    minX = Math.min(minX, x0); minY = Math.min(minY, y0);
+    maxX = Math.max(maxX, x1); maxY = Math.max(maxY, y1);
+  });
+  const pad = 20;
+  const vw = maxX - minX + pad * 2;
+  const vh = maxY - minY + pad * 2;
+
+  // Couleur pseudo-aléatoire cohérente basée sur le nom
+  const colorForNom = (nom?: string) => {
+    if (!nom) return "#7d9b7d";
+    const hash = nom.split("").reduce((a, ch) => a + ch.charCodeAt(0), 0);
+    const hues = ["#c85050", "#5080c8", "#50c878", "#c8a050", "#9050c8", "#c85090"];
+    return hues[hash % hues.length];
+  };
+
   return (
     <div className="bg-stone-900 rounded-lg border border-stone-700 p-3 flex-1">
-      <div className="text-amber-400 font-semibold mb-2">Carte Géopolitique du Monde ({data.n_cont} continent{data.n_cont > 1 ? "s" : ""})</div>
-      <div className="relative overflow-auto bg-stone-950 rounded border border-stone-700" style={{ maxHeight: "70vh" }}>
-        {/* CORRECTIF : URL construite avec le wid reçu en prop */}
-        <img
-          src={`/api/worlds/${wid}/monde.png`}
-          className="rounded border border-stone-700 max-w-full"
-          onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
-        />
+      <div className="text-amber-400 font-semibold mb-2">
+        Carte Géopolitique du Monde ({data.n_cont} continent{data.n_cont > 1 ? "s" : ""}) — cliquez un hexagone
       </div>
-      <div className="mt-3 flex flex-wrap gap-2">
+      <div className="relative overflow-auto bg-stone-950 rounded border border-stone-700" style={{ maxHeight: "72vh" }}>
+        <svg viewBox={`${minX - pad} ${minY - pad} ${vw} ${vh}`} width="100%" style={{ display: "block" }}>
+          {data.continents.map((c) => (
+            <g key={c.cid}>
+              {/* Cadre du continent */}
+              <rect
+                x={c.bbox[0]} y={c.bbox[1]}
+                width={c.bbox[2] - c.bbox[0]} height={c.bbox[3] - c.bbox[1]}
+                fill="none" stroke="#5a6b5a" strokeWidth={2}
+              />
+              <text x={c.bbox[0] + 10} y={c.bbox[1] + 22} fontSize={16} fill="#e6e6e6" fontWeight="bold">
+                {c.nom}
+              </text>
+              {/* Hexmaps agrégés, cliquables */}
+              {Object.entries(c.hex || {}).map(([hid, h]) => {
+                const r = c.r || 22;
+                const pts = Array.from({ length: 6 }, (_, i) => {
+                  const a = (Math.PI / 3) * i - Math.PI / 6;
+                  return `${h.cx + r * Math.cos(a)},${h.cy + r * Math.sin(a)}`;
+                }).join(" ");
+                return (
+                  <g
+                    key={hid}
+                    onClick={() => onClickContinent(c.cid)}
+                    style={{ cursor: "pointer" }}
+                  >
+                    <polygon
+                      points={pts}
+                      fill={colorForNom(h.nom)}
+                      stroke="#1a1a1a"
+                      strokeWidth={1}
+                      opacity={0.92}
+                    />
+                    <text
+                      x={h.cx} y={h.cy + r * 0.15}
+                      textAnchor="middle"
+                      fontSize={Math.max(8, r * 0.35)}
+                      fill="#101010"
+                      fontWeight="bold"
+                      style={{ pointerEvents: "none" }}
+                    >
+                      {(h.nom || "").slice(0, 8)}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+          ))}
+        </svg>
+      </div>
+      {/* Boutons de secours */}
+      <div className="mt-2 flex flex-wrap gap-2">
         {data.continents.map((c) => (
           <button
             key={c.cid}
             onClick={() => onClickContinent(c.cid)}
-            className="px-3 py-2 rounded bg-stone-700 hover:bg-amber-700 text-xs text-stone-200 border border-stone-600"
+            className="px-3 py-1.5 rounded bg-stone-700 hover:bg-amber-700 text-xs text-stone-200 border border-stone-600"
           >
             🌍 {c.nom}
-            {c.caps.length > 0 && <span className="ml-1 text-amber-400">({c.caps.length} cap.)</span>}
           </button>
         ))}
       </div>
@@ -354,7 +462,7 @@ function CarteHex({
   const getHexColor = (hex: any) => {
     if (hex.capitale) return "#ffd700";
     if (couleurParNom && hex.nom) {
-      const hash = hex.nom.split("").reduce((a: number, c: string) => a + c.charCodeAt(0), 0);
+      const hash = hex.nom.split("").reduce((a, c) => a + c.charCodeAt(0), 0);
       const hues = ["#c85050", "#5080c8", "#50c878", "#c8a050", "#9050c8", "#c85090"];
       return hues[hash % hues.length];
     }
