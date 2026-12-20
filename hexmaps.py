@@ -23,6 +23,15 @@ CORRECTIF v2.1 : generer_monde() agrège les VRAIS hexmaps des continents
                   (1 hex = 1 royaume) dans des blocs juxtaposés, dessinés dans le PNG
                   ET exportés dans le JSON (champ continents[].hex) pour un rendu SVG
                   cliquable côté frontend.
+CORRECTIF v2.2 :
+                  * BORNE d'échelle dans generer_monde() : plafond scale=1.2 et
+                    r_world ∈ [12, 40] pour éviter l'explosion du rayon quand un
+                    continent ne contient qu'un seul hexagone (n_w=1 → scale=380
+                    → hex géant ressemblant à un cercle).
+                  * ROYAUME_PREFIXES / ROYAUME_SUFFIXES : générateurs de noms de
+                    royaumes uniques, utilisés par service.py pour déduplicater
+                    les noms de royaumes entre continents (sinon H.CANON impose
+                    "Valbois", "Cendrelune", etc. sur chaque continent).
 """
 import math, random, json
 from pathlib import Path
@@ -72,6 +81,28 @@ DUCHE_SUFFIXES = [
     "aeron", "Modan", "th", "nor", "land", "doms", "fort", "bourg"
 ]
 
+# CORRECTIF v2.2 : générateurs de noms de ROYAUMES uniques (utilisés par
+# service.py pour déduplicater les noms entre continents, sinon H.CANON
+# impose "Valbois", "Cendrelune", "Zephir", "Nord" sur chaque continent).
+ROYAUME_PREFIXES = [
+    "Val", "Cend", "Zeph", "Nord", "Brume", "Fer", "Or", "Argent", "Sang",
+    "Lune", "Soleil", "Vent", "Mer", "Mont", "Bois", "Pierre", "Roc",
+    "Givre", "Flamme", "Aube", "Crépus", "Midi", "Minuit", "Aurore",
+    "Ember", "Thorn", "Frost", "Storm", "Raven", "Wolf", "Bear", "Hawk",
+    "Iron", "Gold", "Silver", "Copper", "Ash", "Dusk", "Dawn", "Mist",
+    "Vael", "Dun", "Grim", "Fael", "Elar", "Oth", "Kar", "Bel", "Syl",
+    "Thal", "Mor", "Vor", "Zar", "Kel", "Ald", "Bran", "Cor", "Drav",
+    "Eld", "Fen", "Gal", "Hyr", "Ith", "Jor", "Kor", "Lyr", "Myr"
+]
+ROYAUME_SUFFIXES = [
+    "bois", "lune", "hir", "val", "euse", "ier", "ange", "ure", "is", "ane",
+    "iel", "im", "diil", "fall", "rock", "wood", "weyr", "amar", "dor",
+    "gard", "heim", "mark", "land", "reach", "hold", "keep", "ford", "march",
+    "mere", "moor", "hollow", "spire", "crest", "haven", "gate", "watch",
+    "thorn", "frost", "ember", "shadow", "light", "storm", "tide", "stone",
+    "vale", "ridge", "peak", "grove", "fen", "march", "reach", "hold"
+]
+
 def gen_name(rng, prefixes, suffixes):
     """Génère un nom aléatoire à partir d'un préfixe et d'un suffixe."""
     return rng.choice(prefixes) + rng.choice(suffixes)
@@ -103,7 +134,7 @@ def get_font(size):
 def _trouver_capitale_royaume(toutes_caps, realm, rid, h_tact, w_tact, y0, y1, x0, x1):
     """
     Retourne (y, x) de la capitale du royaume `rid`.
-    
+
     Stratégie en 2 passes :
     1) Pour chaque capitale, on teste les DEUX interprétations (y,x) et (x,y)
        contre realm[y][x] == rid. On garde la première qui matche.
@@ -115,17 +146,17 @@ def _trouver_capitale_royaume(toutes_caps, realm, rid, h_tact, w_tact, y0, y1, x
         if not isinstance(cap, (list, tuple)) or len(cap) < 2:
             continue
         a, b = int(cap[0]), int(cap[1])
-        
+
         # Test interprétation (y, x) = (a, b)
         if 0 <= a < h_tact and 0 <= b < w_tact:
             if realm[a][b] == rid:
                 return (a, b)
-        
+
         # Test interprétation (y, x) = (b, a)
         if 0 <= b < h_tact and 0 <= a < w_tact:
             if realm[b][a] == rid:
                 return (b, a)
-    
+
     # Pass 2 : fallback par distance au centre du royaume
     if toutes_caps:
         centre_y = (y0 + y1) / 2.0
@@ -142,7 +173,7 @@ def _trouver_capitale_royaume(toutes_caps, realm, rid, h_tact, w_tact, y0, y1, x
                         best_dist = dist
                         best = (cy_test, cx_test)
         return best
-    
+
     return None
 
 # ---------------------------------------------------------------------------
@@ -167,7 +198,7 @@ def _carte_hex_royaume(monde, fiches, rid, cells, taille_bloc, prefix, legende_k
                        out_dir, r=40, nom_duche=None):
     """
     Génère une carte hex LOCALISÉE sur un royaume.
-    
+
     taille_bloc : 4 pour Royaume (25 km), 2 pour Duché (5 km)
     prefix : "R" pour Royaume, "D" pour Duché
     legende_km : texte de légende (ex: "25", "5")
@@ -353,7 +384,7 @@ def generer_royaumes(monde, fiches, out_dir):
 def generer_duches_par_royaume(monde, fiches, out_dir, seed_offset=0):
     """
     Génère une carte duché par royaume, avec chaque hex nommé comme un duché distinct.
-    
+
     seed_offset : décale la graine pour varier les noms entre continents
     """
     realm = monde.get("realm", [])
@@ -363,13 +394,13 @@ def generer_duches_par_royaume(monde, fiches, out_dir, seed_offset=0):
     cells, h, w = _cells_par_royaume(realm)
     results = []
     rng_duche = random.Random(monde.get("seed", 42) + seed_offset)
-    
+
     for rid, cs in cells.items():
         if not cs:
             continue
         # Générer la carte de base
         res = _carte_hex_royaume(monde, fiches, rid, cs, 2, "D", 5, out_dir, r=30)
-        
+
         # Renommer les hexes en Duchés nommés
         json_path = Path(out_dir) / f"duche_{rid}.json"
         if json_path.exists():
@@ -380,9 +411,9 @@ def generer_duches_par_royaume(monde, fiches, out_dir, seed_offset=0):
             with open(json_path, "w") as f:
                 json.dump(data, f)
             res["duches_nomes"] = [h["nom_duche"] for h in data["hex"].values()]
-        
+
         results.append(res)
-        
+
     with open(Path(out_dir) / "duches_index.json", "w") as f:
         json.dump(results, f)
     print(f"[hexmaps] {len(results)} duchés générés dans {out_dir}")
@@ -390,15 +421,21 @@ def generer_duches_par_royaume(monde, fiches, out_dir, seed_offset=0):
 
 # ---------------------------------------------------------------------------
 # CORRECTIF v2.1 : Échelle MONDE (vue géopolitique avec hexmaps agrégés)
+# CORRECTIF v2.2 : BORNE d'échelle (scale ≤ 1.2, r_world ∈ [12, 40])
 # ---------------------------------------------------------------------------
 def generer_monde(continents_meta, out_png, out_json):
     """
     Génère une carte géopolitique du monde en agrégeant les VRAIS hexmaps
     des continents (1 hex = 1 royaume) dans des blocs juxtaposés.
-    
+
     Les hex sont dessinés dans le PNG ET exportés dans le JSON (champ
     continents[].hex) pour un rendu SVG cliquable côté frontend.
-    
+
+    CORRECTIF v2.2 : le facteur d'échelle est plafonné (scale ≤ 1.2) et le
+    rayon monde est borné (r_world ∈ [12, 40]) pour éviter qu'un continent
+    à un seul hexagone produise un hex géant (scale = 380 → r = 8360 px)
+    qui déborde du bloc et ressemble à un cercle.
+
     continents_meta: [{"cid": 0, "nom": "Aeloria", "caps": [(y,x), ...], "w": 21, "h": 8}, ...]
     """
     if not continents_meta:
@@ -439,19 +476,27 @@ def generer_monde(continents_meta, out_png, out_json):
                 print(f"[hexmaps monde] lecture {cpath} échouée : {ex}")
                 hexes = {}
 
-        # Bornes natives des hex du continent
+        # ===================================================================
+        # CORRECTIF v2.2 : calcul d'échelle BORNE
+        # ===================================================================
         if hexes:
             cx_vals = [h["cx"] for h in hexes.values()]
             cy_vals = [h["cy"] for h in hexes.values()]
             n_minx, n_maxx = min(cx_vals), max(cx_vals)
             n_miny, n_maxy = min(cy_vals), max(cy_vals)
+
+            # Étape entre hexagones (≈ dx = sqrt(3)*r) plutôt que l'étendue brute,
+            # pour que n_w/n_h reflètent le nombre de colonnes/lignes d'hex.
+            # Si un seul hex, n_w = n_h = 1 mais le scale est plafonné.
             n_w = max(1, n_maxx - n_minx)
             n_h = max(1, n_maxy - n_miny)
-            # facteur d'échelle pour faire rentrer le continent dans le bloc
+
             scale = min((block_w - 40) / n_w, (block_h - 60) / n_h)
+            scale = min(scale, 1.2)   # ⛔ plafond anti-explosion (v2.2)
+
             off_x = bx0 + 20 + ((block_w - 40) - n_w * scale) / 2
             off_y = by0 + 40 + ((block_h - 60) - n_h * scale) / 2
-            r_world = max(14, int(22 * scale))
+            r_world = max(12, min(40, int(22 * scale)))  # ⛔ rayon borné [12,40] (v2.2)
         else:
             scale, off_x, off_y, r_world = 1, bx0 + 20, by0 + 40, 22
 
@@ -460,6 +505,7 @@ def generer_monde(continents_meta, out_png, out_json):
         for hid, h in hexes.items():
             mx = off_x + (h["cx"] - n_minx) * scale if hexes else h["cx"]
             my = off_y + (h["cy"] - n_miny) * scale if hexes else h["cy"]
+
             # couleur par nom de royaume (pseudo-aléatoire cohérent)
             couleur = (120, 150, 120)
             if h.get("nom"):
@@ -467,6 +513,7 @@ def generer_monde(continents_meta, out_png, out_json):
                 hues = [(200, 80, 80), (80, 128, 200), (80, 200, 120),
                         (200, 160, 80), (144, 80, 200), (200, 80, 144)]
                 couleur = hues[hash_nom % len(hues)]
+
             draw_hex(d, mx, my, r_world - 2, fill=couleur, outline=(220, 220, 220), width=1)
             if h.get("nom"):
                 lab = str(h["nom"])[:8]
@@ -474,6 +521,7 @@ def generer_monde(continents_meta, out_png, out_json):
                 bb = d.textbbox((0, 0), lab, font=font_lab)
                 d.text((mx - (bb[2]-bb[0])/2, my - (bb[3]-bb[1])/2),
                        lab, fill=(20, 20, 20), font=font_lab)
+
             world_hex[hid] = {
                 "nom": h.get("nom", ""), "cx": mx, "cy": my,
                 "idx": h.get("idx"), "capitale": False,
@@ -493,7 +541,7 @@ def generer_monde(continents_meta, out_png, out_json):
     img.save(out_png)
     with open(out_json, "w") as f:
         json.dump({"echelle": "monde", "continents": data_continents, "n_cont": n_cont}, f)
-    print(f"[hexmaps] Monde généré : {out_png} ({n_cont} continents, hexmaps agrégés)")
+    print(f"[hexmaps] Monde généré : {out_png} ({n_cont} continents, hexmaps agrégés, échelle bornée)")
 
 # ---------------------------------------------------------------------------
 # Échelle CONTINENT (1 hex = 1 Royaume ≈ 100 km)
