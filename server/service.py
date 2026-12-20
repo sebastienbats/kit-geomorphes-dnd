@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v2.2 (Multi-continents + tailles individuelles + noms uniques).
+Couche service du Kit Géomorphes Web — consolidée v2.3 (Multi-continents + tailles individuelles + noms uniques + imbrication fractale).
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Supporte N continents par monde (Option A : continents autonomes)
 - Support des tailles individuelles par continent (continents_sizes)
 - Déduplication GLOBALE des noms de royaumes entre continents (registry partagé)
+- Imbrication fractale des hexmaps : Continent ⊃ Royaume ⊃ Duché ⊃ Tactique
+  (chaque niveau dessine les hex du niveau inférieur en fond)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
 - Génération des intérieurs, tables locales, batailles à la demande
@@ -51,6 +53,14 @@ CORRECTIF v2.2 (NOMS UNIQUES) :
     - Le nouveau nom est ajouté au set pour les continents suivants
   * _build() crée le set `noms_royaumes_pris` et le passe à chaque continent
   * Log de vérification : "[noms] Continent {cid}: [...]"
+CORRECTIF v2.3 (IMBRICATION FRACTALE) :
+  * Ordre de génération : Tactique → Duchés (avec tactique) → Royaumes (avec duchés)
+    → Continent (avec royaumes) pour créer un effet de zoom fractal
+  * HM.generer_tactique() : nouveau niveau (1 hex = 1 tuile, 25 m)
+  * HM.generer_duches_par_royaume(inclure_tactique=True)
+  * HM.generer_royaumes(inclure_duches=True)
+  * HM.generer_continent(inclure_royaumes=True)
+  * Chargement de tactiques_index dans load_world()
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -210,7 +220,7 @@ def _force_tuples_in_monde(monde):
     return monde
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.0 + v2.2 : Construction d'UN continent (avec déduplication des noms)
+# CORRECTIF v2.0 + v2.2 + v2.3 : Construction d'UN continent (avec déduplication des noms et imbrication fractale)
 # ---------------------------------------------------------------------------
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, noms_royaumes_pris=None):
     """
@@ -219,6 +229,9 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     
     CORRECTIF v2.2 : noms_royaumes_pris est un set partagé entre continents
     pour garantir l'unicité des noms de royaumes à l'échelle du monde.
+    
+    CORRECTIF v2.3 : génération des hexmaps dans l'ordre du plus fin au plus
+    grossier pour permettre l'imbrication fractale (Tactique → Duché → Royaume → Continent).
     """
     job.stage = f"Continent {cid} ({nom_continent}): tuiles"
     job.pct = 5
@@ -331,20 +344,32 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
                "name": nom_continent, "created": time.time()},
               open(cb / "meta.json", "w"))
 
-    # Hexmaps du continent
-    job.stage = f"Continent {cid}: hexmaps"
+    # ===================================================================
+    # CORRECTIF v2.3 : Hexmaps imbriqués (ordre du plus fin au plus grossier)
+    # ===================================================================
+    job.stage = f"Continent {cid}: hexmaps (imbrication fractale)"
     job.pct = 90
     try:
-        # Duché global (legacy, conservé pour rétrocompatibilité)
+        # 1. Carte tactique (niveau le plus fin : 1 hex = 1 tuile, 25 m)
+        HM.generer_tactique(monde, fiches, cb / "tactiques", seed_offset=cid*100)
+        print(f"[hexmaps] Continent {cid} : cartes tactiques générées")
+        
+        # 2. Duchés localisés nommés (5 km/hex) AVEC inclusion des hex tactiques en fond
+        HM.generer_duches_par_royaume(monde, fiches, cb / "duches",
+                                       seed_offset=cid*100, inclure_tactique=True)
+        print(f"[hexmaps] Continent {cid} : duchés (avec tactique) générés")
+        
+        # 3. Royaumes (25 km/hex) AVEC inclusion des hex duchés en fond
+        HM.generer_royaumes(monde, fiches, cb / "royaumes", inclure_duches=True)
+        print(f"[hexmaps] Continent {cid} : royaumes (avec duchés) générés")
+        
+        # 4. Duché global (legacy, conservé pour rétrocompatibilité)
         HM.generer_duche(grid, pol, str(cb / "duche.png"), str(cb / "duche.json"))
-        # Continent (1 hex = 1 royaume)
+        
+        # 5. Continent (100 km/hex) AVEC inclusion des hex royaumes en fond
         HM.generer_continent(monde, fiches, str(cb / "continent.png"), str(cb / "continent.json"),
-                             nombre_royaumes=royaumes)
-        # Royaumes (cartes isolées, 25 km/hex)
-        HM.generer_royaumes(monde, fiches, cb / "royaumes")
-        # Duchés localisés nommés (5 km/hex)
-        HM.generer_duches_par_royaume(monde, fiches, cb / "duches", seed_offset=cid*100)
-        print(f"[hexmaps] Continent {cid} ({nom_continent}) : hexmaps générés")
+                             nombre_royaumes=royaumes, inclure_royaumes=True)
+        print(f"[hexmaps] Continent {cid} ({nom_continent}) : hexmaps imbriqués générés")
     except Exception as ex:
         print(f"[hexmaps continent {cid}] échec non bloquant : {ex}")
         import traceback
@@ -576,7 +601,7 @@ def get_job(jid):
     return {"status": j.status, "stage": j.stage, "pct": j.pct, "world": j.world}
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.0 : Chargement d'un monde/continent
+# CORRECTIF v2.0 + v2.3 : Chargement d'un monde/continent (avec index tactique)
 # ---------------------------------------------------------------------------
 WORLD_CACHE = {}
 
@@ -654,6 +679,15 @@ def load_world(wid, cid=0):
         except Exception as ex:
             print(f"[WARN] Impossible de charger duches_index.json: {ex}")
     
+    # CORRECTIF v2.3 : Chargement de l'index des cartes tactiques
+    tactiques_index_path = cb / "tactiques" / "tactiques_index.json"
+    tactiques_index = []
+    if tactiques_index_path.exists():
+        try:
+            tactiques_index = json.load(open(tactiques_index_path))
+        except Exception as ex:
+            print(f"[WARN] Impossible de charger tactiques_index.json: {ex}")
+    
     W = {
         "meta": meta, "seed": meta["seed"], "grid": grid, "monde": monde, "etats": etats,
         "fiches": json.load(open(cb / "fiches.json")),
@@ -665,6 +699,7 @@ def load_world(wid, cid=0):
         "bundle": cb,
         "royaumes_index": royaumes_index,
         "duches_index": duches_index,
+        "tactiques_index": tactiques_index,  # CORRECTIF v2.3
         "cid": cid,
     }
     
