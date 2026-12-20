@@ -38,6 +38,11 @@ CORRECTIF v2.3 : IMBRICATION FRACTALE DES HEXMAPS
                   * generer_continent() : inclut les hex royaumes
                   * _dessiner_hex_enfant() : helper pour dessiner un hex en petit
                     à l'intérieur d'un hex parent
+CORRECTIF v2.5 : UNIFORMISATION TACTIQUE EN HEXAGONES
+                  * generer_tactique() dessine des HEXAGONES (pas des carrés)
+                  * Cohérence visuelle parfaite : hex dans hex à tous les niveaux
+                  * Effet fractal maintenu de Continent → Tactique
+                  * L'abstraction hexagonale s'applique uniformément de 100 km à 25 m
 """
 import math, random, json
 from pathlib import Path
@@ -365,12 +370,15 @@ def _carte_hex_royaume(monde, fiches, rid, cells, taille_bloc, prefix, legende_k
             "titre": titre, "champ": champ, "capitale": capitale}
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.3 : Échelle TACTIQUE (1 hex = 1 tuile ≈ 25 m)
+# CORRECTIF v2.3 + v2.5 : Échelle TACTIQUE (1 hex = 1 tuile ≈ 25 m)
+# UNIFORMISÉ EN HEXAGONES pour cohérence visuelle parfaite
 # ---------------------------------------------------------------------------
 def generer_tactique(monde, fiches, out_dir, seed_offset=0):
     """
-    Génère une carte tactique par royaume, avec 1 hex par tuile.
-    C'est le niveau le plus fin : chaque hex = 1 tuile du catalogue.
+    Génère une carte tactique par royaume, avec 1 HEX par tuile.
+    
+    CORRECTIF v2.5 : hexagones au lieu de carrés pour cohérence avec les autres échelles.
+    L'abstraction hexagonale s'applique uniformément de 100 km (Continent) à 25 m (Tactique).
     """
     realm = monde.get("realm", [])
     grid = monde.get("grid", [])
@@ -395,7 +403,7 @@ def generer_tactique(monde, fiches, out_dir, seed_offset=0):
         h_hex = y1 - y0 + 1
         w_hex = x1 - x0 + 1
         
-        r = 18  # petit rayon pour 1 tuile
+        r = 18  # rayon hex pour 1 tuile
         dx = math.sqrt(3) * r
         dy = 1.5 * r
         padding = 30
@@ -419,12 +427,14 @@ def generer_tactique(monde, fiches, out_dir, seed_offset=0):
                 ty = y0 + j
                 tx = x0 + i
                 if ty < len(grid) and tx < len(grid[0]):
+                    # Position hexagonale (pointy-top)
                     cx_px = padding + dx/2 + i * dx + (dx/2 if j % 2 else 0)
                     cy_px = padding + r + 25 + j * dy
                     
                     fam = grid[ty][tx][0]["fam"]
                     couleur = BIOME_COLORS.get(fam, (200, 200, 200))
                     
+                    # CORRECTIF v2.5 : dessiner un HEXAGONE au lieu d'un carré
                     draw_hex(d, cx_px, cy_px, r - 1, fill=couleur, outline=(80, 80, 80), width=1)
                     
                     # Label : ID de la tuile
