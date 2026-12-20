@@ -19,6 +19,10 @@ CORRECTIF v2.0 : MULTI-CONTINENTS + DUCHÉS NOMMÉS
                   - generer_duches_par_royaume() : duchés nommés (1 hex = 1 duché)
                   - generer_monde() : vue géopolitique (continents juxtaposés + capitales)
                   - Générateurs de noms pour continents et duchés
+CORRECTIF v2.1 : generer_monde() agrège les VRAIS hexmaps des continents
+                  (1 hex = 1 royaume) dans des blocs juxtaposés, dessinés dans le PNG
+                  ET exportés dans le JSON (champ continents[].hex) pour un rendu SVG
+                  cliquable côté frontend.
 """
 import math, random, json
 from pathlib import Path
@@ -385,11 +389,15 @@ def generer_duches_par_royaume(monde, fiches, out_dir, seed_offset=0):
     return results
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.0 : Échelle MONDE (vue géopolitique : continents juxtaposés + capitales)
+# CORRECTIF v2.1 : Échelle MONDE (vue géopolitique avec hexmaps agrégés)
 # ---------------------------------------------------------------------------
 def generer_monde(continents_meta, out_png, out_json):
     """
-    Génère une carte géopolitique du monde avec tous les continents juxtaposés.
+    Génère une carte géopolitique du monde en agrégeant les VRAIS hexmaps
+    des continents (1 hex = 1 royaume) dans des blocs juxtaposés.
+    
+    Les hex sont dessinés dans le PNG ET exportés dans le JSON (champ
+    continents[].hex) pour un rendu SVG cliquable côté frontend.
     
     continents_meta: [{"cid": 0, "nom": "Aeloria", "caps": [(y,x), ...], "w": 21, "h": 8}, ...]
     """
@@ -398,49 +406,94 @@ def generer_monde(continents_meta, out_png, out_json):
     n_cont = len(continents_meta)
     cols = math.ceil(math.sqrt(n_cont))
     rows = math.ceil(n_cont / cols)
-    
-    block_w, block_h = 400, 300
-    padding = 50
+
+    block_w, block_h = 420, 320
+    padding = 40
     img_w = cols * block_w + (cols + 1) * padding
     img_h = rows * block_h + (rows + 1) * padding + 50
-    
+
     img = Image.new("RGB", (img_w, img_h), (10, 15, 30))
     d = ImageDraw.Draw(img)
-    
     d.text((padding, 10), "CARTE GÉOPOLITIQUE DU MONDE", fill=(200, 180, 100), font=get_font(20))
-    
+
+    # racine du monde (dossier où est écrit monde.json)
+    root = Path(out_json).parent
+
     data_continents = []
-    
     for idx, c_meta in enumerate(continents_meta):
         cid = c_meta["cid"]
         nom = c_meta["nom"]
-        caps = c_meta.get("caps", [])
-        
         i, j = idx % cols, idx // cols
-        x0 = padding + i * (block_w + padding)
-        y0 = padding + 50 + j * (block_h + padding)
-        
-        d.rectangle([x0, y0, x0 + block_w, y0 + block_h], outline=(100, 120, 100), width=2)
-        d.text((x0 + 10, y0 + 10), nom, fill=(200, 200, 200), font=get_font(16))
-        
-        caps_data = []
-        w_c = c_meta.get("w", 21)
-        h_c = c_meta.get("h", 8)
-        for cy, cx in caps:
-            px = x0 + 20 + (cx / max(1, w_c - 1)) * (block_w - 40)
-            py = y0 + 30 + (cy / max(1, h_c - 1)) * (block_h - 40)
-            d.ellipse([px-6, py-6, px+6, py+6], fill=(255, 50, 50))
-            caps_data.append({"nom": f"Capitale {cid}-{len(caps_data)}", "x": cx, "y": cy})
-            
+        bx0 = padding + i * (block_w + padding)
+        by0 = padding + 50 + j * (block_h + padding)
+
+        # Lire le continent.json généré par generer_continent()
+        cpath = root / "continents" / str(cid) / "continent.json"
+        hexes = {}
+        if cpath.exists():
+            try:
+                with open(cpath) as f:
+                    cdata = json.load(f)
+                hexes = cdata.get("hex", {})
+            except Exception as ex:
+                print(f"[hexmaps monde] lecture {cpath} échouée : {ex}")
+                hexes = {}
+
+        # Bornes natives des hex du continent
+        if hexes:
+            cx_vals = [h["cx"] for h in hexes.values()]
+            cy_vals = [h["cy"] for h in hexes.values()]
+            n_minx, n_maxx = min(cx_vals), max(cx_vals)
+            n_miny, n_maxy = min(cy_vals), max(cy_vals)
+            n_w = max(1, n_maxx - n_minx)
+            n_h = max(1, n_maxy - n_miny)
+            # facteur d'échelle pour faire rentrer le continent dans le bloc
+            scale = min((block_w - 40) / n_w, (block_h - 60) / n_h)
+            off_x = bx0 + 20 + ((block_w - 40) - n_w * scale) / 2
+            off_y = by0 + 40 + ((block_h - 60) - n_h * scale) / 2
+            r_world = max(14, int(22 * scale))
+        else:
+            scale, off_x, off_y, r_world = 1, bx0 + 20, by0 + 40, 22
+
+        # Dessiner les hex du continent dans le bloc monde + collecter positions monde
+        world_hex = {}
+        for hid, h in hexes.items():
+            mx = off_x + (h["cx"] - n_minx) * scale if hexes else h["cx"]
+            my = off_y + (h["cy"] - n_miny) * scale if hexes else h["cy"]
+            # couleur par nom de royaume (pseudo-aléatoire cohérent)
+            couleur = (120, 150, 120)
+            if h.get("nom"):
+                hash_nom = sum(ord(c) for c in h["nom"])
+                hues = [(200, 80, 80), (80, 128, 200), (80, 200, 120),
+                        (200, 160, 80), (144, 80, 200), (200, 80, 144)]
+                couleur = hues[hash_nom % len(hues)]
+            draw_hex(d, mx, my, r_world - 2, fill=couleur, outline=(220, 220, 220), width=1)
+            if h.get("nom"):
+                lab = str(h["nom"])[:8]
+                font_lab = get_font(max(8, r_world // 3))
+                bb = d.textbbox((0, 0), lab, font=font_lab)
+                d.text((mx - (bb[2]-bb[0])/2, my - (bb[3]-bb[1])/2),
+                       lab, fill=(20, 20, 20), font=font_lab)
+            world_hex[hid] = {
+                "nom": h.get("nom", ""), "cx": mx, "cy": my,
+                "idx": h.get("idx"), "capitale": False,
+            }
+
+        # Cadre du bloc + nom
+        d.rectangle([bx0, by0, bx0 + block_w, by0 + block_h], outline=(120, 140, 120), width=2)
+        d.text((bx0 + 10, by0 + 8), nom, fill=(220, 220, 220), font=get_font(16))
+
         data_continents.append({
-            "cid": cid, "nom": nom, "caps": caps_data,
-            "bbox": [x0, y0, x0 + block_w, y0 + block_h]
+            "cid": cid, "nom": nom,
+            "bbox": [bx0, by0, bx0 + block_w, by0 + block_h],
+            "r": r_world,
+            "hex": world_hex,
         })
-        
+
     img.save(out_png)
     with open(out_json, "w") as f:
-        json.dump({"continents": data_continents, "n_cont": n_cont}, f)
-    print(f"[hexmaps] Monde généré : {out_png} ({n_cont} continents)")
+        json.dump({"echelle": "monde", "continents": data_continents, "n_cont": n_cont}, f)
+    print(f"[hexmaps] Monde généré : {out_png} ({n_cont} continents, hexmaps agrégés)")
 
 # ---------------------------------------------------------------------------
 # Échelle CONTINENT (1 hex = 1 Royaume ≈ 100 km)
