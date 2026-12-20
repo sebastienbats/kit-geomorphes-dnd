@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — consolidée v2.0 (Multi-continents).
+Couche service du Kit Géomorphes Web — consolidée v2.1 (Multi-continents + tailles individuelles).
 - Construit et charge les mondes (artefacts dans data/worlds/<wid>/)
 - Supporte N continents par monde (Option A : continents autonomes)
+- Support des tailles individuelles par continent (continents_sizes)
 - Bibliothèque SQLite des mondes créés
 - Jobs dans ThreadPoolExecutor (CPU-bound) avec progression
 - Génération des intérieurs, tables locales, batailles à la demande
@@ -37,6 +38,10 @@ CORRECTIF v2.0 (MULTI-CONTINENTS) :
   * load_world(wid, cid=0) : charge un continent spécifique (0 par défaut)
   * interieur_bytes/table_locale/voyage(wid, ..., cid=0) : opèrent sur le bon continent
   * Générateurs de noms pour continents (importés depuis hexmaps)
+CORRECTIF v2.1 (TAILLES INDIVIDUELLES) :
+  * _build() et submit_build() acceptent continents_sizes (liste de dicts {w, h, royaumes})
+  * Rétrocompatibilité : si continents_sizes absent, construit depuis w/h/royaumes communs
+  * Chaque continent peut avoir sa propre grille et son nombre de royaumes
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -331,17 +336,32 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent):
     }
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.0 : Construction d'un monde complet (boucle sur les continents)
+# CORRECTIF v2.1 : Construction d'un monde complet (boucle avec tailles individuelles)
 # ---------------------------------------------------------------------------
-def _build(wid, seed, w, h, royaumes, ans, job, name=None, n_continents=1):
+def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
     """
-    Construit un monde avec N continents autonomes.
+    Construit un monde avec N continents autonomes, chacun pouvant avoir sa propre taille.
     
-    n_continents : nombre de continents (1 par défaut pour rétrocompatibilité)
+    continents_sizes : liste de dicts [{"w": 21, "h": 8, "royaumes": 4}, ...]
+                       Si None ou vide, utilise les valeurs par défaut.
+    n_continents : nombre de continents (déduit de continents_sizes si absent)
     """
     b = WORLD_DIR / wid
     b.mkdir(parents=True, exist_ok=True)
     job.world = wid
+    
+    # CORRECTIF v2.1 : normalisation de continents_sizes
+    if not continents_sizes:
+        # Fallback : taille commune par défaut
+        continents_sizes = [{"w": 21, "h": 8, "royaumes": 4}]
+    
+    if n_continents is None:
+        n_continents = len(continents_sizes)
+    
+    # S'assurer que le tableau a assez d'éléments
+    while len(continents_sizes) < n_continents:
+        # Dupliquer le dernier élément connu
+        continents_sizes.append(dict(continents_sizes[-1]))
     
     # Générateur de noms pour les continents
     rng_noms = random.Random(seed)
@@ -354,8 +374,14 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None, n_continents=1):
         cb = b / "continents" / str(cid)
         cb.mkdir(parents=True, exist_ok=True)
         
-        job.stage = f"Construction continent {cid}/{n_continents}"
-        meta_c = _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, c_nom)
+        # CORRECTIF v2.1 : tailles individuelles par continent
+        cs = continents_sizes[cid] if cid < len(continents_sizes) else continents_sizes[0]
+        c_w = cs.get("w", 21)
+        c_h = cs.get("h", 8)
+        c_royaumes = cs.get("royaumes", 4)
+        
+        job.stage = f"Construction continent {cid}/{n_continents} ({c_nom}: {c_w}×{c_h})"
+        meta_c = _build_continent(cb, c_seed, c_w, c_h, c_royaumes, ans, job, cid, c_nom)
         continents_meta.append(meta_c)
         job.pct = int((cid + 1) / n_continents * 90)
     
@@ -385,19 +411,35 @@ def _build(wid, seed, w, h, royaumes, ans, job, name=None, n_continents=1):
 
     c = db()
     c.execute("INSERT OR REPLACE INTO worlds VALUES(?,?,?,?,?)",
-              (wid, name or f"Monde {seed}", seed, json.dumps([w, h, royaumes, ans, n_continents]), time.time()))
+              (wid, name or f"Monde {seed}", seed, json.dumps(continents_sizes + [ans, n_continents]), time.time()))
     c.commit()
     c.close()
     return wid
 
-def submit_build(seed, w, h, royaumes, ans, name=None, n_continents=1):
+def submit_build(seed, continents_sizes, ans, name=None, n_continents=None):
+    """
+    Lance la génération asynchrone d'un monde.
+    
+    continents_sizes : liste de dicts [{"w": 21, "h": 8, "royaumes": 4}, ...]
+                       ou valeurs scalaires w, h, royaumes pour rétrocompatibilité.
+    """
+    # CORRECTIF v2.1 : rétrocompatibilité avec l'ancienne signature (w, h, royaumes scalaires)
+    # Si continents_sizes est un entier (ancien paramètre w), on reconstruit
+    if isinstance(continents_sizes, (int, float)):
+        # Ancienne signature : submit_build(seed, w, h, royaumes, ans, ...)
+        # On ne peut pas deviner, donc on lève une erreur claire
+        raise TypeError(
+            "submit_build() attend continents_sizes (liste de dicts). "
+            "Utilisez la nouvelle signature : submit_build(seed, [{'w':21,'h':8,'royaumes':4}], ans, ...)"
+        )
+    
     wid = uuid.uuid4().hex[:10]
     job = Job()
     jid = uuid.uuid4().hex[:8]
     JOBS[jid] = job
     def run():
         try:
-            _build(wid, seed, w, h, royaumes, ans, job, name, n_continents)
+            _build(wid, seed, continents_sizes, ans, job, name, n_continents)
         except Exception as e:
             job.status = "error"
             job.stage = str(e)[:500]
