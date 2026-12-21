@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 1 corrigée)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 1, v2.6)
 Catalogue complet de tuiles hexagonales (6 arêtes : N/NE/SE/S/SW/NW),
 matrice de raccord hexagonale, génération backtracking+MRV avec timeout,
 rendus schématique/images hexagonaux.
 
-CORRECTIF : timeout temporel (30s par tentative) au lieu de compteur d'itérations.
+CORRECTIF v2.5 : timeout temporel (30s par tentative) au lieu de compteur d'itérations.
+CORRECTIF v2.6 : HARMONISATION FLAT-TOP complète.
+  Le catalogue nomme les arêtes N/NE/SE/S/SW/NW (voisins d'un hex FLAT-TOP),
+  mais hex_corner dessinait du POINTY-TOP (sommet en haut) => les bords dessinés
+  ne correspondaient pas aux directions de voisins => raccords de routes/rivières
+  cassés. Correction : tout passe en FLAT-TOP cohérent (sommets à 60*i,
+  espacement colonnes 1.5*r, décalage vertical sur colonnes impaires,
+  table d'offsets de voisins flat-top "odd-q", angles de milieux de bords
+  EDGE_ANGLE, rendu segment centre->milieu-de-bord avec vérification du voisin).
 """
 import random, argparse, os, sys, math, time
 
@@ -88,7 +96,7 @@ CATALOGUE_HEX = [
           "PL:c", "PL", "PL", "PL:c", "PL", "PL"),
     T_hex("H008", "plaine_pont", "PL", (1, 1, 1), "pont sur rivière",
           "EA:v", "PL:r", "PL", "EA:v", "PL:r", "PL"),
-    
+
     # FORÊTS
     T_hex("H011", "foret_dense", "FO", (1, 1, 2), "forêt dense uniforme",
           "FO", "FO", "FO", "FO", "FO", "FO"),
@@ -100,7 +108,7 @@ CATALOGUE_HEX = [
           "EA:v", "FO", "FO", "EA:v", "FO", "FO"),
     T_hex("H015", "foret_ruines", "FO", (1, 2, 0), "ruines anciennes",
           "FO", "FO", "DN", "FO", "FO", "FO"),
-    
+
     # DÉSERT
     T_hex("H021", "desert_dunes", "DE", (1, 2, 1), "dunes de sable",
           "DE", "DE", "DE", "DE", "DE", "DE"),
@@ -110,7 +118,7 @@ CATALOGUE_HEX = [
           "DE:c", "DE", "DE", "DE:c", "DE", "DE"),
     T_hex("H024", "desert_ruines", "DE", (1, 2, 4), "ruines ensablées",
           "DE", "DE", "CD", "DE", "DE", "DE"),
-    
+
     # MONTAGNES
     T_hex("H031", "montagne_pic", "MO", (1, 2, 5), "pic rocheux",
           "MO", "MO", "MO", "MO", "MO", "MO"),
@@ -124,7 +132,7 @@ CATALOGUE_HEX = [
           "EA:v", "MO", "MO", "EA:v", "MO", "MO"),
     T_hex("H036", "montagne_lac", "MO", (1, 3, 4), "lac de montagne",
           "MO", "EA", "MO", "MO", "EA", "MO"),
-    
+
     # MARAIS
     T_hex("H041", "marais_uniforme", "MA", (1, 3, 5), "marais à roseaux",
           "MA", "MA", "MA", "MA", "MA", "MA"),
@@ -134,7 +142,7 @@ CATALOGUE_HEX = [
           "MA:p", "MA", "MA", "MA:p", "MA", "MA"),
     T_hex("H044", "marais_cabane", "MA", (1, 4, 2), "cabane sur pilotis",
           "MA", "MA", "MA", "MA", "MA", "MA"),
-    
+
     # EAU
     T_hex("H051", "mer_ouverte", "EA", (1, 4, 3), "mer ouverte",
           "EA", "EA", "EA", "EA", "EA", "EA"),
@@ -148,7 +156,7 @@ CATALOGUE_HEX = [
           "EA", "EA", "PL", "EA", "PL", "EA"),
     T_hex("H056", "recif", "EA", (1, 5, 2), "récif corallien",
           "EA", "EA", "EA", "EA", "EA", "EA"),
-    
+
     # TOUNDRA/NEIGE
     T_hex("H061", "neige_champ", "TU", (1, 5, 3), "champ de neige",
           "TU", "TU", "TU", "TU", "TU", "TU"),
@@ -160,7 +168,7 @@ CATALOGUE_HEX = [
           "TU", "TU", "TU", "TU", "TU", "TU"),
     T_hex("H065", "neige_grotte", "TU", (1, 6, 1), "grotte de glace",
           "TU", "TU", "TU", "TU", "TU", "TU"),
-    
+
     # JUNGLE
     T_hex("H071", "jungle_canopee", "JU", (1, 6, 2), "canopée dense",
           "JU", "JU", "JU", "JU", "JU", "JU"),
@@ -174,7 +182,7 @@ CATALOGUE_HEX = [
           "JU", "EA", "EA", "JU", "EA", "EA"),
     T_hex("H076", "jungle_pont_singe", "JU", (1, 7, 1), "pont de singe N-S",
           "JU:c", "JU", "JU", "JU:c", "JU", "JU"),
-    
+
     # UNDERDARK
     T_hex("H081", "underdark_caverne", "UD", (1, 7, 2), "caverne sombre",
           "UD", "UD", "UD", "UD", "UD", "UD"),
@@ -184,7 +192,7 @@ CATALOGUE_HEX = [
           "UD", "UD", "UD", "UD", "UD", "UD"),
     T_hex("H084", "underdark_magma", "UD", (1, 7, 5), "lac de magma",
           "UD", "UD", "UD", "UD", "UD", "UD"),
-    
+
     # DONJONS
     T_hex("H091", "donjon_couloir_NS", "DN", (1, 8, 0), "couloir N-S",
           "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
@@ -200,7 +208,7 @@ CATALOGUE_HEX = [
           "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
     T_hex("H097", "donjon_riviere_sout", "DN", (1, 9, 0), "rivière souterraine",
           "DN:v", "DN", "DN", "DN:v", "DN", "DN"),
-    
+
     # VILLAGES/VILLES
     T_hex("H101", "village_ruelle", "VI", (1, 9, 1), "ruelle entre chaumières",
           "VI:c", "VI", "VI", "VI:c", "VI", "VI"),
@@ -226,7 +234,7 @@ CATALOGUE_HEX = [
           "VI:r", "EA:v", "VI", "VI:r", "EA:v", "VI"),
     T_hex("H112", "ville_porte", "VI", (1, 11, 0), "porte de rempart",
           "VI:r", "VI", "VI", "VI:r", "VI", "VI"),
-    
+
     # CITÉS DÉSERTIQUES
     T_hex("H121", "cite_kasbah", "CD", (1, 11, 1), "kasbah crénelée",
           "CD", "CD", "CD", "CD", "CD", "CD"),
@@ -245,40 +253,44 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
-# Génération hexagonale — backtracking + MRV avec TIMEOUT
+# Topologie hexagonale FLAT-TOP "odd-q" (v2.6)
 # ---------------------------------------------------------------------------
+# Indices d'arêtes : 0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW
+# Pour un hex FLAT-TOP, ces 6 directions sont les vrais voisins.
+# Table des offsets (dx,dy) du voisin selon la parité de la COLONNE x (odd-q).
+EDGE_OFFSETS = {
+    0: [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (-1, -1)],   # x pair
+    1: [(0, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)],     # x impair
+}
+# Angle (degrés) du MILIEU du bord correspondant à chaque arête (flat-top).
+# N=270, NE=330, SE=30, S=90, SW=150, NW=210.
+EDGE_ANGLE_DEG = [270, 330, 30, 90, 150, 210]
 
 def get_neighbors_hex(x, y, w, h):
-    if y % 2 == 0:
-        neighbors = [
-            (x - 1, y - 1), (x, y - 1),
-            (x + 1, y), (x, y + 1),
-            (x - 1, y + 1), (x - 1, y)
-        ]
-    else:
-        neighbors = [
-            (x, y - 1), (x + 1, y - 1),
-            (x + 1, y), (x + 1, y + 1),
-            (x, y + 1), (x - 1, y)
-        ]
-    return [(nx, ny) for nx, ny in neighbors if 0 <= nx < w and 0 <= ny < h]
+    """Retourne les 6 voisins d'une cellule (x,y) en flat-top odd-q, filtrés par les bornes."""
+    offsets = EDGE_OFFSETS[x % 2]
+    out = []
+    for dx, dy in offsets:
+        nx, ny = x + dx, y + dy
+        if 0 <= nx < w and 0 <= ny < h:
+            out.append((nx, ny))
+    return out
+
+def get_neighbor_cell(x, y, edge_idx, w, h):
+    """Retourne (nx,ny) du voisin dans la direction edge_idx, ou None si hors grille."""
+    dx, dy = EDGE_OFFSETS[x % 2][edge_idx]
+    nx, ny = x + dx, y + dy
+    if 0 <= nx < w and 0 <= ny < h:
+        return (nx, ny)
+    return None
 
 def get_edge_index(x, y, nx, ny):
+    """Retourne l'index d'arête (0-5) reliant (x,y) à son voisin (nx,ny), ou -1."""
     dx, dy = nx - x, ny - y
-    if y % 2 == 0:
-        if dy == -1 and dx == -1: return 0
-        if dy == -1 and dx == 0: return 1
-        if dy == 0 and dx == 1: return 2
-        if dy == 1 and dx == 0: return 3
-        if dy == 1 and dx == -1: return 4
-        if dy == 0 and dx == -1: return 5
-    else:
-        if dy == -1 and dx == 0: return 0
-        if dy == -1 and dx == 1: return 1
-        if dy == 0 and dx == 1: return 2
-        if dy == 1 and dx == 1: return 3
-        if dy == 1 and dx == 0: return 4
-        if dy == 0 and dx == -1: return 5
+    offsets = EDGE_OFFSETS[x % 2]
+    for i, (ox, oy) in enumerate(offsets):
+        if ox == dx and oy == dy:
+            return i
     return -1
 
 def get_opposite_edge(edge_idx):
@@ -298,20 +310,20 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     pool = [t for t in CATALOGUE_HEX if not familles or t["fam"] in familles]
     if not pool:
         raise SystemExit("Aucune tuile hexagonale dans les familles choisies.")
-    
+
     variants = [(t, k, rot_edges_hex(t["edges"], k)) for t in pool
                 for k in ([0, 1, 2, 3, 4, 5] if rotations else [0])]
-    
+
     base_seed = seed if seed is not None else random.randrange(10 ** 6)
     last_err = None
-    
+
     for attempt in range(max_retries):
         cur_seed = base_seed + attempt * 10007
         rng = random.Random(cur_seed)
         grid = [[None] * w for _ in range(h)]
         libres = [(x, y) for y in range(h) for x in range(w)]
         start_time = time.time()
-        
+
         def candidats(x, y):
             out = []
             for v in variants:
@@ -328,12 +340,10 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 if valid:
                     out.append(v)
             return out
-        
+
         def bt():
-            # CORRECTIF : timeout temporel
             if time.time() - start_time > timeout:
                 raise TimeoutHex(f"timeout après {timeout}s")
-            
             if not libres:
                 return True
             meil = None; mc = None
@@ -353,7 +363,7 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 grid[y][x] = None
             libres.insert(meil, (x, y))
             return False
-        
+
         try:
             if bt():
                 elapsed = time.time() - start_time
@@ -367,14 +377,14 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
         except RecursionError:
             last_err = "récursion trop profonde"
             print(f"[generer_hex] {last_err} (seed={cur_seed}) — seed dérivé")
-    
+
     raise RuntimeError(
         f"generer_hex({w},{h}) impossible après {max_retries} tentatives. "
         f"Dernier problème : {last_err}."
     )
 
 # ---------------------------------------------------------------------------
-# Rendus hexagonaux (Pillow)
+# Rendus hexagonaux (Pillow) — FLAT-TOP avec raccords vérifiés (v2.6)
 # ---------------------------------------------------------------------------
 try:
     from PIL import Image, ImageDraw
@@ -395,49 +405,80 @@ CROSS_COL = {
 CROSS_WID = {"r": 7, "c": 4, "v": 6, "p": 5, "u": 6, "k": 6}
 
 def hex_corner(cx, cy, r, i):
-    angle_deg = 60 * i - 30
-    angle_rad = math.pi / 180 * angle_deg
+    """Sommets d'un hexagone FLAT-TOP (angle = 60*i)."""
+    angle_rad = math.pi / 180 * (60 * i)
     return (cx + r * math.cos(angle_rad), cy + r * math.sin(angle_rad))
 
+def _center_hex(x, y, r):
+    """Centre d'un hexagone flat-top odd-q."""
+    cx = MARGE_HEX + r + x * 1.5 * r
+    cy = MARGE_HEX + (math.sqrt(3) * r) / 2 + y * math.sqrt(3) * r + (math.sqrt(3) * r / 2 if x % 2 else 0)
+    return cx, cy
+
 def rendu_schema_hex(grid, cell=72):
+    """
+    Rendu schématique FLAT-TOP avec raccords vérifiés :
+    chaque traversée est dessinée du centre au MILIEU du bord correspondant,
+    uniquement si le voisin existe et présente la même traversée sur l'arête
+    opposée (=> routes/rivières continues, aucune fuite hors carte).
+    """
     h = len(grid)
     w = len(grid[0])
     r = cell // 2
-    dx = math.sqrt(3) * r
-    dy = 1.5 * r
-    
-    img_w = int(w * dx + dx / 2 + 2 * MARGE_HEX)
-    img_h = int(h * dy + dy / 2 + 2 * MARGE_HEX)
+    apothem = r * math.sqrt(3) / 2  # distance centre -> milieu du bord
+
+    img_w = int(MARGE_HEX * 2 + r * (1.5 * w + 0.5))
+    img_h = int(MARGE_HEX * 2 + math.sqrt(3) * r * (h + 0.5))
     img = Image.new("RGB", (img_w, img_h), (250, 247, 238))
     d = ImageDraw.Draw(img)
-    
+
+    # 1) Fond : tous les hexagones
     for y in range(h):
         for x in range(w):
             t, k, e = grid[y][x]
-            cx = MARGE_HEX + dx / 2 + x * dx + (dx / 2 if y % 2 else 0)
-            cy = MARGE_HEX + r + y * dy
-            
+            cx, cy = _center_hex(x, y, r)
             pts = [hex_corner(cx, cy, r - 2, i) for i in range(6)]
             d.polygon(pts, fill=FAM_COLORS[t["fam"]], outline=(60, 60, 60))
-            
-            for i, (terr, trav) in enumerate(e):
-                if trav:
-                    angle = math.pi / 180 * (60 * i - 30)
-                    ex = cx + (r - 5) * math.cos(angle)
-                    ey = cy + (r - 5) * math.sin(angle)
-                    d.line([(cx, cy), (ex, ey)], fill=CROSS_COL[trav], width=CROSS_WID[trav])
-            
-            d.text((cx - 10, cy - 8), t["id"], fill=(30, 30, 30))
+
+    # 2) Traversées avec vérification des raccords
+    for y in range(h):
+        for x in range(w):
+            t, k, e = grid[y][x]
+            cx, cy = _center_hex(x, y, r)
+            for edge_idx, (terr, trav) in enumerate(e):
+                if not trav:
+                    continue
+                # voisin dans cette direction
+                nb = get_neighbor_cell(x, y, edge_idx, w, h)
+                if nb is None:
+                    continue  # bord de carte : on ne dessine pas la sortie
+                nx, ny = nb
+                opp_idx = get_opposite_edge(edge_idx)
+                nterr, ntrav = grid[ny][nx][2][opp_idx]
+                if ntrav != trav:
+                    continue  # raccord incompatible : on ne dessine pas
+                # segment centre -> milieu du bord (les deux voisins se rejoignent)
+                ang = math.pi / 180 * EDGE_ANGLE_DEG[edge_idx]
+                bx = cx + apothem * math.cos(ang)
+                by = cy + apothem * math.sin(ang)
+                d.line([(cx, cy), (bx, by)], fill=CROSS_COL[trav], width=CROSS_WID[trav])
+
+    # 3) Labels
+    for y in range(h):
+        for x in range(w):
+            t, k, e = grid[y][x]
+            cx, cy = _center_hex(x, y, r)
+            d.text((cx - 12, cy - 8), t["id"], fill=(30, 30, 30))
             if k:
-                d.text((cx - 8, cy + 5), f"r{k}", fill=(30, 30, 30))
-    
+                d.text((cx - 8, cy + 6), f"r{k}", fill=(30, 30, 30))
+
     return img
 
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 1 avec timeout)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 1, flat-top cohérent)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
@@ -446,10 +487,10 @@ if __name__ == "__main__":
     ap.add_argument("--familles", default=None, help="ex : PL,FO,DE,MO,MA,EA,TU,JU,UD,DN,VI,CD")
     ap.add_argument("--timeout", type=int, default=30, help="timeout en secondes par tentative")
     a = ap.parse_args()
-    
+
     if Image is None:
         sys.exit("Pillow requis : pip install pillow")
-    
+
     seed = a.seed if a.seed is not None else random.randrange(10 ** 6)
     fam = a.familles.split(",") if a.familles else None
     grid = generer_hex(a.w, a.h, seed=seed, familles=fam, timeout=a.timeout)
