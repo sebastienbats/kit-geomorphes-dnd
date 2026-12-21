@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 corrigée, v2.9.1)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 corrigée v2.9.2)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
   - Phase 3 : Post-processing (rivières, routes, features) (v2.9)
   - v2.9.1 : Whittaker avec élévation (MO), compat_hex lâche, routes simplifiées.
+  - v2.9.2 : Rivières robustes (seuil 0.60, chemins longs, contraintes assouplies).
 
-CORRECTIFS v2.9.1 :
-  * _whittaker(t, h, elev) : retourne MO si elev > 0.65 (création de montagnes).
-  * compat_hex LÂCHE : compatible si terrains dans matrice ; traversée vérifiée
-    seulement si les DEUX arêtes en ont une. Permet PL:r voisin de PL (None).
-  * rendu_schema_hex reste STRICT : ne dessine un segment que si ntrav == trav.
-  * add_routes simplifié : utilise directement compat_hex lâche.
+CORRECTIFS v2.9.2 :
+  * _whittaker : seuil MO à 0.60 (plus de montagnes).
+  * add_rivers : seuil source 0.60, chemins jusqu'à 100 étapes, contraintes assouplies
+    (cherche tuiles avec au moins une arête EA:v, pas d'exigence sur arêtes spécifiques).
+  * Log : affiche nombre de sources trouvées.
 """
 import random, argparse, os, sys, math, time
 from collections import Counter
@@ -63,13 +63,8 @@ def parse_edge_hex(s):
         return (t, x)
     return (s, None)
 
-# CORRECTIF v2.9.1 : compat_hex LÂCHE
 def compat_hex(e1, e2):
-    """
-    Compatibilité lâche : les terrains doivent être dans la matrice.
-    La traversée n'est vérifiée que si les DEUX arêtes en ont une.
-    Permet PL:r voisin de PL (None), mais pas PL:r voisin de PL:c.
-    """
+    """Compatibilité lâche : terrains dans matrice, traversée vérifiée si les deux en ont."""
     terr1, trav1 = e1
     terr2, trav2 = e2
     if terr2 not in MATRICE_HEX[terr1]:
@@ -116,10 +111,9 @@ def fbm(x, y, seed, scale=8.0, octaves=3):
         tot += amp; amp *= 0.5; s /= 2.0
     return v / tot if tot else 0.0
 
-# CORRECTIF v2.9.1 : Whittaker avec élévation
 def _whittaker(t, h, elev):
-    """Diagramme de Whittaker modifié : élévation > 0.65 → montagne."""
-    if elev > 0.65:
+    """Diagramme de Whittaker modifié : élévation > 0.60 → montagne."""
+    if elev > 0.60:
         return "MO"
     if t < 0.30:
         return "TU" if h < 0.50 else "FO"
@@ -456,73 +450,48 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     )
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.1 : Phase 3 — Post-processing (rivières, routes, features)
+# CORRECTIF v2.9.2 : Phase 3 — Post-processing (rivières robustes, routes, features)
 # ---------------------------------------------------------------------------
-
-def find_compatible_tile(grid, x, y, target_fam, required_edges, catalog, rng):
-    """
-    Trouve une tuile compatible avec les voisins et les contraintes d'arêtes.
-    required_edges : dict {edge_idx: (terrain, traversée)} ou None.
-    Utilise compat_hex LÂCHE (v2.9.1).
-    """
-    h = len(grid); w = len(grid[0])
-    candidates = []
-    for t in catalog:
-        if t["fam"] != target_fam:
-            continue
-        if required_edges:
-            match = True
-            for edge_idx, (terr, trav) in required_edges.items():
-                if t["edges"][edge_idx] != (terr, trav):
-                    match = False
-                    break
-            if not match:
-                continue
-        compatible = True
-        for nx, ny in get_neighbors_hex(x, y, w, h):
-            if grid[ny][nx] is not None:
-                edge_idx = get_edge_index(x, y, nx, ny)
-                opp_idx = get_opposite_edge(edge_idx)
-                neighbor_edge = grid[ny][nx][2][opp_idx]
-                if not compat_hex(t["edges"][edge_idx], neighbor_edge):
-                    compatible = False
-                    break
-        if compatible:
-            candidates.append(t)
-    if not candidates:
-        return None
-    return rng.choice(candidates)
 
 def add_rivers(grid, elev_map, seed, num_rivers=3):
     """
     Ajoute des rivières : descente depuis les montagnes vers la mer.
-    Modifie la grille en place.
+    Version robuste avec contraintes assouplies.
     """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 1000)
     
+    # Identifier les sources (montagnes avec élévation > 0.60)
     sources = []
     for y in range(h):
         for x in range(w):
-            if elev_map[y][x] > 0.65 and grid[y][x][0]["fam"] == "MO":
-                sources.append((x, y))
+            if elev_map[y][x] > 0.60 and grid[y][x][0]["fam"] == "MO":
+                sources.append((x, y, elev_map[y][x]))
     
     if not sources:
         print("[rivers] aucune source trouvée")
         return
     
-    rng.shuffle(sources)
+    print(f"[rivers] {len(sources)} sources trouvées")
+    
+    # Trier par élévation décroissante
+    sources.sort(key=lambda s: s[2], reverse=True)
+    rng.shuffle(sources[:num_rivers * 2])
+    
     rivers_placed = 0
     
-    for sx, sy in sources[:num_rivers]:
+    for sx, sy, _ in sources[:num_rivers]:
         path = [(sx, sy)]
         cx, cy = sx, sy
+        visited = {(sx, sy)}
         
-        for _ in range(50):
+        for _ in range(100):
             best_neighbor = None
             best_elev = elev_map[cy][cx]
             
             for nx, ny in get_neighbors_hex(cx, cy, w, h):
+                if (nx, ny) in visited:
+                    continue
                 if elev_map[ny][nx] < best_elev:
                     best_elev = elev_map[ny][nx]
                     best_neighbor = (nx, ny)
@@ -532,42 +501,48 @@ def add_rivers(grid, elev_map, seed, num_rivers=3):
             
             nx, ny = best_neighbor
             path.append((nx, ny))
+            visited.add((nx, ny))
             
             if grid[ny][nx][0]["fam"] == "EA":
                 break
             
             cx, cy = nx, ny
         
-        for i, (px, py) in enumerate(path):
-            if i == 0 or i == len(path) - 1:
+        if len(path) < 3:
+            continue
+        
+        for i in range(1, len(path) - 1):
+            px, py = path[i]
+            target_fam = grid[py][px][0]["fam"]
+            
+            river_tiles = [t for t in CATALOGUE_HEX 
+                          if t["fam"] == target_fam and any(e[1] == "v" for e in t["edges"])]
+            
+            if not river_tiles:
                 continue
             
-            prev_x, prev_y = path[i-1]
-            next_x, next_y = path[i+1] if i+1 < len(path) else (px, py)
+            compatible = []
+            for t in river_tiles:
+                ok = True
+                for nx, ny in get_neighbors_hex(px, py, w, h):
+                    if grid[ny][nx] is not None:
+                        edge_idx = get_edge_index(px, py, nx, ny)
+                        opp_idx = get_opposite_edge(edge_idx)
+                        if not compat_hex(t["edges"][edge_idx], grid[ny][nx][2][opp_idx]):
+                            ok = False
+                            break
+                if ok:
+                    compatible.append(t)
             
-            edge_in = get_edge_index(px, py, prev_x, prev_y)
-            edge_out = get_edge_index(px, py, next_x, next_y) if i+1 < len(path) else None
-            
-            required = {}
-            if edge_in is not None:
-                required[edge_in] = ("EA", "v")
-            if edge_out is not None:
-                required[edge_out] = ("EA", "v")
-            
-            target_fam = grid[py][px][0]["fam"]
-            new_tile = find_compatible_tile(grid, px, py, target_fam, required, CATALOGUE_HEX, rng)
-            
-            if new_tile is not None:
-                grid[py][px] = (new_tile, 0, new_tile["edges"])
+            if compatible:
+                chosen = rng.choice(compatible)
+                grid[py][px] = (chosen, 0, chosen["edges"])
                 rivers_placed += 1
     
     print(f"[rivers] {rivers_placed} cellules modifiées")
 
 def add_routes(grid, seed, num_routes=3):
-    """
-    Ajoute des routes : liens entre points d'intérêt.
-    Modifie la grille en place.
-    """
+    """Ajoute des routes : liens entre points d'intérêt."""
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 2000)
     
@@ -639,10 +614,7 @@ def add_routes(grid, seed, num_routes=3):
     print(f"[routes] {routes_placed} cellules modifiées")
 
 def add_features(grid, seed, num_features=5):
-    """
-    Ajoute des features : UD/DN/VI/CD (donjons, underdark, villages, cités).
-    Modifie la grille en place.
-    """
+    """Ajoute des features : UD/DN/VI/CD."""
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 3000)
     
@@ -760,7 +732,7 @@ def count_biomes(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 corrigée v2.9.1)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 corrigée v2.9.2)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
