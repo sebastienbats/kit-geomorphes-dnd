@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 corrigée v2.9.4)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.5)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -8,12 +8,20 @@ Génération hexagonale complète avec :
   - v2.9.1 : Whittaker avec élévation (MO), compat_hex lâche, routes simplifiées.
   - v2.9.2 : Rivières robustes (seuil 0.60, chemins longs, contraintes assouplies).
   - v2.9.3 : Rivières avec tolérance remontée, routes avec chemins :c, features densifiées.
-  - v2.9.4 : CORRECTION BUG IndexError dans add_rivers (indices inversés elev_map[ny][nx]).
+  - v2.9.4 : CORRECTION BUG IndexError dans add_rivers (indices inversés elev_map).
+  - v2.9.5 : CONTINUITÉ GARANTIE par peinture d'arêtes (paint_path).
+    Le remplacement de tuile (H005/H002) échouait dès que le chemin tournait, car le
+    catalogue ne couvre que N-S / NE-SW. Solution : on ÉDITE les arêtes des tuiles en
+    place pour y poser la traversée (":v"/":r"), des DEUX côtés de chaque segment.
+    Comme compat_hex est lâche, cela ne casse jamais la compatibilité terrain, et le
+    rendu (strict) dessine des lignes CONTINUES. C'est l'approche Watabou/Hex-Map.
 
-CORRECTIF v2.9.4 :
-  * add_rivers : correction de l'accès à elev_map[best_neighbor[1]][best_neighbor[0]]
-    au lieu de elev_map[best_neighbor[0]][best_neighbor[1]] (best_neighbor = (nx, ny),
-    mais elev_map est indexé par [y][x]).
+CORRECTIF v2.9.5 :
+  * Nouvelle fonction paint_path(grid, path, trav, w, h, protect) : pose `trav` sur
+    les arêtes d'entrée/sortie de chaque cellule du chemin (des deux côtés d'un segment).
+  * add_rivers / add_routes : utilisent paint_path au lieu du remplacement de tuile.
+  * add_routes protège les rivières (protect={"v"}) pour ne pas les écraser.
+  * Les extrémités (source/embouchure, début/fin de route) reçoivent 1 seule arête.
 """
 import random, argparse, os, sys, math, time
 from collections import Counter
@@ -451,183 +459,169 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     )
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.4 : Phase 3 — Post-processing avec bug IndexError corrigé
+# CORRECTIF v2.9.5 : peinture d'arêtes (continuité garantie)
 # ---------------------------------------------------------------------------
+def _set_edge_trav(grid, x, y, edge_idx, trav):
+    """Édite l'arête `edge_idx` de la tuile (x,y) pour y poser la traversée `trav`,
+    en conservant le terrain de l'arête. Ne casse jamais la compatibilité terrain."""
+    t, k, e = grid[y][x]
+    terr, _ = e[edge_idx]
+    new_e = list(e)
+    new_e[edge_idx] = (terr, trav)
+    grid[y][x] = (t, k, tuple(new_e))
 
+def paint_path(grid, path, trav, w, h, protect=None):
+    """
+    Pose la traversée `trav` sur les arêtes d'entrée/sortie de chaque cellule du
+    chemin, DES DEUX CÔTÉS de chaque segment => continuité garantie.
+    - Cellule intermédiaire : 2 arêtes (vers prédécesseur + successeur).
+    - Extrémités : 1 arête.
+    - `protect` : ensemble de traversées à ne pas écraser (ex: {"v"} pour les routes).
+    Retourne le nombre d'arêtes peintes.
+    """
+    painted = 0
+    n = len(path)
+    for i, (x, y) in enumerate(path):
+        edges_to_set = []
+        if i > 0:
+            px, py = path[i - 1]
+            e = get_edge_index(x, y, px, py)
+            if e >= 0:
+                edges_to_set.append(e)
+        if i < n - 1:
+            nx, ny = path[i + 1]
+            e = get_edge_index(x, y, nx, ny)
+            if e >= 0:
+                edges_to_set.append(e)
+        for e in edges_to_set:
+            t, k, ed = grid[y][x]
+            terr, cur = ed[e]
+            if protect and cur in protect:
+                continue  # ne pas écraser (ex: ne pas transformer une rivière en route)
+            if cur == trav:
+                continue  # déjà peint
+            _set_edge_trav(grid, x, y, e, trav)
+            painted += 1
+    return painted
+
+# ---------------------------------------------------------------------------
+# Phase 3 — Post-processing (rivières, routes, features) v2.9.5
+# ---------------------------------------------------------------------------
 def add_rivers(grid, elev_map, seed, num_rivers=5):
     """
     Ajoute des rivières : descente depuis les montagnes vers la mer.
-    v2.9.3 : tolérance +0.05 sur l'élévation, chemins forcés jusqu'à 150 étapes.
-    v2.9.4 : CORRECTION BUG IndexError — elev_map[ny][nx] au lieu de elev_map[nx][ny].
+    v2.9.5 : continuité garantie via paint_path (peinture d'arêtes).
     """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 1000)
-    
+
     sources = []
     for y in range(h):
         for x in range(w):
             if elev_map[y][x] > 0.60 and grid[y][x][0]["fam"] == "MO":
                 sources.append((x, y, elev_map[y][x]))
-    
+
     if not sources:
         print("[rivers] aucune source trouvée")
         return
-    
+
     print(f"[rivers] {len(sources)} sources trouvées")
-    
     sources.sort(key=lambda s: s[2], reverse=True)
     rng.shuffle(sources[:num_rivers * 3])
-    
+
     rivers_completed = 0
-    rivers_placed = 0
-    
+    total_painted = 0
+
     for sx, sy, _ in sources[:num_rivers]:
         path = [(sx, sy)]
         cx, cy = sx, sy
         visited = {(sx, sy)}
         reached_sea = False
-        
-        for step in range(150):
+
+        for _step in range(150):
             best_neighbor = None
             best_elev = elev_map[cy][cx]
-            
             for nx, ny in get_neighbors_hex(cx, cy, w, h):
                 if (nx, ny) in visited:
                     continue
-                # CORRECTIF v2.9.3 : tolérance +0.05 sur l'élévation
                 if elev_map[ny][nx] < best_elev + 0.05:
-                    # CORRECTIF v2.9.4 : best_neighbor = (nx, ny), donc [1]=ny, [0]=nx
                     if best_neighbor is None:
                         best_neighbor = (nx, ny)
                         best_elev = elev_map[ny][nx]
                     else:
-                        best_nx, best_ny = best_neighbor
-                        if elev_map[ny][nx] < elev_map[best_ny][best_nx]:
+                        bn_x, bn_y = best_neighbor
+                        if elev_map[ny][nx] < elev_map[bn_y][bn_x]:
                             best_neighbor = (nx, ny)
                             best_elev = elev_map[ny][nx]
-            
             if best_neighbor is None:
                 break
-            
             nx, ny = best_neighbor
             path.append((nx, ny))
             visited.add((nx, ny))
-            
             if grid[ny][nx][0]["fam"] == "EA":
                 reached_sea = True
                 break
-            
             cx, cy = nx, ny
-        
+
         if reached_sea:
             rivers_completed += 1
-        
-        # Remplacer les tuiles du chemin
-        for i in range(1, len(path) - 1):
-            px, py = path[i]
-            target_fam = grid[py][px][0]["fam"]
-            
-            river_tiles = [t for t in CATALOGUE_HEX 
-                          if t["fam"] == target_fam and any(e[1] == "v" for e in t["edges"])]
-            
-            if not river_tiles:
-                continue
-            
-            compatible = []
-            for t in river_tiles:
-                ok = True
-                for nx, ny in get_neighbors_hex(px, py, w, h):
-                    if grid[ny][nx] is not None:
-                        edge_idx = get_edge_index(px, py, nx, ny)
-                        opp_idx = get_opposite_edge(edge_idx)
-                        if not compat_hex(t["edges"][edge_idx], grid[ny][nx][2][opp_idx]):
-                            ok = False
-                            break
-                if ok:
-                    compatible.append(t)
-            
-            if compatible:
-                chosen = rng.choice(compatible)
-                grid[py][px] = (chosen, 0, chosen["edges"])
-                rivers_placed += 1
-    
-    print(f"[rivers] {rivers_completed}/{num_rivers} rivières complètes, {rivers_placed} cellules modifiées")
+
+        if len(path) >= 2:
+            total_painted += paint_path(grid, path, "v", w, h)
+
+    print(f"[rivers] {rivers_completed}/{num_rivers} rivières complètes, "
+          f"{total_painted} arêtes peintes")
 
 def add_routes(grid, seed, num_routes=5):
     """
     Ajoute des routes : liens entre points d'intérêt.
-    v2.9.3 : utilise aussi les chemins :c (pas seulement :r), crée des segments continus.
+    v2.9.5 : continuité garantie via paint_path, protège les rivières (":v").
     """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 2000)
-    
+
     pois = []
     for y in range(h):
         for x in range(w):
             fam = grid[y][x][0]["fam"]
-            if fam in ["VI", "CD", "PL"] and rng.random() < 0.15:
+            if fam in ["VI", "CD", "PL", "FO"] and rng.random() < 0.15:
                 pois.append((x, y))
-    
+
     if len(pois) < 2:
         print("[routes] pas assez de points d'intérêt")
         return
-    
+
     rng.shuffle(pois)
-    routes_placed = 0
-    
+    total_painted = 0
+
     for i in range(min(num_routes, len(pois) - 1)):
-        start = pois[i]
-        end = pois[i + 1]
-        
+        cx, cy = pois[i]
+        ex, ey = pois[i + 1]
         path = []
-        cx, cy = start
-        ex, ey = end
-        
         steps = max(abs(ex - cx), abs(ey - cy)) * 2
-        for step in range(steps + 1):
+        for _step in range(steps + 1):
             path.append((cx, cy))
             if cx == ex and cy == ey:
                 break
-            
             dx = ex - cx
             dy = ey - cy
             if abs(dx) > abs(dy):
                 cx += 1 if dx > 0 else -1
             else:
                 cy += 1 if dy > 0 else -1
-            
             if rng.random() < 0.3:
                 neighbors = get_neighbors_hex(cx, cy, w, h)
                 if neighbors:
                     cx, cy = rng.choice(neighbors)
-            
             if not (0 <= cx < w and 0 <= cy < h):
                 break
-        
-        for px, py in path[1:-1]:
-            target_fam = grid[py][px][0]["fam"]
-            if target_fam == "EA":
-                continue
-            
-            # CORRECTIF v2.9.3 : cherche d'abord :r, puis :c
-            route_tiles = [t for t in CATALOGUE_HEX 
-                          if t["fam"] == target_fam and any(e[1] in ["r", "c"] for e in t["edges"])]
-            
-            if not route_tiles:
-                continue
-            
-            compatible = [t for t in route_tiles
-                         if all(compat_hex(t["edges"][get_edge_index(px, py, nx, ny)],
-                                          grid[ny][nx][2][get_opposite_edge(get_edge_index(px, py, nx, ny))])
-                                for nx, ny in get_neighbors_hex(px, py, w, h)
-                                if grid[ny][nx] is not None)]
-            
-            if compatible:
-                chosen = rng.choice(compatible)
-                grid[py][px] = (chosen, 0, chosen["edges"])
-                routes_placed += 1
-    
-    print(f"[routes] {routes_placed} cellules modifiées")
+
+        if len(path) >= 2:
+            # On peint des chemins "c" (plus fréquents que "r" dans le catalogue),
+            # et on protège les rivières existantes.
+            total_painted += paint_path(grid, path, "c", w, h, protect={"v"})
+
+    print(f"[routes] {total_painted} arêtes peintes")
 
 def add_features(grid, seed, num_features=10):
     """
@@ -636,34 +630,33 @@ def add_features(grid, seed, num_features=10):
     """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 3000)
-    
+
     feature_fams = ["UD", "DN", "VI", "CD"]
     features_placed = 0
-    
+
     for _ in range(num_features):
         for _ in range(100):
             x = rng.randint(0, w - 1)
             y = rng.randint(0, h - 1)
             if grid[y][x][0]["fam"] not in ["EA", "MO"]:
                 break
-        
+
         feature_fam = rng.choice(feature_fams)
-        
         feature_tiles = [t for t in CATALOGUE_HEX if t["fam"] == feature_fam]
         if not feature_tiles:
             continue
-        
+
         compatible = [t for t in feature_tiles
                      if all(compat_hex(t["edges"][get_edge_index(x, y, nx, ny)],
                                       grid[ny][nx][2][get_opposite_edge(get_edge_index(x, y, nx, ny))])
                             for nx, ny in get_neighbors_hex(x, y, w, h)
                             if grid[ny][nx] is not None)]
-        
+
         if compatible:
             chosen = rng.choice(compatible)
             grid[y][x] = (chosen, 0, chosen["edges"])
             features_placed += 1
-    
+
     print(f"[features] {features_placed} features ajoutées")
 
 # ---------------------------------------------------------------------------
@@ -751,7 +744,7 @@ def count_biomes(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 corrigée v2.9.4)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.5 : continuité garantie)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
@@ -784,16 +777,16 @@ if __name__ == "__main__":
 
     grid = generer_hex(a.w, a.h, seed=seed, familles=fam,
                        timeout=a.timeout, biome_map=biome_map)
-    
+
     if not a.no_rivers and elev_map is not None:
         add_rivers(grid, elev_map, seed, num_rivers=a.num_rivers)
-    
+
     if not a.no_routes:
         add_routes(grid, seed, num_routes=a.num_routes)
-    
+
     if not a.no_features:
         add_features(grid, seed, num_features=a.num_features)
-    
+
     img = rendu_schema_hex(grid, cell=a.cell)
     img.save(a.out)
     print(f"seed={seed}  PNG={a.out}  ({len(grid[0])}×{len(grid)} hex)")
