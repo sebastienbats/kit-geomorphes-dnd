@@ -1,29 +1,25 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.7)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.8)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
   - Phase 3 : Post-processing (rivières, routes, features) (v2.9)
   - v2.9.5 : CONTINUITÉ GARANTIE par peinture d'arêtes (paint_path).
-  - v2.9.6 : Les routes n'empruntent plus la mer (skip_fams={"EA"} dans paint_path).
-  - v2.9.7 : REMPLACEMENT DE TUILES + FEATURES INTELLIGENTES pour maximiser la
-    diversité du catalogue. Les tuiles H001/H011/H031… sont remplacées par des
-    variantes avec traversées (H002/H005/H007/H013/H032/H042/H063/H073…) aux
-    endroits appropriés. Les features (VI/DN/UD/CD/MA) sont placées selon le
-    contexte (villages près des rivières, donjons en montagne, cités dans le
-    désert, etc.).
+  - v2.9.6 : Routes n'empruntent plus la mer (skip_fams).
+  - v2.9.7 : Remplacement de tuiles + features intelligentes.
+  - v2.9.8 : CORRECTION du remplacement (terrain de traversée + rotations).
 
-CORRECTIFS v2.9.7 :
-  * replace_tiles_with_traversals() : après paint_path, remplace les tuiles
-    uniformes (H001/H011/H031…) par des variantes avec traversées (H002/H005/
-    H007/H013/H032/H033/H042/H063/H073…) selon le biome et les arêtes peintes.
-  * add_smart_features() : remplace add_features() par une version contextuelle
-    qui place les features selon l'environnement (villages près des rivières,
-    donjons en montagne, cités dans le désert, marais en zone humide, underdark
-    sous les montagnes). 30 features au lieu de 10.
-  * CLI : --no-replace pour désactiver le remplacement, --num-features=30 par
-    défaut.
+CORRECTIFS v2.9.8 :
+  * _trav_terrain(trav, local) : ":v" -> terrain "EA" (la rivière EST de l'eau,
+    quel que soit le biome traversé, cf. H005/H014/H072/H042/H035/H097/H108/H111/H127).
+    ":r/:c/:p/:u/:k" -> terrain local (cf. H007=PL:c, H013=FO:c, H023=DE:c,
+    H033=MO:c, H063=TU:c, H073=JU:c, H043=MA:p, H032=MO:u, H091=DN:k, H002=PL:r).
+  * _set_edge_trav applique _trav_terrain => les arêtes peintes correspondent
+    EXACTEMENT au catalogue (avant, ":v" était posé comme (PL,"v") -> jamais matché).
+  * replace_tiles_with_traversals teste les 6 ROTATIONS de chaque tuile et exige
+    un match EXACT des traversées arête par arête => couvre toutes les orientations
+    (rivière N-S, NE-SW, SE-NW, coudée NE-SE, etc.).
 """
 import random, argparse, os, sys, math, time
 from collections import Counter
@@ -459,13 +455,37 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     )
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.5/v2.9.6 : peinture d'arêtes (continuité garantie)
+# CORRECTIF v2.9.8 : terrain de traversée + peinture d'arêtes
 # ---------------------------------------------------------------------------
+def _trav_terrain(trav, local_terr):
+    """
+    CORRECTIF v2.9.8 : le terrain d'une arête dépend de la traversée.
+    - ":v" (rivière/chenal) -> "EA" : la rivière EST de l'eau, quel que soit le
+      biome traversé (cf. H005/H014/H072/H042/H035/H097/H108/H111/H127 qui ont
+      TOUS "EA:v" ou "MA:v" sur leurs arêtes d'eau).
+    - ":p" (passerelle) -> "MA" : la passerelle est dans le marais (H043).
+    - ":k" (couloir) -> "DN" : couloir de donjon (H091+).
+    - ":r" (route) -> "PL" : routes du catalogue en plaine (H002/H003/H004/H008).
+    - ":c" (chemin) -> terrain local (H007=PL:c, H013=FO:c, H023=DE:c, H033=MO:c,
+      H063=TU:c, H073=JU:c, H101=VI:c, H122=CD:c).
+    - ":u" (col/tunnel) -> terrain local "MO" (H032/H034).
+    """
+    if trav == "v":
+        return "EA"
+    if trav == "p":
+        return "MA"
+    if trav == "k":
+        return "DN"
+    if trav == "r":
+        return "PL"
+    return local_terr
+
 def _set_edge_trav(grid, x, y, edge_idx, trav):
     t, k, e = grid[y][x]
     terr, _ = e[edge_idx]
+    new_terr = _trav_terrain(trav, terr)   # CORRECTIF v2.9.8
     new_e = list(e)
-    new_e[edge_idx] = (terr, trav)
+    new_e[edge_idx] = (new_terr, trav)
     grid[y][x] = (t, k, tuple(new_e))
 
 def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
@@ -499,7 +519,7 @@ def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
     return painted
 
 # ---------------------------------------------------------------------------
-# Phase 3 — Post-processing v2.9.6 (rivières, routes, features)
+# Phase 3 — Post-processing (rivières, routes)
 # ---------------------------------------------------------------------------
 def add_rivers(grid, elev_map, seed, num_rivers=5):
     h = len(grid); w = len(grid[0])
@@ -641,15 +661,13 @@ def add_features(grid, seed, num_features=10):
     print(f"[features] {features_placed} features ajoutées")
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.7 : remplacement de tuiles + features intelligentes
+# CORRECTIF v2.9.8 : remplacement de tuiles avec ROTATIONS + match exact
 # ---------------------------------------------------------------------------
 def replace_tiles_with_traversals(grid, elev_map, seed):
     """
-    Remplace les tuiles par des variantes avec traversées selon le contexte.
-    Après paint_path, les arêtes portent :v/:c/:r mais l'ID de tuile est
-    toujours H001/H011/H031… Cette fonction remplace ces tuiles par des
-    variantes du catalogue (H005/H014/H035/H002/H007/H013/H032/H042/H063/H073…)
-    qui ont les mêmes traversées sur les mêmes arêtes.
+    Remplace les tuiles uniformes (H001/H011/H031…) par des variantes du catalogue
+    (H005/H014/H035/H002/H007/H013/H032/H042/H063/H073…) qui ont EXACTEMENT les
+    mêmes traversées sur les mêmes arêtes, en testant les 6 ROTATIONS.
     """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 4000)
@@ -661,35 +679,35 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
             t, k, e = grid[y][x]
             fam = t["fam"]
 
-            # Compter les arêtes avec traversée
             trav_count = sum(1 for (_, trav) in e if trav)
             if trav_count == 0:
-                continue  # pas de traversée, on garde la tuile
+                continue
 
-            # Trouver des tuiles du même biome avec traversées
-            candidates = [
-                tile for tile in CATALOGUE_HEX
-                if tile["fam"] == fam and has_traversal(tile["edges"])
-            ]
-
+            # Index par famille pour rapidité
+            candidates = [tile for tile in CATALOGUE_HEX
+                          if tile["fam"] == fam and has_traversal(tile["edges"])]
             if not candidates:
                 continue
 
-            # Choisir une tuile compatible (les arêtes peintes doivent matcher)
-            compatible = []
+            found = None
             for tile in candidates:
-                match = True
-                for edge_idx in range(6):
-                    terr, trav = tile["edges"][edge_idx]
-                    if trav and e[edge_idx][1] != trav:
-                        match = False
+                for rot in range(6):
+                    rotated = rot_edges_hex(tile["edges"], rot)
+                    # match EXACT des traversées arête par arête
+                    ok = True
+                    for edge_idx in range(6):
+                        if rotated[edge_idx][1] != e[edge_idx][1]:
+                            ok = False
+                            break
+                    if ok:
+                        found = (tile, rot, rotated)
                         break
-                if match:
-                    compatible.append(tile)
+                if found:
+                    break
 
-            if compatible:
-                chosen = rng.choice(compatible)
-                grid[y][x] = (chosen, 0, chosen["edges"])
+            if found:
+                tile, rot, rotated = found
+                grid[y][x] = (tile, rot, tuple(rotated))
                 replacements += 1
 
     print(f"[replace] {replacements} tuiles remplacées par des variantes avec traversées")
@@ -706,7 +724,6 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 5000)
 
-    # Identifier les cellules avec rivières (arête :v)
     river_cells = set()
     for y in range(h):
         for x in range(w):
@@ -719,7 +736,6 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
     for _ in range(num_features):
         feature_type = rng.choice(["village", "donjon", "cite", "marais", "underdark"])
 
-        # Trouver une cellule appropriée
         placed = False
         for _ in range(200):
             x = rng.randint(0, w - 1)
@@ -738,7 +754,7 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
             elif feature_type == "underdark" and fam == "MO" and elev_map[y][x] > 0.65:
                 break
         else:
-            continue  # pas trouvé de cellule appropriée
+            continue
 
         if feature_type == "village":
             feature_fam = "VI"
@@ -748,7 +764,7 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
             feature_fam = "CD"
         elif feature_type == "marais":
             feature_fam = "MA"
-        else:  # underdark
+        else:
             feature_fam = "UD"
 
         feature_tiles = [t for t in CATALOGUE_HEX if t["fam"] == feature_fam]
@@ -851,7 +867,6 @@ def count_biomes(grid):
     return dict(c.most_common())
 
 def count_unique_tiles(grid):
-    """Compte le nombre de tuiles uniques (par ID) utilisées dans la grille."""
     c = Counter(grid[y][x][0]["id"] for y in range(len(grid)) for x in range(len(grid[0])))
     return dict(c.most_common())
 
@@ -859,7 +874,7 @@ def count_unique_tiles(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.7 : diversité maximale)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.8 : diversité complète)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
@@ -900,11 +915,9 @@ if __name__ == "__main__":
     if not a.no_routes:
         add_routes(grid, seed, num_routes=a.num_routes)
 
-    # CORRECTIF v2.9.7 : remplacement de tuiles pour diversité
     if not a.no_replace and elev_map is not None:
         replace_tiles_with_traversals(grid, elev_map, seed)
 
-    # CORRECTIF v2.9.7 : features intelligentes (remplace add_features)
     if not a.no_features and elev_map is not None:
         add_smart_features(grid, elev_map, seed, num_features=a.num_features)
     elif not a.no_features:
