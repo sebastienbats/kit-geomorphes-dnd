@@ -1,42 +1,39 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 1)
-Catalogue de tuiles hexagonales (ID, famille, codes 6 arêtes, source planche),
-standard de connexion hexagonal (6 directions : N/NE/SE/S/SW/NW),
-génération backtracking+MRV sur grille hexagonale,
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 1 enrichie)
+Catalogue complet de tuiles hexagonales (6 arêtes : N/NE/SE/S/SW/NW),
+matrice de raccord hexagonale, génération backtracking+MRV,
 rendus schématique/images hexagonaux.
 
 Ce module COEXISTE avec generateur_geomorphes.py (carré) pendant la transition.
 """
-import random, argparse, os, sys
+import random, argparse, os, sys, math
 
 # ---------------------------------------------------------------------------
-# CORRECTIF Phase 1 : Système hexagonal complet
+# Système hexagonal complet
 # ---------------------------------------------------------------------------
 
 # Directions hexagonales (offset coordinates, pointy-top)
-# N, NE, SE, S, SW, NW
+# Ordre : N=0, NE=1, SE=2, S=3, SW=4, NW=5
 DIRECTIONS_HEX = ["N", "NE", "SE", "S", "SW", "NW"]
 
-# Terrains (identiques au système carré)
+# Terrains
 TERRAINS = {
     "PL": "plaine", "FO": "forêt", "DE": "désert", "MO": "montagne",
     "MA": "marais", "EA": "eau", "TU": "toundra/neige", "JU": "jungle",
     "UD": "underdark", "DN": "donjon", "VI": "village/ville", "CD": "cité désertique"
 }
 
-# Traversées (identiques)
+# Traversées
 TRAVERSEES = {
     None: "—", "r": "route", "c": "chemin/piste", "v": "rivière/chenal",
     "p": "passerelle", "u": "col/tunnel", "k": "couloir"
 }
 
-# Matrice de raccord hexagonale (6 directions)
-# Chaque terrain liste les terrains compatibles sur ses 6 arêtes
+# Matrice de raccord hexagonale
 MATRICE_HEX = {t: set() for t in TERRAINS}
 
 def _allow_hex(a, *bs):
-    """Déclare que le terrain `a` est compatible avec les terrains `bs`."""
     for b in bs:
         MATRICE_HEX[a].add(b)
         MATRICE_HEX[b].add(a)
@@ -56,84 +53,234 @@ _allow_hex("VI", "VI")
 _allow_hex("CD", "CD")
 
 def parse_edge_hex(s):
-    """Parse une arête hexagonale : 'PL:r' -> ('PL', 'r')"""
     if ":" in s:
         t, x = s.split(":")
         return (t, x)
     return (s, None)
 
 def compat_hex(e1, e2):
-    """
-    Deux arêtes hexagonales sont compatibles si :
-    1. Traversées égales (une route continue une route)
-    2. Paire de terrains autorisée par la matrice hexagonale
-    """
     return e1[1] == e2[1] and e2[0] in MATRICE_HEX[e1[0]]
 
 def rot_edges_hex(edges, k):
-    """
-    Rotation horaire k*60° sur 6 arêtes :
-    (N, NE, SE, S, SW, NW) -> (NW, N, NE, SE, S, SW)
-    """
+    """Rotation horaire k*60° sur 6 arêtes."""
     for _ in range(k % 6):
         N, NE, SE, S, SW, NW = edges
         edges = (NW, N, NE, SE, S, SW)
     return edges
 
 # ---------------------------------------------------------------------------
-# Catalogue de tuiles hexagonales (exemple : 6 arêtes)
+# Catalogue hexagonal complet
 # ---------------------------------------------------------------------------
 def T_hex(tid, nom, fam, src, desc, N, NE, SE, S, SW, NW):
-    """Crée une tuile hexagonale avec 6 arêtes."""
     return {
         "id": tid, "nom": nom, "fam": fam, "src": src, "desc": desc,
         "edges": tuple(parse_edge_hex(s) for s in (N, NE, SE, S, SW, NW))
     }
 
-# Exemple de catalogue hexagonal (à enrichir)
 CATALOGUE_HEX = [
-    # Plaines
-    T_hex("H001", "plaine_hex", "PL", (1, 0, 0), "prairie herbeuse (hex)",
+    # ========================================================================
+    # PLAINES (PL)
+    # ========================================================================
+    T_hex("H001", "plaine_uniforme", "PL", (1, 0, 0), "prairie herbeuse uniforme",
           "PL", "PL", "PL", "PL", "PL", "PL"),
-    T_hex("H002", "foret_hex", "FO", (1, 0, 1), "bois feuillu (hex)",
-          "FO", "FO", "FO", "FO", "FO", "FO"),
-    T_hex("H003", "lac_hex", "PL", (1, 0, 2), "lac central (hex)",
-          "PL", "EA", "EA", "PL", "EA", "EA"),
-    # Montagnes
-    T_hex("H004", "montagne_hex", "MO", (1, 0, 3), "pics rocheux (hex)",
-          "MO", "MO", "MO", "MO", "MO", "MO"),
-    # Eau
-    T_hex("H005", "mer_hex", "EA", (1, 0, 4), "mer ouverte (hex)",
-          "EA", "EA", "EA", "EA", "EA", "EA"),
-    # Routes
-    T_hex("H101", "route_hex", "PL", (2, 0, 0), "route N-S (hex)",
+    T_hex("H002", "plaine_route_NS", "PL", (1, 0, 1), "route N-S traversant",
           "PL:r", "PL", "PL", "PL:r", "PL", "PL"),
-    T_hex("H102", "carrefour_hex", "PL", (2, 0, 1), "carrefour 6 voies (hex)",
-          "PL:r", "PL:r", "PL:r", "PL:r", "PL:r", "PL:r"),
-    # Rivières
-    T_hex("H103", "riviere_hex", "PL", (2, 0, 2), "rivière N-S (hex)",
+    T_hex("H003", "plaine_route_NE_SW", "PL", (1, 0, 2), "route NE-SW",
+          "PL", "PL:r", "PL", "PL", "PL:r", "PL"),
+    T_hex("H004", "plaine_carrefour", "PL", (1, 0, 3), "carrefour 3 routes",
+          "PL:r", "PL:r", "PL", "PL:r", "PL", "PL"),
+    T_hex("H005", "plaine_riviere_NS", "PL", (1, 0, 4), "rivière N-S",
           "EA:v", "PL", "PL", "EA:v", "PL", "PL"),
-    # Villages
-    T_hex("H201", "village_hex", "VI", (8, 0, 0), "village central (hex)",
-          "VI:c", "VI", "VI", "VI:c", "VI", "VI"),
-    # Donjons
-    T_hex("H301", "donjon_hex", "DN", (3, 0, 0), "salle hexagonale (hex)",
+    T_hex("H006", "plaine_riviere_courbe", "PL", (1, 0, 5), "rivière coudée NE-S",
+          "PL", "EA:v", "EA:v", "PL", "PL", "PL"),
+    T_hex("H007", "plaine_chemin", "PL", (1, 1, 0), "chemin de terre N-S",
+          "PL:c", "PL", "PL", "PL:c", "PL", "PL"),
+    T_hex("H008", "plaine_pont", "PL", (1, 1, 1), "pont sur rivière",
+          "EA:v", "PL:r", "PL", "EA:v", "PL:r", "PL"),
+    
+    # ========================================================================
+    # FORÊTS (FO)
+    # ========================================================================
+    T_hex("H011", "foret_dense", "FO", (1, 1, 2), "forêt dense uniforme",
+          "FO", "FO", "FO", "FO", "FO", "FO"),
+    T_hex("H012", "foret_clairiere", "FO", (1, 1, 3), "clairière centrale",
+          "FO", "PL", "FO", "FO", "PL", "FO"),
+    T_hex("H013", "foret_chemin", "FO", (1, 1, 4), "chemin forestier N-S",
+          "FO:c", "FO", "FO", "FO:c", "FO", "FO"),
+    T_hex("H014", "foret_riviere", "FO", (1, 1, 5), "rivière en forêt",
+          "EA:v", "FO", "FO", "EA:v", "FO", "FO"),
+    T_hex("H015", "foret_ruines", "FO", (1, 2, 0), "ruines anciennes",
+          "FO", "FO", "DN", "FO", "FO", "FO"),
+    
+    # ========================================================================
+    # DÉSERT (DE)
+    # ========================================================================
+    T_hex("H021", "desert_dunes", "DE", (1, 2, 1), "dunes de sable",
+          "DE", "DE", "DE", "DE", "DE", "DE"),
+    T_hex("H022", "desert_oasis", "DE", (1, 2, 2), "oasis avec palmiers",
+          "DE", "EA", "DE", "DE", "EA", "DE"),
+    T_hex("H023", "desert_caravane", "DE", (1, 2, 3), "piste caravanière N-S",
+          "DE:c", "DE", "DE", "DE:c", "DE", "DE"),
+    T_hex("H024", "desert_ruines", "DE", (1, 2, 4), "ruines ensablées",
+          "DE", "DE", "CD", "DE", "DE", "DE"),
+    
+    # ========================================================================
+    # MONTAGNES (MO)
+    # ========================================================================
+    T_hex("H031", "montagne_pic", "MO", (1, 2, 5), "pic rocheux",
+          "MO", "MO", "MO", "MO", "MO", "MO"),
+    T_hex("H032", "montagne_col", "MO", (1, 3, 0), "col de montagne N-S",
+          "MO:u", "MO", "MO", "MO:u", "MO", "MO"),
+    T_hex("H033", "montagne_crete", "MO", (1, 3, 1), "chemin de crête",
+          "MO:c", "MO", "MO", "MO:c", "MO", "MO"),
+    T_hex("H034", "montagne_tunnel", "MO", (1, 3, 2), "tunnel N-S",
+          "MO:u", "MO", "MO", "MO:u", "MO", "MO"),
+    T_hex("H035", "montagne_cascade", "MO", (1, 3, 3), "cascade N-S",
+          "EA:v", "MO", "MO", "EA:v", "MO", "MO"),
+    T_hex("H036", "montagne_lac", "MO", (1, 3, 4), "lac de montagne",
+          "MO", "EA", "MO", "MO", "EA", "MO"),
+    
+    # ========================================================================
+    # MARAIS (MA)
+    # ========================================================================
+    T_hex("H041", "marais_uniforme", "MA", (1, 3, 5), "marais à roseaux",
+          "MA", "MA", "MA", "MA", "MA", "MA"),
+    T_hex("H042", "marais_chenal", "MA", (1, 4, 0), "chenal N-S",
+          "MA:v", "MA", "MA", "MA:v", "MA", "MA"),
+    T_hex("H043", "marais_passerelle", "MA", (1, 4, 1), "passerelle de bois",
+          "MA:p", "MA", "MA", "MA:p", "MA", "MA"),
+    T_hex("H044", "marais_cabane", "MA", (1, 4, 2), "cabane sur pilotis",
+          "MA", "MA", "MA", "MA", "MA", "MA"),
+    
+    # ========================================================================
+    # EAU (EA)
+    # ========================================================================
+    T_hex("H051", "mer_ouverte", "EA", (1, 4, 3), "mer ouverte",
+          "EA", "EA", "EA", "EA", "EA", "EA"),
+    T_hex("H052", "cote_plage", "EA", (1, 4, 4), "plage diagonale",
+          "EA", "EA", "PL", "EA", "PL", "PL"),
+    T_hex("H053", "cote_falaise", "EA", (1, 4, 5), "falaise sur mer",
+          "MO", "EA", "EA", "MO", "EA", "EA"),
+    T_hex("H054", "ile", "EA", (1, 5, 0), "île avec palmier",
+          "EA", "EA", "EA", "EA", "EA", "EA"),
+    T_hex("H055", "port", "EA", (1, 5, 1), "port avec ponton",
+          "EA", "EA", "PL", "EA", "PL", "EA"),
+    T_hex("H056", "recif", "EA", (1, 5, 2), "récif corallien",
+          "EA", "EA", "EA", "EA", "EA", "EA"),
+    
+    # ========================================================================
+    # TOUNDRA/NEIGE (TU)
+    # ========================================================================
+    T_hex("H061", "neige_champ", "TU", (1, 5, 3), "champ de neige",
+          "TU", "TU", "TU", "TU", "TU", "TU"),
+    T_hex("H062", "neige_sapins", "TU", (1, 5, 4), "sapins enneigés",
+          "TU", "TU", "TU", "TU", "TU", "TU"),
+    T_hex("H063", "neige_piste", "TU", (1, 5, 5), "piste à traces N-S",
+          "TU:c", "TU", "TU", "TU:c", "TU", "TU"),
+    T_hex("H064", "neige_igloo", "TU", (1, 6, 0), "camp d'igloos",
+          "TU", "TU", "TU", "TU", "TU", "TU"),
+    T_hex("H065", "neige_grotte", "TU", (1, 6, 1), "grotte de glace",
+          "TU", "TU", "TU", "TU", "TU", "TU"),
+    
+    # ========================================================================
+    # JUNGLE (JU)
+    # ========================================================================
+    T_hex("H071", "jungle_canopee", "JU", (1, 6, 2), "canopée dense",
+          "JU", "JU", "JU", "JU", "JU", "JU"),
+    T_hex("H072", "jungle_riviere", "JU", (1, 6, 3), "rivière de jungle",
+          "EA:v", "JU", "JU", "EA:v", "JU", "JU"),
+    T_hex("H073", "jungle_piste", "JU", (1, 6, 4), "piste aux contreforts",
+          "JU:c", "JU", "JU", "JU:c", "JU", "JU"),
+    T_hex("H074", "jungle_pyramide", "JU", (1, 6, 5), "pyramide-temple",
+          "JU", "JU", "JU", "JU", "JU", "JU"),
+    T_hex("H075", "jungle_mangrove", "JU", (1, 7, 0), "mangrove sur eau",
+          "JU", "EA", "EA", "JU", "EA", "EA"),
+    T_hex("H076", "jungle_pont_singe", "JU", (1, 7, 1), "pont de singe N-S",
+          "JU:c", "JU", "JU", "JU:c", "JU", "JU"),
+    
+    # ========================================================================
+    # UNDERDARK (UD)
+    # ========================================================================
+    T_hex("H081", "underdark_caverne", "UD", (1, 7, 2), "caverne sombre",
+          "UD", "UD", "UD", "UD", "UD", "UD"),
+    T_hex("H082", "underdark_champignons", "UD", (1, 7, 3), "champignons lumineux",
+          "UD", "UD", "UD", "UD", "UD", "UD"),
+    T_hex("H083", "underdark_cristaux", "UD", (1, 7, 4), "cristaux brillants",
+          "UD", "UD", "UD", "UD", "UD", "UD"),
+    T_hex("H084", "underdark_magma", "UD", (1, 7, 5), "lac de magma",
+          "UD", "UD", "UD", "UD", "UD", "UD"),
+    
+    # ========================================================================
+    # DONJONS (DN)
+    # ========================================================================
+    T_hex("H091", "donjon_couloir_NS", "DN", (1, 8, 0), "couloir N-S",
           "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
+    T_hex("H092", "donjon_couloir_courbe", "DN", (1, 8, 1), "couloir coudé",
+          "DN:k", "DN:k", "DN", "DN", "DN", "DN"),
+    T_hex("H093", "donjon_porte", "DN", (1, 8, 2), "porte fermée N-S",
+          "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
+    T_hex("H094", "donjon_salle", "DN", (1, 8, 3), "salle à portes N-S",
+          "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
+    T_hex("H095", "donjon_escalier", "DN", (1, 8, 4), "escalier descendant",
+          "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
+    T_hex("H096", "donjon_crypte", "DN", (1, 8, 5), "crypte au sarcophage",
+          "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
+    T_hex("H097", "donjon_riviere_sout", "DN", (1, 9, 0), "rivière souterraine",
+          "DN:v", "DN", "DN", "DN:v", "DN", "DN"),
+    
+    # ========================================================================
+    # VILLAGES/VILLES (VI)
+    # ========================================================================
+    T_hex("H101", "village_ruelle", "VI", (1, 9, 1), "ruelle entre chaumières",
+          "VI:c", "VI", "VI", "VI:c", "VI", "VI"),
+    T_hex("H102", "village_voie_courbe", "VI", (1, 9, 2), "voie courbe",
+          "VI:c", "VI:c", "VI", "VI", "VI", "VI"),
+    T_hex("H103", "village_carrefour", "VI", (1, 9, 3), "carrefour au puits",
+          "VI:c", "VI:c", "VI:c", "VI:c", "VI", "VI"),
+    T_hex("H104", "village_marche", "VI", (1, 9, 4), "place de marché",
+          "VI:c", "VI:c", "VI:c", "VI:c", "VI:c", "VI:c"),
+    T_hex("H105", "village_chapelle", "VI", (1, 9, 5), "chapelle",
+          "VI:c", "VI", "VI", "VI:c", "VI", "VI"),
+    T_hex("H106", "village_paturage", "VI", (1, 10, 0), "pâturage à moutons",
+          "VI", "VI", "VI", "VI", "VI", "VI"),
+    T_hex("H107", "village_palissade", "VI", (1, 10, 1), "palissade + portail",
+          "VI:c", "VI", "VI", "VI:c", "VI", "VI"),
+    T_hex("H108", "village_moulin", "VI", (1, 10, 2), "moulin sur ruisseau",
+          "VI:c", "EA:v", "VI", "VI:c", "EA:v", "VI"),
+    T_hex("H109", "ville_rue_pavee", "VI", (1, 10, 3), "rue pavée N-S",
+          "VI:r", "VI", "VI", "VI:r", "VI", "VI"),
+    T_hex("H110", "ville_carrefour", "VI", (1, 10, 4), "carrefour pavé",
+          "VI:r", "VI:r", "VI:r", "VI:r", "VI", "VI"),
+    T_hex("H111", "ville_canal", "VI", (1, 10, 5), "canal + pont",
+          "VI:r", "EA:v", "VI", "VI:r", "EA:v", "VI"),
+    T_hex("H112", "ville_porte", "VI", (1, 11, 0), "porte de rempart",
+          "VI:r", "VI", "VI", "VI:r", "VI", "VI"),
+    
+    # ========================================================================
+    # CITÉS DÉSERTIQUES (CD)
+    # ========================================================================
+    T_hex("H121", "cite_kasbah", "CD", (1, 11, 1), "kasbah crénelée",
+          "CD", "CD", "CD", "CD", "CD", "CD"),
+    T_hex("H122", "cite_bazar", "CD", (1, 11, 2), "bazar aux auvents",
+          "CD:c", "CD:c", "CD:c", "CD:c", "CD", "CD"),
+    T_hex("H123", "cite_porte", "CD", (1, 11, 3), "porte monumentale",
+          "CD:c", "CD", "CD", "CD:c", "CD", "CD"),
+    T_hex("H124", "cite_caravanserail", "CD", (1, 11, 4), "caravansérail",
+          "CD:c", "CD", "CD", "CD:c", "CD", "CD"),
+    T_hex("H125", "cite_ruelles", "CD", (1, 11, 5), "ruelles ocre N-S",
+          "CD:c", "CD", "CD", "CD:c", "CD", "CD"),
+    T_hex("H126", "cite_fontaine", "CD", (1, 12, 0), "place à fontaine",
+          "CD:c", "CD:c", "CD:c", "CD:c", "CD:c", "CD:c"),
+    T_hex("H127", "cite_rigoles", "CD", (1, 12, 1), "rigoles d'irrigation",
+          "CD:c", "EA:v", "CD", "CD:c", "EA:v", "CD"),
 ]
 
 # ---------------------------------------------------------------------------
-# Génération hexagonale — backtracking + MRV sur grille hexagonale
+# Génération hexagonale — backtracking + MRV
 # ---------------------------------------------------------------------------
 
-# Offset coordinates (pointy-top) :
-# - Lignes paires (y%2==0) : x normal
-# - Lignes impaires (y%2==1) : x décalé de +0.5
-# Voisins d'une cellule (x, y) :
-# - y%2==0 : (x-1,y-1), (x,y-1), (x+1,y), (x,y+1), (x-1,y+1), (x-1,y)
-# - y%2==1 : (x,y-1), (x+1,y-1), (x+1,y), (x+1,y+1), (x,y+1), (x-1,y)
-
 def get_neighbors_hex(x, y, w, h):
-    """Retourne les 6 voisins d'une cellule hexagonale (x, y) dans une grille w×h."""
+    """Retourne les 6 voisins d'une cellule hexagonale (x, y)."""
     if y % 2 == 0:
         neighbors = [
             (x - 1, y - 1), (x, y - 1),
@@ -149,34 +296,28 @@ def get_neighbors_hex(x, y, w, h):
     return [(nx, ny) for nx, ny in neighbors if 0 <= nx < w and 0 <= ny < h]
 
 def get_edge_index(x, y, nx, ny):
-    """
-    Retourne l'index de l'arête (0-5) entre (x,y) et son voisin (nx,ny).
-    Ordre : N=0, NE=1, SE=2, S=3, SW=4, NW=5
-    """
+    """Retourne l'index de l'arête (0-5) entre (x,y) et (nx,ny)."""
     dx, dy = nx - x, ny - y
     if y % 2 == 0:
-        # Ligne paire
-        if dy == -1 and dx == -1: return 0  # N (NW en offset)
-        if dy == -1 and dx == 0: return 1   # NE
-        if dy == 0 and dx == 1: return 2    # E (SE en offset)
-        if dy == 1 and dx == 0: return 3    # S
-        if dy == 1 and dx == -1: return 4   # SW
-        if dy == 0 and dx == -1: return 5   # W (NW en offset)
+        if dy == -1 and dx == -1: return 0
+        if dy == -1 and dx == 0: return 1
+        if dy == 0 and dx == 1: return 2
+        if dy == 1 and dx == 0: return 3
+        if dy == 1 and dx == -1: return 4
+        if dy == 0 and dx == -1: return 5
     else:
-        # Ligne impaire
-        if dy == -1 and dx == 0: return 0   # N
-        if dy == -1 and dx == 1: return 1   # NE
-        if dy == 0 and dx == 1: return 2    # E
-        if dy == 1 and dx == 1: return 3    # SE
-        if dy == 1 and dx == 0: return 4    # S
-        if dy == 0 and dx == -1: return 5   # W
+        if dy == -1 and dx == 0: return 0
+        if dy == -1 and dx == 1: return 1
+        if dy == 0 and dx == 1: return 2
+        if dy == 1 and dx == 1: return 3
+        if dy == 1 and dx == 0: return 4
+        if dy == 0 and dx == -1: return 5
+    return -1
 
 def get_opposite_edge(edge_idx):
-    """Retourne l'index de l'arête opposée (0↔3, 1↔4, 2↔5)."""
     return (edge_idx + 3) % 6
 
 class BacktrackLimitHex(Exception):
-    """Levée quand le backtracking hexagonal dépasse MAX_ITER."""
     pass
 
 MAX_ITER_HEX = 200_000
@@ -186,8 +327,6 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 max_retries=MAX_RETRIES_HEX, max_iter=MAX_ITER_HEX):
     """
     Génère une grille hexagonale w×h (backtracking + MRV) avec 6 arêtes par tuile.
-    
-    Retourne la grille (list[list[(tuile, k, edges)]]).
     """
     pool = [t for t in CATALOGUE_HEX if not familles or t["fam"] in familles]
     if not pool:
@@ -209,7 +348,7 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
         def candidats(x, y):
             out = []
             for v in variants:
-                e = v[2]  # 6 arêtes
+                e = v[2]
                 valid = True
                 for nx, ny in get_neighbors_hex(x, y, w, h):
                     if grid[ny][nx] is not None:
@@ -287,14 +426,12 @@ CROSS_COL = {
 CROSS_WID = {"r": 7, "c": 4, "v": 6, "p": 5, "u": 6, "k": 6}
 
 def hex_corner(cx, cy, r, i):
-    """Retourne le i-ème sommet d'un hexagone pointy-top."""
     angle_deg = 60 * i - 30
     angle_rad = math.pi / 180 * angle_deg
     return (cx + r * math.cos(angle_rad), cy + r * math.sin(angle_rad))
 
 def rendu_schema_hex(grid, cell=72):
     """Rendu schématique d'une grille hexagonale."""
-    import math
     h = len(grid)
     w = len(grid[0])
     r = cell // 2
@@ -335,19 +472,21 @@ def rendu_schema_hex(grid, cell=72):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 1)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 1 enrichie)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--cell", type=int, default=72)
     ap.add_argument("--out", default="carte_hex.png")
+    ap.add_argument("--familles", default=None, help="ex : PL,FO,DE,MO,MA,EA,TU,JU,UD,DN,VI,CD")
     a = ap.parse_args()
     
     if Image is None:
         sys.exit("Pillow requis : pip install pillow")
     
     seed = a.seed if a.seed is not None else random.randrange(10 ** 6)
-    grid = generer_hex(a.w, a.h, seed=seed)
+    fam = a.familles.split(",") if a.familles else None
+    grid = generer_hex(a.w, a.h, seed=seed, familles=fam)
     img = rendu_schema_hex(grid, cell=a.cell)
     img.save(a.out)
-    print(f"seed={seed}  PNG={a.out}")
+    print(f"seed={seed}  PNG={a.out}  ({len(grid[0])}×{len(grid)} hex)")
