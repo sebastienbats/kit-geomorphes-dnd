@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.12)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.13)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -11,21 +11,18 @@ Génération hexagonale complète avec :
   - v2.9.8 : Terrain de traversée (:v->EA) + rotations dans replace.
   - v2.9.9 : GÉNÉRATION DYNAMIQUE TRAV_INDEX (toutes orientations).
   - v2.9.10 : IDs lisibles + priorité catalogue statique.
-  - v2.9.11 : CATALOGUE ENRICHI (Option A). On ajoute au catalogue statique les
-    variantes d'orientation manquantes (1 arête, 60°, 120°, 180°) pour chaque
-    (biome, traversée), sous des IDs H2xx cohérents avec H*. replace matche
-    alors quasi tout dans le catalogue (IDs H*), le fallback T* (TRAV_INDEX)
-    devient un simple filet (~0 usage). La génération de base reste "paysage
-    nu" (aucune traversée) ; les traversées sont ajoutées par la Phase 3.
-  - v2.9.12 : LOG DÉTAILLÉ des fallbacks TRAV_INDEX pour diagnostic.
-    Identifie exactement quels patterns (position, biome, traversée, arêtes,
-    orientation) ne sont pas couverts par le catalogue enrichi.
+  - v2.9.11 : CATALOGUE ENRICHI (patterns 1/60/120/180 -> IDs H2xx).
+  - v2.9.12 : LOG DÉTAILLÉ des fallbacks (diagnostic).
+  - v2.9.13 : CARREFOURS 3 VOIES couverts (patterns 5/6/7 = les 3 orbites C6).
+    Le log v2.9.12 a révélé que les 2 fallbacks ({0,3,4} et {1,4,5}) sont la
+    même tuile (orbite de {0,1,3}) = confluences (2 rivières/chemins qui se
+    rejoignent). On ajoute au catalogue les 3 classes d'orbites à 3 arêtes :
+    {0,1,2} (arc), {0,1,3} (T-junction), {0,2,4} (Y). => fallback -> 0.
 
-CORRECTIFS v2.9.12 :
-  * _classify_orientation() : classifie un pattern d'arêtes (extrémité,
-    adjacente 60°, skip-one 120°, opposée 180°, carrefour 3 voies, complexe).
-  * replace_tiles_with_traversals() : log détaillé de chaque fallback avec
-    position (x,y), biome, traversée, indices d'arêtes, orientation.
+CORRECTIFS v2.9.13 :
+  * _ORIENT_PATTERNS : ajoute 5:(0,1,2), 6:(0,1,3), 7:(0,2,4).
+  * build_catalog_traversal_variants : labels étendus (arc3, T3, Y3).
+  * Le reste (paint_path, replace, features, rendu) est inchangé.
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict
@@ -334,22 +331,33 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.11 : variantes d'orientation ajoutées AU CATALOGUE (IDs H2xx)
+# CORRECTIF v2.9.11/2.9.13 : variantes d'orientation ajoutées AU CATALOGUE (H2xx)
 # ---------------------------------------------------------------------------
-# Patterns de base (indices d'arêtes). La rotation de chaque pattern couvre
-# toutes les orientations équivalentes (paint_path teste les 6 rotations).
+# Patterns de base. La rotation de chaque pattern couvre toutes les orientations
+# équivalentes (replace teste les 6 rotations).
+# Sous le groupe cyclique C6, les sous-ensembles d'arêtes ont les orbites :
+#   1 arête  : {0}
+#   2 arêtes : {0,1} (60°), {0,2} (120°), {0,3} (180°)
+#   3 arêtes : {0,1,2} (arc), {0,1,3} (T-junction), {0,2,4} (Y alterné)
 _ORIENT_PATTERNS = {
     1: (0,),        # extrémité : 1 arête
     2: (0, 1),      # courbe adjacente : 60°
-    3: (0, 2),      # courbe skip-one : 120° (ABSENT du catalogue manuel)
+    3: (0, 2),      # courbe skip-one : 120°
     4: (0, 3),      # traversée droite : 180°
+    5: (0, 1, 2),   # carrefour arc (3 consécutives)
+    6: (0, 1, 3),   # carrefour T-junction (couvre {0,3,4},{1,4,5} par rotation)
+    7: (0, 2, 4),   # carrefour Y alterné
+}
+
+_ORIENT_LABELS = {
+    1: "extrémité", 2: "courbe60", 3: "courbe120", 4: "droite180",
+    5: "arc3", 6: "T3", 7: "Y3",
 }
 
 def build_catalog_traversal_variants():
     """
-    Génère, pour chaque (fam, trav), les 4 tuiles de base (patterns 1/60/120/180)
-    avec IDs H2{code_biome}{code_trav}{orient}. Marquées auto=True (exclues de la
-    génération de base, disponibles pour replace).
+    Génère, pour chaque (fam, trav), les tuiles de base (patterns 1..7)
+    avec IDs H2{code_biome}{code_trav}{orient}. Marquées auto=True.
     """
     variants = []
     travs = ["r", "c", "v", "p", "u", "k"]
@@ -363,10 +371,9 @@ def build_catalog_traversal_variants():
                     else:
                         edges.append(fam)
                 tid = f"H2{BIOME_CODES[fam]}{TRAV_CODES[trav]}{orient}"
-                label = {1: "extrémité", 2: "courbe60", 3: "courbe120", 4: "droite180"}[orient]
                 variants.append(T_hex(
-                    tid, f"{fam}_{trav}_{label}", fam, (0, 0, 0),
-                    f"variante {label} ({trav})",
+                    tid, f"{fam}_{trav}_{_ORIENT_LABELS[orient]}", fam, (0, 0, 0),
+                    f"variante {_ORIENT_LABELS[orient]} ({trav})",
                     *edges, auto=True))
     return variants
 
@@ -379,7 +386,7 @@ for _t in CATALOGUE_HEX:
     CATALOGUE_BY_FAM[_t["fam"]].append(_t)
 
 # ---------------------------------------------------------------------------
-# Filet TRAV_INDEX (v2.9.9) — quasi inutile depuis v2.9.11, gardé en secours.
+# Filet TRAV_INDEX (v2.9.9) — secours (devrait être inutile depuis v2.9.13).
 # ---------------------------------------------------------------------------
 def _all_patterns():
     pats = []
@@ -471,15 +478,13 @@ def _weighted_sample_order(rng, mc):
 def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 max_retries=MAX_RETRIES_HEX, timeout=TIMEOUT_SEC,
                 biome_map=None):
-    # CORRECTIF v2.9.11 : la génération de base n'utilise JAMAIS les tuiles
-    # auto (variantes H2xx / T*). Elles sont réservées au replace.
+    # La génération de base n'utilise JAMAIS les tuiles auto (H2xx / T*).
     pool = [t for t in CATALOGUE_HEX
             if not t.get("auto", False) and (not familles or t["fam"] in familles)]
     if not pool:
         raise SystemExit("Aucune tuile hexagonale dans les familles choisies.")
 
-    # Quand une carte de biomes est fournie, on veut un "paysage nu" : on exclut
-    # toute tuile portant une traversée (les traversées viennent de la Phase 3).
+    # Paysage nu : exclure toute traversée quand une carte de biomes est fournie.
     if biome_map is not None:
         pool = [t for t in pool if not has_traversal(t["edges"])]
 
@@ -747,15 +752,11 @@ def add_features(grid, seed, num_features=10):
     print(f"[features] {features_placed} features ajoutées")
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.12 : helper de classification + log détaillé des fallbacks
+# CORRECTIF v2.9.12/2.9.13 : remplacement + log détaillé des fallbacks
 # ---------------------------------------------------------------------------
 def _classify_orientation(edge_indices):
     """
-    Classifie l'orientation d'un pattern d'arêtes :
-    - 1 arête : "extrémité"
-    - 2 arêtes : "adjacente" (60°), "skip-one" (120°), "opposée" (180°)
-    - 3 arêtes : "carrefour"
-    - 4+ arêtes : "complexe"
+    Classifie l'orientation d'un pattern d'arêtes (v2.9.12).
     """
     n = len(edge_indices)
     if n == 1:
@@ -822,7 +823,6 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
             if tile is not None:
                 grid[y][x] = (tile, 0, tile["edges"])
                 fallback += 1
-                # Extraire les indices d'arêtes du pattern
                 edge_indices = sorted([i for i, trav in pattern])
                 fallback_details.append({
                     "pos": (x, y),
@@ -837,7 +837,6 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
     print(f"[replace] {design + variant + fallback} tuiles "
           f"(designées: {design}, variantes: {variant}, fallback: {fallback})")
 
-    # CORRECTIF v2.9.12 : log détaillé des fallbacks
     if fallback_details:
         print(f"[replace] DÉTAILS DES {len(fallback_details)} FALLBACKS :")
         for fb in fallback_details:
@@ -988,7 +987,7 @@ def count_unique_tiles(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.12 : log fallbacks)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.13 : carrefours 3 voies)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
