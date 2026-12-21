@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.5)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.6)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
   - Phase 3 : Post-processing (rivières, routes, features) (v2.9)
-  - v2.9.1 : Whittaker avec élévation (MO), compat_hex lâche, routes simplifiées.
-  - v2.9.2 : Rivières robustes (seuil 0.60, chemins longs, contraintes assouplies).
-  - v2.9.3 : Rivières avec tolérance remontée, routes avec chemins :c, features densifiées.
-  - v2.9.4 : CORRECTION BUG IndexError dans add_rivers (indices inversés elev_map).
   - v2.9.5 : CONTINUITÉ GARANTIE par peinture d'arêtes (paint_path).
-    Le remplacement de tuile (H005/H002) échouait dès que le chemin tournait, car le
-    catalogue ne couvre que N-S / NE-SW. Solution : on ÉDITE les arêtes des tuiles en
-    place pour y poser la traversée (":v"/":r"), des DEUX côtés de chaque segment.
-    Comme compat_hex est lâche, cela ne casse jamais la compatibilité terrain, et le
-    rendu (strict) dessine des lignes CONTINUES. C'est l'approche Watabou/Hex-Map.
+  - v2.9.6 : Les routes n'empruntent plus la mer (skip_fams={"EA"} dans paint_path).
+    Ponts route/rivière natifs (arêtes distinctes, protect={"v"}).
 
-CORRECTIF v2.9.5 :
-  * Nouvelle fonction paint_path(grid, path, trav, w, h, protect) : pose `trav` sur
-    les arêtes d'entrée/sortie de chaque cellule du chemin (des deux côtés d'un segment).
-  * add_rivers / add_routes : utilisent paint_path au lieu du remplacement de tuile.
-  * add_routes protège les rivières (protect={"v"}) pour ne pas les écraser.
-  * Les extrémités (source/embouchure, début/fin de route) reçoivent 1 seule arête.
+CORRECTIF v2.9.6 :
+  * paint_path(..., skip_fams=None) : ne peint PAS la traversée sur les cellules
+    dont la famille est dans skip_fams (ex: routes sur eau -> trou réaliste).
+  * add_routes : skip_fams={"EA"} -> aucune route sur un hex de mer.
+  * add_rivers : inchangé (l'embouchure doit rester peinte sur EA).
 """
 import random, argparse, os, sys, math, time
 from collections import Counter
@@ -73,7 +65,6 @@ def parse_edge_hex(s):
     return (s, None)
 
 def compat_hex(e1, e2):
-    """Compatibilité lâche : terrains dans matrice, traversée vérifiée si les deux en ont."""
     terr1, trav1 = e1
     terr2, trav2 = e2
     if terr2 not in MATRICE_HEX[terr1]:
@@ -121,7 +112,6 @@ def fbm(x, y, seed, scale=8.0, octaves=3):
     return v / tot if tot else 0.0
 
 def _whittaker(t, h, elev):
-    """Diagramme de Whittaker modifié : élévation > 0.60 → montagne."""
     if elev > 0.60:
         return "MO"
     if t < 0.30:
@@ -459,29 +449,31 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     )
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.5 : peinture d'arêtes (continuité garantie)
+# CORRECTIF v2.9.5/v2.9.6 : peinture d'arêtes (continuité garantie)
 # ---------------------------------------------------------------------------
 def _set_edge_trav(grid, x, y, edge_idx, trav):
-    """Édite l'arête `edge_idx` de la tuile (x,y) pour y poser la traversée `trav`,
-    en conservant le terrain de l'arête. Ne casse jamais la compatibilité terrain."""
     t, k, e = grid[y][x]
     terr, _ = e[edge_idx]
     new_e = list(e)
     new_e[edge_idx] = (terr, trav)
     grid[y][x] = (t, k, tuple(new_e))
 
-def paint_path(grid, path, trav, w, h, protect=None):
+def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
     """
     Pose la traversée `trav` sur les arêtes d'entrée/sortie de chaque cellule du
     chemin, DES DEUX CÔTÉS de chaque segment => continuité garantie.
-    - Cellule intermédiaire : 2 arêtes (vers prédécesseur + successeur).
-    - Extrémités : 1 arête.
-    - `protect` : ensemble de traversées à ne pas écraser (ex: {"v"} pour les routes).
+    - protect : ensemble de traversées à ne pas écraser (ex {"v"} pour routes).
+    - skip_fams (v2.9.6) : ne PAS peindre sur les cellules dont la famille est
+      dans cet ensemble (ex {"EA"} -> pas de route sur la mer).
     Retourne le nombre d'arêtes peintes.
     """
+    skip_fams = skip_fams or set()
     painted = 0
     n = len(path)
     for i, (x, y) in enumerate(path):
+        fam = grid[y][x][0]["fam"]
+        if fam in skip_fams:
+            continue  # on saute cette cellule (ex: mer)
         edges_to_set = []
         if i > 0:
             px, py = path[i - 1]
@@ -497,21 +489,17 @@ def paint_path(grid, path, trav, w, h, protect=None):
             t, k, ed = grid[y][x]
             terr, cur = ed[e]
             if protect and cur in protect:
-                continue  # ne pas écraser (ex: ne pas transformer une rivière en route)
+                continue
             if cur == trav:
-                continue  # déjà peint
+                continue
             _set_edge_trav(grid, x, y, e, trav)
             painted += 1
     return painted
 
 # ---------------------------------------------------------------------------
-# Phase 3 — Post-processing (rivières, routes, features) v2.9.5
+# Phase 3 — Post-processing v2.9.6
 # ---------------------------------------------------------------------------
 def add_rivers(grid, elev_map, seed, num_rivers=5):
-    """
-    Ajoute des rivières : descente depuis les montagnes vers la mer.
-    v2.9.5 : continuité garantie via paint_path (peinture d'arêtes).
-    """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 1000)
 
@@ -567,6 +555,7 @@ def add_rivers(grid, elev_map, seed, num_rivers=5):
             rivers_completed += 1
 
         if len(path) >= 2:
+            # rivière : on peint aussi l'embouchure (dernière cellule EA) -> pas de skip
             total_painted += paint_path(grid, path, "v", w, h)
 
     print(f"[rivers] {rivers_completed}/{num_rivers} rivières complètes, "
@@ -574,8 +563,8 @@ def add_rivers(grid, elev_map, seed, num_rivers=5):
 
 def add_routes(grid, seed, num_routes=5):
     """
-    Ajoute des routes : liens entre points d'intérêt.
-    v2.9.5 : continuité garantie via paint_path, protège les rivières (":v").
+    v2.9.6 : skip_fams={"EA"} -> aucune route sur la mer.
+    protect={"v"} -> ne pas écraser une rivière (pont natif si arêtes distinctes).
     """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 2000)
@@ -617,17 +606,12 @@ def add_routes(grid, seed, num_routes=5):
                 break
 
         if len(path) >= 2:
-            # On peint des chemins "c" (plus fréquents que "r" dans le catalogue),
-            # et on protège les rivières existantes.
-            total_painted += paint_path(grid, path, "c", w, h, protect={"v"})
+            total_painted += paint_path(grid, path, "c", w, h,
+                                        protect={"v"}, skip_fams={"EA"})
 
     print(f"[routes] {total_painted} arêtes peintes")
 
 def add_features(grid, seed, num_features=10):
-    """
-    Ajoute des features : UD/DN/VI/CD.
-    v2.9.3 : densité augmentée (10 au lieu de 5).
-    """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 3000)
 
@@ -744,7 +728,7 @@ def count_biomes(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.5 : continuité garantie)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.6 : routes hors mer)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
