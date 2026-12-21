@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.11)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.12)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -17,17 +17,15 @@ Génération hexagonale complète avec :
     alors quasi tout dans le catalogue (IDs H*), le fallback T* (TRAV_INDEX)
     devient un simple filet (~0 usage). La génération de base reste "paysage
     nu" (aucune traversée) ; les traversées sont ajoutées par la Phase 3.
+  - v2.9.12 : LOG DÉTAILLÉ des fallbacks TRAV_INDEX pour diagnostic.
+    Identifie exactement quels patterns (position, biome, traversée, arêtes,
+    orientation) ne sont pas couverts par le catalogue enrichi.
 
-CORRECTIFS v2.9.11 :
-  * T_hex(..., auto=False) : marque les tuiles générées (auto=True).
-  * build_catalog_traversal_variants() : génère, pour chaque (fam, trav), les
-    4 tuiles de base (patterns 1-arête, adjacent 60°, skip-one 120°, opposé 180°)
-    avec IDs H2{code_biome}{code_trav}{orient}. auto=True.
-  * CATALOGUE_HEX.extend(...) : les variantes rejoignent le catalogue statique.
-  * CATALOGUE_BY_FAM : index par famille pour un replace rapide.
-  * generer_hex : exclut les tuiles auto de la génération ; quand biome_map
-    fourni, exclut aussi toute traversée (génération = paysage nu).
-  * replace_tiles_with_traversals : log séparé designées / variantes / fallback.
+CORRECTIFS v2.9.12 :
+  * _classify_orientation() : classifie un pattern d'arêtes (extrémité,
+    adjacente 60°, skip-one 120°, opposée 180°, carrefour 3 voies, complexe).
+  * replace_tiles_with_traversals() : log détaillé de chaque fallback avec
+    position (x,y), biome, traversée, indices d'arêtes, orientation.
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict
@@ -749,19 +747,45 @@ def add_features(grid, seed, num_features=10):
     print(f"[features] {features_placed} features ajoutées")
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.11 : remplacement via catalogue enrichi (priorité H*)
+# CORRECTIF v2.9.12 : helper de classification + log détaillé des fallbacks
 # ---------------------------------------------------------------------------
+def _classify_orientation(edge_indices):
+    """
+    Classifie l'orientation d'un pattern d'arêtes :
+    - 1 arête : "extrémité"
+    - 2 arêtes : "adjacente" (60°), "skip-one" (120°), "opposée" (180°)
+    - 3 arêtes : "carrefour"
+    - 4+ arêtes : "complexe"
+    """
+    n = len(edge_indices)
+    if n == 1:
+        return "extrémité (1 voie)"
+    elif n == 2:
+        diff = (edge_indices[1] - edge_indices[0]) % 6
+        if diff == 1 or diff == 5:
+            return "adjacente (60°)"
+        elif diff == 2 or diff == 4:
+            return "skip-one (120°)"
+        elif diff == 3:
+            return "opposée (180°)"
+    elif n == 3:
+        return "carrefour (3 voies)"
+    else:
+        return f"complexe ({n} voies)"
+
 def replace_tiles_with_traversals(grid, elev_map, seed):
     """
     Pour chaque case portant des traversées (1 trav homogène) :
     1. Match dans CATALOGUE_HEX (designées H0xx/H1xx + variantes H2xx) via les
        6 rotations -> IDs H* lisibles.
     2. Filet : TRAV_INDEX (T*) si rien ne matche.
+    3. LOG DÉTAILLÉ des fallbacks pour diagnostic (v2.9.12).
     """
     h = len(grid); w = len(grid[0])
     design = 0
     variant = 0
     fallback = 0
+    fallback_details = []
 
     for y in range(h):
         for x in range(w):
@@ -793,13 +817,37 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
             if found:
                 continue
 
+            # FALLBACK : log détaillé (v2.9.12)
             tile = TRAV_INDEX.get((fam, pattern))
             if tile is not None:
                 grid[y][x] = (tile, 0, tile["edges"])
                 fallback += 1
+                # Extraire les indices d'arêtes du pattern
+                edge_indices = sorted([i for i, trav in pattern])
+                fallback_details.append({
+                    "pos": (x, y),
+                    "fam": fam,
+                    "trav": list(travs)[0],
+                    "edge_indices": edge_indices,
+                    "nb_edges": len(edge_indices),
+                    "orient": _classify_orientation(edge_indices),
+                    "tile_id": tile["id"]
+                })
 
     print(f"[replace] {design + variant + fallback} tuiles "
           f"(designées: {design}, variantes: {variant}, fallback: {fallback})")
+
+    # CORRECTIF v2.9.12 : log détaillé des fallbacks
+    if fallback_details:
+        print(f"[replace] DÉTAILS DES {len(fallback_details)} FALLBACKS :")
+        for fb in fallback_details:
+            print(f"  - Position ({fb['pos'][0]},{fb['pos'][1]}) : "
+                  f"biome={fb['fam']}, trav={fb['trav']}, "
+                  f"arêtes={fb['edge_indices']}, "
+                  f"orientation={fb['orient']}, "
+                  f"tile={fb['tile_id']}")
+    else:
+        print(f"[replace] Aucun fallback — catalogue couvre 100% des patterns")
 
 def add_smart_features(grid, elev_map, seed, num_features=30):
     h = len(grid); w = len(grid[0])
@@ -940,7 +988,7 @@ def count_unique_tiles(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.11 : catalogue enrichi)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.12 : log fallbacks)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
