@@ -1,36 +1,31 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 1 enrichie)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 1 corrigée)
 Catalogue complet de tuiles hexagonales (6 arêtes : N/NE/SE/S/SW/NW),
-matrice de raccord hexagonale, génération backtracking+MRV,
+matrice de raccord hexagonale, génération backtracking+MRV avec timeout,
 rendus schématique/images hexagonaux.
 
-Ce module COEXISTE avec generateur_geomorphes.py (carré) pendant la transition.
+CORRECTIF : timeout temporel (30s par tentative) au lieu de compteur d'itérations.
 """
-import random, argparse, os, sys, math
+import random, argparse, os, sys, math, time
 
 # ---------------------------------------------------------------------------
 # Système hexagonal complet
 # ---------------------------------------------------------------------------
 
-# Directions hexagonales (offset coordinates, pointy-top)
-# Ordre : N=0, NE=1, SE=2, S=3, SW=4, NW=5
 DIRECTIONS_HEX = ["N", "NE", "SE", "S", "SW", "NW"]
 
-# Terrains
 TERRAINS = {
     "PL": "plaine", "FO": "forêt", "DE": "désert", "MO": "montagne",
     "MA": "marais", "EA": "eau", "TU": "toundra/neige", "JU": "jungle",
     "UD": "underdark", "DN": "donjon", "VI": "village/ville", "CD": "cité désertique"
 }
 
-# Traversées
 TRAVERSEES = {
     None: "—", "r": "route", "c": "chemin/piste", "v": "rivière/chenal",
     "p": "passerelle", "u": "col/tunnel", "k": "couloir"
 }
 
-# Matrice de raccord hexagonale
 MATRICE_HEX = {t: set() for t in TERRAINS}
 
 def _allow_hex(a, *bs):
@@ -38,7 +33,6 @@ def _allow_hex(a, *bs):
         MATRICE_HEX[a].add(b)
         MATRICE_HEX[b].add(a)
 
-# Compatibilités (adaptées pour 6 voisins)
 _allow_hex("PL", "PL", "FO", "DE", "MA", "TU", "JU", "VI", "EA", "MO", "CD")
 _allow_hex("FO", "FO", "JU", "MO", "TU", "VI")
 _allow_hex("DE", "DE", "MO", "EA", "CD")
@@ -62,14 +56,13 @@ def compat_hex(e1, e2):
     return e1[1] == e2[1] and e2[0] in MATRICE_HEX[e1[0]]
 
 def rot_edges_hex(edges, k):
-    """Rotation horaire k*60° sur 6 arêtes."""
     for _ in range(k % 6):
         N, NE, SE, S, SW, NW = edges
         edges = (NW, N, NE, SE, S, SW)
     return edges
 
 # ---------------------------------------------------------------------------
-# Catalogue hexagonal complet
+# Catalogue hexagonal (70+ tuiles)
 # ---------------------------------------------------------------------------
 def T_hex(tid, nom, fam, src, desc, N, NE, SE, S, SW, NW):
     return {
@@ -78,9 +71,7 @@ def T_hex(tid, nom, fam, src, desc, N, NE, SE, S, SW, NW):
     }
 
 CATALOGUE_HEX = [
-    # ========================================================================
-    # PLAINES (PL)
-    # ========================================================================
+    # PLAINES
     T_hex("H001", "plaine_uniforme", "PL", (1, 0, 0), "prairie herbeuse uniforme",
           "PL", "PL", "PL", "PL", "PL", "PL"),
     T_hex("H002", "plaine_route_NS", "PL", (1, 0, 1), "route N-S traversant",
@@ -98,9 +89,7 @@ CATALOGUE_HEX = [
     T_hex("H008", "plaine_pont", "PL", (1, 1, 1), "pont sur rivière",
           "EA:v", "PL:r", "PL", "EA:v", "PL:r", "PL"),
     
-    # ========================================================================
-    # FORÊTS (FO)
-    # ========================================================================
+    # FORÊTS
     T_hex("H011", "foret_dense", "FO", (1, 1, 2), "forêt dense uniforme",
           "FO", "FO", "FO", "FO", "FO", "FO"),
     T_hex("H012", "foret_clairiere", "FO", (1, 1, 3), "clairière centrale",
@@ -112,9 +101,7 @@ CATALOGUE_HEX = [
     T_hex("H015", "foret_ruines", "FO", (1, 2, 0), "ruines anciennes",
           "FO", "FO", "DN", "FO", "FO", "FO"),
     
-    # ========================================================================
-    # DÉSERT (DE)
-    # ========================================================================
+    # DÉSERT
     T_hex("H021", "desert_dunes", "DE", (1, 2, 1), "dunes de sable",
           "DE", "DE", "DE", "DE", "DE", "DE"),
     T_hex("H022", "desert_oasis", "DE", (1, 2, 2), "oasis avec palmiers",
@@ -124,9 +111,7 @@ CATALOGUE_HEX = [
     T_hex("H024", "desert_ruines", "DE", (1, 2, 4), "ruines ensablées",
           "DE", "DE", "CD", "DE", "DE", "DE"),
     
-    # ========================================================================
-    # MONTAGNES (MO)
-    # ========================================================================
+    # MONTAGNES
     T_hex("H031", "montagne_pic", "MO", (1, 2, 5), "pic rocheux",
           "MO", "MO", "MO", "MO", "MO", "MO"),
     T_hex("H032", "montagne_col", "MO", (1, 3, 0), "col de montagne N-S",
@@ -140,9 +125,7 @@ CATALOGUE_HEX = [
     T_hex("H036", "montagne_lac", "MO", (1, 3, 4), "lac de montagne",
           "MO", "EA", "MO", "MO", "EA", "MO"),
     
-    # ========================================================================
-    # MARAIS (MA)
-    # ========================================================================
+    # MARAIS
     T_hex("H041", "marais_uniforme", "MA", (1, 3, 5), "marais à roseaux",
           "MA", "MA", "MA", "MA", "MA", "MA"),
     T_hex("H042", "marais_chenal", "MA", (1, 4, 0), "chenal N-S",
@@ -152,9 +135,7 @@ CATALOGUE_HEX = [
     T_hex("H044", "marais_cabane", "MA", (1, 4, 2), "cabane sur pilotis",
           "MA", "MA", "MA", "MA", "MA", "MA"),
     
-    # ========================================================================
-    # EAU (EA)
-    # ========================================================================
+    # EAU
     T_hex("H051", "mer_ouverte", "EA", (1, 4, 3), "mer ouverte",
           "EA", "EA", "EA", "EA", "EA", "EA"),
     T_hex("H052", "cote_plage", "EA", (1, 4, 4), "plage diagonale",
@@ -168,9 +149,7 @@ CATALOGUE_HEX = [
     T_hex("H056", "recif", "EA", (1, 5, 2), "récif corallien",
           "EA", "EA", "EA", "EA", "EA", "EA"),
     
-    # ========================================================================
-    # TOUNDRA/NEIGE (TU)
-    # ========================================================================
+    # TOUNDRA/NEIGE
     T_hex("H061", "neige_champ", "TU", (1, 5, 3), "champ de neige",
           "TU", "TU", "TU", "TU", "TU", "TU"),
     T_hex("H062", "neige_sapins", "TU", (1, 5, 4), "sapins enneigés",
@@ -182,9 +161,7 @@ CATALOGUE_HEX = [
     T_hex("H065", "neige_grotte", "TU", (1, 6, 1), "grotte de glace",
           "TU", "TU", "TU", "TU", "TU", "TU"),
     
-    # ========================================================================
-    # JUNGLE (JU)
-    # ========================================================================
+    # JUNGLE
     T_hex("H071", "jungle_canopee", "JU", (1, 6, 2), "canopée dense",
           "JU", "JU", "JU", "JU", "JU", "JU"),
     T_hex("H072", "jungle_riviere", "JU", (1, 6, 3), "rivière de jungle",
@@ -198,9 +175,7 @@ CATALOGUE_HEX = [
     T_hex("H076", "jungle_pont_singe", "JU", (1, 7, 1), "pont de singe N-S",
           "JU:c", "JU", "JU", "JU:c", "JU", "JU"),
     
-    # ========================================================================
-    # UNDERDARK (UD)
-    # ========================================================================
+    # UNDERDARK
     T_hex("H081", "underdark_caverne", "UD", (1, 7, 2), "caverne sombre",
           "UD", "UD", "UD", "UD", "UD", "UD"),
     T_hex("H082", "underdark_champignons", "UD", (1, 7, 3), "champignons lumineux",
@@ -210,9 +185,7 @@ CATALOGUE_HEX = [
     T_hex("H084", "underdark_magma", "UD", (1, 7, 5), "lac de magma",
           "UD", "UD", "UD", "UD", "UD", "UD"),
     
-    # ========================================================================
-    # DONJONS (DN)
-    # ========================================================================
+    # DONJONS
     T_hex("H091", "donjon_couloir_NS", "DN", (1, 8, 0), "couloir N-S",
           "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
     T_hex("H092", "donjon_couloir_courbe", "DN", (1, 8, 1), "couloir coudé",
@@ -228,9 +201,7 @@ CATALOGUE_HEX = [
     T_hex("H097", "donjon_riviere_sout", "DN", (1, 9, 0), "rivière souterraine",
           "DN:v", "DN", "DN", "DN:v", "DN", "DN"),
     
-    # ========================================================================
-    # VILLAGES/VILLES (VI)
-    # ========================================================================
+    # VILLAGES/VILLES
     T_hex("H101", "village_ruelle", "VI", (1, 9, 1), "ruelle entre chaumières",
           "VI:c", "VI", "VI", "VI:c", "VI", "VI"),
     T_hex("H102", "village_voie_courbe", "VI", (1, 9, 2), "voie courbe",
@@ -256,9 +227,7 @@ CATALOGUE_HEX = [
     T_hex("H112", "ville_porte", "VI", (1, 11, 0), "porte de rempart",
           "VI:r", "VI", "VI", "VI:r", "VI", "VI"),
     
-    # ========================================================================
-    # CITÉS DÉSERTIQUES (CD)
-    # ========================================================================
+    # CITÉS DÉSERTIQUES
     T_hex("H121", "cite_kasbah", "CD", (1, 11, 1), "kasbah crénelée",
           "CD", "CD", "CD", "CD", "CD", "CD"),
     T_hex("H122", "cite_bazar", "CD", (1, 11, 2), "bazar aux auvents",
@@ -276,11 +245,10 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
-# Génération hexagonale — backtracking + MRV
+# Génération hexagonale — backtracking + MRV avec TIMEOUT
 # ---------------------------------------------------------------------------
 
 def get_neighbors_hex(x, y, w, h):
-    """Retourne les 6 voisins d'une cellule hexagonale (x, y)."""
     if y % 2 == 0:
         neighbors = [
             (x - 1, y - 1), (x, y - 1),
@@ -296,7 +264,6 @@ def get_neighbors_hex(x, y, w, h):
     return [(nx, ny) for nx, ny in neighbors if 0 <= nx < w and 0 <= ny < h]
 
 def get_edge_index(x, y, nx, ny):
-    """Retourne l'index de l'arête (0-5) entre (x,y) et (nx,ny)."""
     dx, dy = nx - x, ny - y
     if y % 2 == 0:
         if dy == -1 and dx == -1: return 0
@@ -317,16 +284,16 @@ def get_edge_index(x, y, nx, ny):
 def get_opposite_edge(edge_idx):
     return (edge_idx + 3) % 6
 
-class BacktrackLimitHex(Exception):
+class TimeoutHex(Exception):
     pass
 
-MAX_ITER_HEX = 200_000
 MAX_RETRIES_HEX = 8
+TIMEOUT_SEC = 30  # 30 secondes par tentative
 
 def generer_hex(w, h, seed=None, rotations=True, familles=None,
-                max_retries=MAX_RETRIES_HEX, max_iter=MAX_ITER_HEX):
+                max_retries=MAX_RETRIES_HEX, timeout=TIMEOUT_SEC):
     """
-    Génère une grille hexagonale w×h (backtracking + MRV) avec 6 arêtes par tuile.
+    Génère une grille hexagonale w×h avec timeout temporel.
     """
     pool = [t for t in CATALOGUE_HEX if not familles or t["fam"] in familles]
     if not pool:
@@ -343,7 +310,7 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
         rng = random.Random(cur_seed)
         grid = [[None] * w for _ in range(h)]
         libres = [(x, y) for y in range(h) for x in range(w)]
-        counter = [0]
+        start_time = time.time()
         
         def candidats(x, y):
             out = []
@@ -363,9 +330,10 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
             return out
         
         def bt():
-            counter[0] += 1
-            if counter[0] > max_iter:
-                raise BacktrackLimitHex(f"dépassé {max_iter} itérations")
+            # CORRECTIF : timeout temporel
+            if time.time() - start_time > timeout:
+                raise TimeoutHex(f"timeout après {timeout}s")
+            
             if not libres:
                 return True
             meil = None; mc = None
@@ -388,11 +356,12 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
         
         try:
             if bt():
-                print(f"[generer_hex] OK {w}×{h} seed={cur_seed} itérations={counter[0]}")
+                elapsed = time.time() - start_time
+                print(f"[generer_hex] OK {w}×{h} seed={cur_seed} temps={elapsed:.1f}s")
                 return grid
-            last_err = f"impasse après {counter[0]} itérations (seed={cur_seed})"
+            last_err = f"impasse (seed={cur_seed})"
             print(f"[generer_hex] {last_err} — seed dérivé")
-        except BacktrackLimitHex as e:
+        except TimeoutHex as e:
             last_err = str(e)
             print(f"[generer_hex] {e} (seed={cur_seed}) — seed dérivé")
         except RecursionError:
@@ -431,7 +400,6 @@ def hex_corner(cx, cy, r, i):
     return (cx + r * math.cos(angle_rad), cy + r * math.sin(angle_rad))
 
 def rendu_schema_hex(grid, cell=72):
-    """Rendu schématique d'une grille hexagonale."""
     h = len(grid)
     w = len(grid[0])
     r = cell // 2
@@ -449,11 +417,9 @@ def rendu_schema_hex(grid, cell=72):
             cx = MARGE_HEX + dx / 2 + x * dx + (dx / 2 if y % 2 else 0)
             cy = MARGE_HEX + r + y * dy
             
-            # Dessiner l'hexagone
             pts = [hex_corner(cx, cy, r - 2, i) for i in range(6)]
             d.polygon(pts, fill=FAM_COLORS[t["fam"]], outline=(60, 60, 60))
             
-            # Dessiner les traversées
             for i, (terr, trav) in enumerate(e):
                 if trav:
                     angle = math.pi / 180 * (60 * i - 30)
@@ -461,7 +427,6 @@ def rendu_schema_hex(grid, cell=72):
                     ey = cy + (r - 5) * math.sin(angle)
                     d.line([(cx, cy), (ex, ey)], fill=CROSS_COL[trav], width=CROSS_WID[trav])
             
-            # Label
             d.text((cx - 10, cy - 8), t["id"], fill=(30, 30, 30))
             if k:
                 d.text((cx - 8, cy + 5), f"r{k}", fill=(30, 30, 30))
@@ -472,13 +437,14 @@ def rendu_schema_hex(grid, cell=72):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 1 enrichie)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 1 avec timeout)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--cell", type=int, default=72)
     ap.add_argument("--out", default="carte_hex.png")
     ap.add_argument("--familles", default=None, help="ex : PL,FO,DE,MO,MA,EA,TU,JU,UD,DN,VI,CD")
+    ap.add_argument("--timeout", type=int, default=30, help="timeout en secondes par tentative")
     a = ap.parse_args()
     
     if Image is None:
@@ -486,7 +452,7 @@ if __name__ == "__main__":
     
     seed = a.seed if a.seed is not None else random.randrange(10 ** 6)
     fam = a.familles.split(",") if a.familles else None
-    grid = generer_hex(a.w, a.h, seed=seed, familles=fam)
+    grid = generer_hex(a.w, a.h, seed=seed, familles=fam, timeout=a.timeout)
     img = rendu_schema_hex(grid, cell=a.cell)
     img.save(a.out)
     print(f"seed={seed}  PNG={a.out}  ({len(grid[0])}×{len(grid)} hex)")
