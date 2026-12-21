@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.9)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.10)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -9,22 +9,17 @@ Génération hexagonale complète avec :
   - v2.9.6 : Routes n'empruntent plus la mer (skip_fams).
   - v2.9.7 : Remplacement de tuiles + features intelligentes.
   - v2.9.8 : Terrain de traversée (:v->EA) + rotations dans replace.
-  - v2.9.9 : GÉNÉRATION DYNAMIQUE des tuiles de traversées (TRAV_INDEX) couvrant
-    TOUTES les orientations (opposées 180°, adjacentes 60°, skip-one 120°,
-    carrefours 3 voies). Le catalogue statique seul ne couvrait que 180°/60°,
-    d'où [replace]=9. Avec TRAV_INDEX, toutes les courbes de rivière/route
-    trouvées par paint_path ont une tuile correspondante => [replace] ~60-90,
-    [tiles] ~55-65/74.
+  - v2.9.9 : GÉNÉRATION DYNAMIQUE TRAV_INDEX (toutes orientations).
+  - v2.9.10 : IDs LISIBLES + PRIORITÉ CATALOGUE STATIQUE.
+    - IDs auto : T{biome}{trav}{pat:02d} (TPV02, TFV15, TMV14...)
+    - Priorité catalogue statique (H005/H014/H072...) avant fallback auto.
+    - Log détaillé : catalogue vs auto.
 
-CORRECTIF v2.9.9 :
-  * build_traversal_tiles() : construit TRAV_INDEX[(fam, pattern)] où pattern est
-    le frozenset des (edge_idx, trav) peints. Génère une tuile pour chaque
-    (biome, traversée, sous-ensemble d'arêtes de taille 1..3). Le terrain des
-    arêtes traversées = _trav_terrain(trav, fam) ; celui des autres = fam.
-  * replace_tiles_with_traversals : lookup exact dans TRAV_INDEX => couvre
-    N-SE, NE-S, etc. (120°) qui manquaient au catalogue.
-  * Le catalogue statique reste utilisé pour les features (VI/DN/UD/CD) et les
-    tuiles uniformes de base.
+CORRECTIFS v2.9.10 :
+  * BIOME_CODES / TRAV_CODES : codes courts pour IDs lisibles.
+  * build_traversal_tiles() : format T{code_biome}{code_trav}{pat_idx:02d}.
+  * replace_tiles_with_traversals() : cherche d'abord dans CATALOGUE_HEX
+    (avec rotations), puis fallback TRAV_INDEX. Log séparé catalogue/auto.
 """
 import random, argparse, os, sys, math, time
 from collections import Counter
@@ -44,6 +39,11 @@ TRAVERSEES = {
     None: "—", "r": "route", "c": "chemin/piste", "v": "rivière/chenal",
     "p": "passerelle", "u": "col/tunnel", "k": "couloir"
 }
+
+# CORRECTIF v2.9.10 : codes courts pour IDs lisibles
+BIOME_CODES = {"PL": "P", "FO": "F", "DE": "D", "MO": "M", "MA": "S", "EA": "W",
+               "TU": "T", "JU": "J", "UD": "U", "DN": "N", "VI": "V", "CD": "C"}
+TRAV_CODES = {"r": "R", "c": "C", "v": "V", "p": "P", "u": "U", "k": "K"}
 
 MATRICE_HEX = {t: set() for t in TERRAINS}
 
@@ -93,10 +93,8 @@ def rot_edges_hex(edges, k):
 def has_traversal(edges):
     return any(trav for (_terr, trav) in edges)
 
-# ---------------------------------------------------------------------------
-# CORRECTIF v2.9.8 : terrain d'une arête selon sa traversée
-# ---------------------------------------------------------------------------
 def _trav_terrain(trav, local_terr):
+    """Terrain d'une arête selon sa traversée."""
     if trav == "v":
         return "EA"
     if trav == "p":
@@ -330,7 +328,7 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.9 : index DYNAMIQUE de toutes les tuiles de traversées
+# CORRECTIF v2.9.9/2.9.10 : index DYNAMIQUE de tuiles de traversées
 # ---------------------------------------------------------------------------
 def _all_patterns():
     """Tous les sous-ensembles d'arêtes de taille 1..3 (26 patterns)."""
@@ -349,8 +347,7 @@ def _all_patterns():
 def build_traversal_tiles():
     """
     Construit TRAV_INDEX[(fam, frozenset((edge_idx, trav)))] -> tuile.
-    Couvre TOUTES les orientations (opposées, adjacentes, skip-one, carrefours),
-    contrairement au catalogue statique qui ne fait que 180°/60°.
+    IDs lisibles : T{biome}{trav}{pat_idx:02d} (TPV02, TFV15, TMV14...).
     """
     idx = {}
     biomes = list(TERRAINS.keys())
@@ -358,15 +355,16 @@ def build_traversal_tiles():
     patterns = _all_patterns()
     for fam in biomes:
         for trav in travs:
-            for pat in patterns:
+            for pat_idx, pat in enumerate(patterns):
                 edges = []
                 for i in range(6):
                     if i in pat:
                         edges.append(f"{_trav_terrain(trav, fam)}:{trav}")
                     else:
                         edges.append(fam)
-                tid = f"X{fam}{trav}{''.join(map(str, pat))}"
-                tile = T_hex(tid, f"{fam}_{trav}_{''.join(map(str,pat))}", fam,
+                # ID lisible : T{code_biome}{code_trav}{pat_idx:02d}
+                tid = f"T{BIOME_CODES[fam]}{TRAV_CODES[trav]}{pat_idx:02d}"
+                tile = T_hex(tid, f"{fam}_{trav}_pat{pat_idx}", fam,
                              (0, 0, 0), "auto-traversal", *edges)
                 key = (fam, frozenset((i, trav) for i in pat))
                 idx[key] = tile
@@ -695,19 +693,19 @@ def add_features(grid, seed, num_features=10):
     print(f"[features] {features_placed} features ajoutées")
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.9 : remplacement via TRAV_INDEX (match exact du pattern)
+# CORRECTIF v2.9.10 : remplacement avec priorité catalogue + IDs lisibles
 # ---------------------------------------------------------------------------
 def replace_tiles_with_traversals(grid, elev_map, seed):
     """
-    Pour chaque case portant des traversées, on extrait le pattern
-    {(edge_idx, trav)} et on le cherche EXACTEMENT dans TRAV_INDEX.
-    Si trouvé, on remplace la tuile par la tuile générée correspondante
-    (qui couvre TOUTES les orientations, y compris 120°).
-    Les cases « pont » (traversées mixtes v+r) ne sont pas dans TRAV_INDEX
-    (une seule trav par tuile) -> elles restent peintes, rendu correct.
+    Pour chaque case portant des traversées :
+    1. Cherche dans CATALOGUE_HEX (avec rotations) -> IDs H005/H014/H072...
+    2. Fallback : cherche dans TRAV_INDEX -> IDs TPV02/TFV15/TMV14...
+    Log détaillé : catalogue vs auto.
     """
     h = len(grid); w = len(grid[0])
     replacements = 0
+    catalog_replacements = 0
+    auto_replacements = 0
 
     for y in range(h):
         for x in range(w):
@@ -719,17 +717,41 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
                 continue
 
             # On ne remplace que si TOUTES les traversées sont identiques
-            # (cas courant : une rivière seule, une route seule).
             travs = {trav for (_i, trav) in pattern}
             if len(travs) != 1:
                 continue
 
-            tile = TRAV_INDEX.get((fam, pattern))
-            if tile is not None:
-                grid[y][x] = (tile, 0, tile["edges"])
-                replacements += 1
+            # 1. Chercher dans le catalogue statique (avec rotations)
+            found_in_catalog = False
+            for tile in CATALOGUE_HEX:
+                if tile["fam"] != fam or not has_traversal(tile["edges"]):
+                    continue
+                for rot in range(6):
+                    rotated = rot_edges_hex(tile["edges"], rot)
+                    ok = True
+                    for edge_idx in range(6):
+                        if rotated[edge_idx][1] != e[edge_idx][1]:
+                            ok = False
+                            break
+                    if ok:
+                        grid[y][x] = (tile, rot, tuple(rotated))
+                        replacements += 1
+                        catalog_replacements += 1
+                        found_in_catalog = True
+                        break
+                if found_in_catalog:
+                    break
 
-    print(f"[replace] {replacements} tuiles remplacées par des variantes avec traversées")
+            # 2. Fallback : chercher dans TRAV_INDEX
+            if not found_in_catalog:
+                tile = TRAV_INDEX.get((fam, pattern))
+                if tile is not None:
+                    grid[y][x] = (tile, 0, tile["edges"])
+                    replacements += 1
+                    auto_replacements += 1
+
+    print(f"[replace] {replacements} tuiles remplacées "
+          f"(catalogue: {catalog_replacements}, auto: {auto_replacements})")
 
 def add_smart_features(grid, elev_map, seed, num_features=30):
     h = len(grid); w = len(grid[0])
@@ -871,7 +893,7 @@ def count_unique_tiles(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.9 : TRAV_INDEX)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.10 : IDs lisibles)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
