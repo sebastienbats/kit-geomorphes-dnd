@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.10)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.11)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -10,19 +10,27 @@ Génération hexagonale complète avec :
   - v2.9.7 : Remplacement de tuiles + features intelligentes.
   - v2.9.8 : Terrain de traversée (:v->EA) + rotations dans replace.
   - v2.9.9 : GÉNÉRATION DYNAMIQUE TRAV_INDEX (toutes orientations).
-  - v2.9.10 : IDs LISIBLES + PRIORITÉ CATALOGUE STATIQUE.
-    - IDs auto : T{biome}{trav}{pat:02d} (TPV02, TFV15, TMV14...)
-    - Priorité catalogue statique (H005/H014/H072...) avant fallback auto.
-    - Log détaillé : catalogue vs auto.
+  - v2.9.10 : IDs lisibles + priorité catalogue statique.
+  - v2.9.11 : CATALOGUE ENRICHI (Option A). On ajoute au catalogue statique les
+    variantes d'orientation manquantes (1 arête, 60°, 120°, 180°) pour chaque
+    (biome, traversée), sous des IDs H2xx cohérents avec H*. replace matche
+    alors quasi tout dans le catalogue (IDs H*), le fallback T* (TRAV_INDEX)
+    devient un simple filet (~0 usage). La génération de base reste "paysage
+    nu" (aucune traversée) ; les traversées sont ajoutées par la Phase 3.
 
-CORRECTIFS v2.9.10 :
-  * BIOME_CODES / TRAV_CODES : codes courts pour IDs lisibles.
-  * build_traversal_tiles() : format T{code_biome}{code_trav}{pat_idx:02d}.
-  * replace_tiles_with_traversals() : cherche d'abord dans CATALOGUE_HEX
-    (avec rotations), puis fallback TRAV_INDEX. Log séparé catalogue/auto.
+CORRECTIFS v2.9.11 :
+  * T_hex(..., auto=False) : marque les tuiles générées (auto=True).
+  * build_catalog_traversal_variants() : génère, pour chaque (fam, trav), les
+    4 tuiles de base (patterns 1-arête, adjacent 60°, skip-one 120°, opposé 180°)
+    avec IDs H2{code_biome}{code_trav}{orient}. auto=True.
+  * CATALOGUE_HEX.extend(...) : les variantes rejoignent le catalogue statique.
+  * CATALOGUE_BY_FAM : index par famille pour un replace rapide.
+  * generer_hex : exclut les tuiles auto de la génération ; quand biome_map
+    fourni, exclut aussi toute traversée (génération = paysage nu).
+  * replace_tiles_with_traversals : log séparé designées / variantes / fallback.
 """
 import random, argparse, os, sys, math, time
-from collections import Counter
+from collections import Counter, defaultdict
 
 # ---------------------------------------------------------------------------
 # Système hexagonal complet (Phases 1-2, inchangé)
@@ -40,7 +48,7 @@ TRAVERSEES = {
     "p": "passerelle", "u": "col/tunnel", "k": "couloir"
 }
 
-# CORRECTIF v2.9.10 : codes courts pour IDs lisibles
+# Codes courts pour IDs lisibles (v2.9.10/2.9.11)
 BIOME_CODES = {"PL": "P", "FO": "F", "DE": "D", "MO": "M", "MA": "S", "EA": "W",
                "TU": "T", "JU": "J", "UD": "U", "DN": "N", "VI": "V", "CD": "C"}
 TRAV_CODES = {"r": "R", "c": "C", "v": "V", "p": "P", "u": "U", "k": "K"}
@@ -94,7 +102,7 @@ def has_traversal(edges):
     return any(trav for (_terr, trav) in edges)
 
 def _trav_terrain(trav, local_terr):
-    """Terrain d'une arête selon sa traversée."""
+    """Terrain d'une arête selon sa traversée (v2.9.8)."""
     if trav == "v":
         return "EA"
     if trav == "p":
@@ -168,11 +176,11 @@ def make_biome_map(w, h, seed, sea_level=0.30, scale=6.0):
     return target, elev_map
 
 # ---------------------------------------------------------------------------
-# Catalogue hexagonal (70+ tuiles, inchangé)
+# Catalogue hexagonal MANUEL (70+ tuiles designées, inchangé)
 # ---------------------------------------------------------------------------
-def T_hex(tid, nom, fam, src, desc, N, NE, SE, S, SW, NW):
+def T_hex(tid, nom, fam, src, desc, N, NE, SE, S, SW, NW, auto=False):
     return {
-        "id": tid, "nom": nom, "fam": fam, "src": src, "desc": desc,
+        "id": tid, "nom": nom, "fam": fam, "src": src, "desc": desc, "auto": auto,
         "edges": tuple(parse_edge_hex(s) for s in (N, NE, SE, S, SW, NW))
     }
 
@@ -328,10 +336,54 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.9/2.9.10 : index DYNAMIQUE de tuiles de traversées
+# CORRECTIF v2.9.11 : variantes d'orientation ajoutées AU CATALOGUE (IDs H2xx)
+# ---------------------------------------------------------------------------
+# Patterns de base (indices d'arêtes). La rotation de chaque pattern couvre
+# toutes les orientations équivalentes (paint_path teste les 6 rotations).
+_ORIENT_PATTERNS = {
+    1: (0,),        # extrémité : 1 arête
+    2: (0, 1),      # courbe adjacente : 60°
+    3: (0, 2),      # courbe skip-one : 120° (ABSENT du catalogue manuel)
+    4: (0, 3),      # traversée droite : 180°
+}
+
+def build_catalog_traversal_variants():
+    """
+    Génère, pour chaque (fam, trav), les 4 tuiles de base (patterns 1/60/120/180)
+    avec IDs H2{code_biome}{code_trav}{orient}. Marquées auto=True (exclues de la
+    génération de base, disponibles pour replace).
+    """
+    variants = []
+    travs = ["r", "c", "v", "p", "u", "k"]
+    for fam in TERRAINS:
+        for trav in travs:
+            for orient, pat in _ORIENT_PATTERNS.items():
+                edges = []
+                for i in range(6):
+                    if i in pat:
+                        edges.append(f"{_trav_terrain(trav, fam)}:{trav}")
+                    else:
+                        edges.append(fam)
+                tid = f"H2{BIOME_CODES[fam]}{TRAV_CODES[trav]}{orient}"
+                label = {1: "extrémité", 2: "courbe60", 3: "courbe120", 4: "droite180"}[orient]
+                variants.append(T_hex(
+                    tid, f"{fam}_{trav}_{label}", fam, (0, 0, 0),
+                    f"variante {label} ({trav})",
+                    *edges, auto=True))
+    return variants
+
+# On enrichit le catalogue statique avec les variantes d'orientation.
+CATALOGUE_HEX.extend(build_catalog_traversal_variants())
+
+# Index par famille pour un replace rapide.
+CATALOGUE_BY_FAM = defaultdict(list)
+for _t in CATALOGUE_HEX:
+    CATALOGUE_BY_FAM[_t["fam"]].append(_t)
+
+# ---------------------------------------------------------------------------
+# Filet TRAV_INDEX (v2.9.9) — quasi inutile depuis v2.9.11, gardé en secours.
 # ---------------------------------------------------------------------------
 def _all_patterns():
-    """Tous les sous-ensembles d'arêtes de taille 1..3 (26 patterns)."""
     pats = []
     for i in range(6):
         pats.append((i,))
@@ -345,10 +397,6 @@ def _all_patterns():
     return pats
 
 def build_traversal_tiles():
-    """
-    Construit TRAV_INDEX[(fam, frozenset((edge_idx, trav)))] -> tuile.
-    IDs lisibles : T{biome}{trav}{pat_idx:02d} (TPV02, TFV15, TMV14...).
-    """
     idx = {}
     biomes = list(TERRAINS.keys())
     travs = ["r", "c", "v", "p", "u", "k"]
@@ -362,10 +410,9 @@ def build_traversal_tiles():
                         edges.append(f"{_trav_terrain(trav, fam)}:{trav}")
                     else:
                         edges.append(fam)
-                # ID lisible : T{code_biome}{code_trav}{pat_idx:02d}
                 tid = f"T{BIOME_CODES[fam]}{TRAV_CODES[trav]}{pat_idx:02d}"
                 tile = T_hex(tid, f"{fam}_{trav}_pat{pat_idx}", fam,
-                             (0, 0, 0), "auto-traversal", *edges)
+                             (0, 0, 0), "auto-traversal", *edges, auto=True)
                 key = (fam, frozenset((i, trav) for i in pat))
                 idx[key] = tile
     return idx
@@ -426,9 +473,17 @@ def _weighted_sample_order(rng, mc):
 def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 max_retries=MAX_RETRIES_HEX, timeout=TIMEOUT_SEC,
                 biome_map=None):
-    pool = [t for t in CATALOGUE_HEX if not familles or t["fam"] in familles]
+    # CORRECTIF v2.9.11 : la génération de base n'utilise JAMAIS les tuiles
+    # auto (variantes H2xx / T*). Elles sont réservées au replace.
+    pool = [t for t in CATALOGUE_HEX
+            if not t.get("auto", False) and (not familles or t["fam"] in familles)]
     if not pool:
         raise SystemExit("Aucune tuile hexagonale dans les familles choisies.")
+
+    # Quand une carte de biomes est fournie, on veut un "paysage nu" : on exclut
+    # toute tuile portant une traversée (les traversées viennent de la Phase 3).
+    if biome_map is not None:
+        pool = [t for t in pool if not has_traversal(t["edges"])]
 
     variants = [(t, k, rot_edges_hex(t["edges"], k)) for t in pool
                 for k in ([0, 1, 2, 3, 4, 5] if rotations else [0])]
@@ -558,7 +613,7 @@ def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
     return painted
 
 # ---------------------------------------------------------------------------
-# Phase 3 — rivières, routes
+# Phase 3 — rivières, routes, features
 # ---------------------------------------------------------------------------
 def add_rivers(grid, elev_map, seed, num_rivers=5):
     h = len(grid); w = len(grid[0])
@@ -678,7 +733,8 @@ def add_features(grid, seed, num_features=10):
             if grid[y][x][0]["fam"] not in ["EA", "MO"]:
                 break
         feature_fam = rng.choice(feature_fams)
-        feature_tiles = [t for t in CATALOGUE_HEX if t["fam"] == feature_fam]
+        feature_tiles = [t for t in CATALOGUE_HEX
+                         if t["fam"] == feature_fam and not t.get("auto", False)]
         if not feature_tiles:
             continue
         compatible = [t for t in feature_tiles
@@ -693,19 +749,19 @@ def add_features(grid, seed, num_features=10):
     print(f"[features] {features_placed} features ajoutées")
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.10 : remplacement avec priorité catalogue + IDs lisibles
+# CORRECTIF v2.9.11 : remplacement via catalogue enrichi (priorité H*)
 # ---------------------------------------------------------------------------
 def replace_tiles_with_traversals(grid, elev_map, seed):
     """
-    Pour chaque case portant des traversées :
-    1. Cherche dans CATALOGUE_HEX (avec rotations) -> IDs H005/H014/H072...
-    2. Fallback : cherche dans TRAV_INDEX -> IDs TPV02/TFV15/TMV14...
-    Log détaillé : catalogue vs auto.
+    Pour chaque case portant des traversées (1 trav homogène) :
+    1. Match dans CATALOGUE_HEX (designées H0xx/H1xx + variantes H2xx) via les
+       6 rotations -> IDs H* lisibles.
+    2. Filet : TRAV_INDEX (T*) si rien ne matche.
     """
     h = len(grid); w = len(grid[0])
-    replacements = 0
-    catalog_replacements = 0
-    auto_replacements = 0
+    design = 0
+    variant = 0
+    fallback = 0
 
     for y in range(h):
         for x in range(w):
@@ -716,42 +772,34 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
             if not pattern:
                 continue
 
-            # On ne remplace que si TOUTES les traversées sont identiques
             travs = {trav for (_i, trav) in pattern}
             if len(travs) != 1:
+                continue  # cellule mixte (ex: pont v+c) : on laisse peinte
+
+            found = False
+            for tile in CATALOGUE_BY_FAM.get(fam, ()):
+                for rot in range(6):
+                    r = rot_edges_hex(tile["edges"], rot)
+                    if all(r[i][1] == e[i][1] for i in range(6)):
+                        grid[y][x] = (tile, rot, tuple(r))
+                        if tile["id"].startswith("H2"):
+                            variant += 1
+                        else:
+                            design += 1
+                        found = True
+                        break
+                if found:
+                    break
+            if found:
                 continue
 
-            # 1. Chercher dans le catalogue statique (avec rotations)
-            found_in_catalog = False
-            for tile in CATALOGUE_HEX:
-                if tile["fam"] != fam or not has_traversal(tile["edges"]):
-                    continue
-                for rot in range(6):
-                    rotated = rot_edges_hex(tile["edges"], rot)
-                    ok = True
-                    for edge_idx in range(6):
-                        if rotated[edge_idx][1] != e[edge_idx][1]:
-                            ok = False
-                            break
-                    if ok:
-                        grid[y][x] = (tile, rot, tuple(rotated))
-                        replacements += 1
-                        catalog_replacements += 1
-                        found_in_catalog = True
-                        break
-                if found_in_catalog:
-                    break
+            tile = TRAV_INDEX.get((fam, pattern))
+            if tile is not None:
+                grid[y][x] = (tile, 0, tile["edges"])
+                fallback += 1
 
-            # 2. Fallback : chercher dans TRAV_INDEX
-            if not found_in_catalog:
-                tile = TRAV_INDEX.get((fam, pattern))
-                if tile is not None:
-                    grid[y][x] = (tile, 0, tile["edges"])
-                    replacements += 1
-                    auto_replacements += 1
-
-    print(f"[replace] {replacements} tuiles remplacées "
-          f"(catalogue: {catalog_replacements}, auto: {auto_replacements})")
+    print(f"[replace] {design + variant + fallback} tuiles "
+          f"(designées: {design}, variantes: {variant}, fallback: {fallback})")
 
 def add_smart_features(grid, elev_map, seed, num_features=30):
     h = len(grid); w = len(grid[0])
@@ -767,7 +815,6 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
     features_placed = 0
     for _ in range(num_features):
         feature_type = rng.choice(["village", "donjon", "cite", "marais", "underdark"])
-        placed = False
         for _ in range(200):
             x = rng.randint(0, w - 1)
             y = rng.randint(0, h - 1)
@@ -788,7 +835,8 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
 
         feature_fam = {"village": "VI", "donjon": "DN", "cite": "CD",
                        "marais": "MA", "underdark": "UD"}[feature_type]
-        feature_tiles = [t for t in CATALOGUE_HEX if t["fam"] == feature_fam]
+        feature_tiles = [t for t in CATALOGUE_HEX
+                         if t["fam"] == feature_fam and not t.get("auto", False)]
         if not feature_tiles:
             continue
         compatible = [t for t in feature_tiles
@@ -800,7 +848,6 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
             chosen = rng.choice(compatible)
             grid[y][x] = (chosen, 0, chosen["edges"])
             features_placed += 1
-            placed = True
 
     print(f"[features] {features_placed} features intelligentes ajoutées")
 
@@ -893,7 +940,7 @@ def count_unique_tiles(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.10 : IDs lisibles)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.11 : catalogue enrichi)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
@@ -946,4 +993,5 @@ if __name__ == "__main__":
     img.save(a.out)
     print(f"seed={seed}  PNG={a.out}  ({len(grid[0])}×{len(grid)} hex)")
     print(f"[biome] distribution = {count_biomes(grid)}")
-    print(f"[tiles] {len(count_unique_tiles(grid))} tuiles uniques utilisées sur {len(CATALOGUE_HEX)} (catalogue) + {len(TRAV_INDEX)} (auto)")
+    print(f"[tiles] {len(count_unique_tiles(grid))} tuiles uniques utilisées "
+          f"(catalogue total: {len(CATALOGUE_HEX)})")
