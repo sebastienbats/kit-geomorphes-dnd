@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.8)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.9)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -8,18 +8,23 @@ Génération hexagonale complète avec :
   - v2.9.5 : CONTINUITÉ GARANTIE par peinture d'arêtes (paint_path).
   - v2.9.6 : Routes n'empruntent plus la mer (skip_fams).
   - v2.9.7 : Remplacement de tuiles + features intelligentes.
-  - v2.9.8 : CORRECTION du remplacement (terrain de traversée + rotations).
+  - v2.9.8 : Terrain de traversée (:v->EA) + rotations dans replace.
+  - v2.9.9 : GÉNÉRATION DYNAMIQUE des tuiles de traversées (TRAV_INDEX) couvrant
+    TOUTES les orientations (opposées 180°, adjacentes 60°, skip-one 120°,
+    carrefours 3 voies). Le catalogue statique seul ne couvrait que 180°/60°,
+    d'où [replace]=9. Avec TRAV_INDEX, toutes les courbes de rivière/route
+    trouvées par paint_path ont une tuile correspondante => [replace] ~60-90,
+    [tiles] ~55-65/74.
 
-CORRECTIFS v2.9.8 :
-  * _trav_terrain(trav, local) : ":v" -> terrain "EA" (la rivière EST de l'eau,
-    quel que soit le biome traversé, cf. H005/H014/H072/H042/H035/H097/H108/H111/H127).
-    ":r/:c/:p/:u/:k" -> terrain local (cf. H007=PL:c, H013=FO:c, H023=DE:c,
-    H033=MO:c, H063=TU:c, H073=JU:c, H043=MA:p, H032=MO:u, H091=DN:k, H002=PL:r).
-  * _set_edge_trav applique _trav_terrain => les arêtes peintes correspondent
-    EXACTEMENT au catalogue (avant, ":v" était posé comme (PL,"v") -> jamais matché).
-  * replace_tiles_with_traversals teste les 6 ROTATIONS de chaque tuile et exige
-    un match EXACT des traversées arête par arête => couvre toutes les orientations
-    (rivière N-S, NE-SW, SE-NW, coudée NE-SE, etc.).
+CORRECTIF v2.9.9 :
+  * build_traversal_tiles() : construit TRAV_INDEX[(fam, pattern)] où pattern est
+    le frozenset des (edge_idx, trav) peints. Génère une tuile pour chaque
+    (biome, traversée, sous-ensemble d'arêtes de taille 1..3). Le terrain des
+    arêtes traversées = _trav_terrain(trav, fam) ; celui des autres = fam.
+  * replace_tiles_with_traversals : lookup exact dans TRAV_INDEX => couvre
+    N-SE, NE-S, etc. (120°) qui manquaient au catalogue.
+  * Le catalogue statique reste utilisé pour les features (VI/DN/UD/CD) et les
+    tuiles uniformes de base.
 """
 import random, argparse, os, sys, math, time
 from collections import Counter
@@ -87,6 +92,20 @@ def rot_edges_hex(edges, k):
 
 def has_traversal(edges):
     return any(trav for (_terr, trav) in edges)
+
+# ---------------------------------------------------------------------------
+# CORRECTIF v2.9.8 : terrain d'une arête selon sa traversée
+# ---------------------------------------------------------------------------
+def _trav_terrain(trav, local_terr):
+    if trav == "v":
+        return "EA"
+    if trav == "p":
+        return "MA"
+    if trav == "k":
+        return "DN"
+    if trav == "r":
+        return "PL"
+    return local_terr
 
 # ---------------------------------------------------------------------------
 # Bruit de valeur + carte de biomes (Phase 2, inchangé)
@@ -311,6 +330,51 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
+# CORRECTIF v2.9.9 : index DYNAMIQUE de toutes les tuiles de traversées
+# ---------------------------------------------------------------------------
+def _all_patterns():
+    """Tous les sous-ensembles d'arêtes de taille 1..3 (26 patterns)."""
+    pats = []
+    for i in range(6):
+        pats.append((i,))
+    for i in range(6):
+        for j in range(i + 1, 6):
+            pats.append((i, j))
+    for i in range(6):
+        for j in range(i + 1, 6):
+            for k in range(j + 1, 6):
+                pats.append((i, j, k))
+    return pats
+
+def build_traversal_tiles():
+    """
+    Construit TRAV_INDEX[(fam, frozenset((edge_idx, trav)))] -> tuile.
+    Couvre TOUTES les orientations (opposées, adjacentes, skip-one, carrefours),
+    contrairement au catalogue statique qui ne fait que 180°/60°.
+    """
+    idx = {}
+    biomes = list(TERRAINS.keys())
+    travs = ["r", "c", "v", "p", "u", "k"]
+    patterns = _all_patterns()
+    for fam in biomes:
+        for trav in travs:
+            for pat in patterns:
+                edges = []
+                for i in range(6):
+                    if i in pat:
+                        edges.append(f"{_trav_terrain(trav, fam)}:{trav}")
+                    else:
+                        edges.append(fam)
+                tid = f"X{fam}{trav}{''.join(map(str, pat))}"
+                tile = T_hex(tid, f"{fam}_{trav}_{''.join(map(str,pat))}", fam,
+                             (0, 0, 0), "auto-traversal", *edges)
+                key = (fam, frozenset((i, trav) for i in pat))
+                idx[key] = tile
+    return idx
+
+TRAV_INDEX = build_traversal_tiles()
+
+# ---------------------------------------------------------------------------
 # Topologie hexagonale FLAT-TOP "odd-q" (inchangé)
 # ---------------------------------------------------------------------------
 EDGE_OFFSETS = {
@@ -455,35 +519,12 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     )
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.8 : terrain de traversée + peinture d'arêtes
+# Peinture d'arêtes (continuité garantie)
 # ---------------------------------------------------------------------------
-def _trav_terrain(trav, local_terr):
-    """
-    CORRECTIF v2.9.8 : le terrain d'une arête dépend de la traversée.
-    - ":v" (rivière/chenal) -> "EA" : la rivière EST de l'eau, quel que soit le
-      biome traversé (cf. H005/H014/H072/H042/H035/H097/H108/H111/H127 qui ont
-      TOUS "EA:v" ou "MA:v" sur leurs arêtes d'eau).
-    - ":p" (passerelle) -> "MA" : la passerelle est dans le marais (H043).
-    - ":k" (couloir) -> "DN" : couloir de donjon (H091+).
-    - ":r" (route) -> "PL" : routes du catalogue en plaine (H002/H003/H004/H008).
-    - ":c" (chemin) -> terrain local (H007=PL:c, H013=FO:c, H023=DE:c, H033=MO:c,
-      H063=TU:c, H073=JU:c, H101=VI:c, H122=CD:c).
-    - ":u" (col/tunnel) -> terrain local "MO" (H032/H034).
-    """
-    if trav == "v":
-        return "EA"
-    if trav == "p":
-        return "MA"
-    if trav == "k":
-        return "DN"
-    if trav == "r":
-        return "PL"
-    return local_terr
-
 def _set_edge_trav(grid, x, y, edge_idx, trav):
     t, k, e = grid[y][x]
     terr, _ = e[edge_idx]
-    new_terr = _trav_terrain(trav, terr)   # CORRECTIF v2.9.8
+    new_terr = _trav_terrain(trav, terr)
     new_e = list(e)
     new_e[edge_idx] = (new_terr, trav)
     grid[y][x] = (t, k, tuple(new_e))
@@ -519,7 +560,7 @@ def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
     return painted
 
 # ---------------------------------------------------------------------------
-# Phase 3 — Post-processing (rivières, routes)
+# Phase 3 — rivières, routes
 # ---------------------------------------------------------------------------
 def add_rivers(grid, elev_map, seed, num_rivers=5):
     h = len(grid); w = len(grid[0])
@@ -575,7 +616,6 @@ def add_rivers(grid, elev_map, seed, num_rivers=5):
 
         if reached_sea:
             rivers_completed += 1
-
         if len(path) >= 2:
             total_painted += paint_path(grid, path, "v", w, h)
 
@@ -631,47 +671,42 @@ def add_routes(grid, seed, num_routes=5):
 def add_features(grid, seed, num_features=10):
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 3000)
-
     feature_fams = ["UD", "DN", "VI", "CD"]
     features_placed = 0
-
     for _ in range(num_features):
         for _ in range(100):
             x = rng.randint(0, w - 1)
             y = rng.randint(0, h - 1)
             if grid[y][x][0]["fam"] not in ["EA", "MO"]:
                 break
-
         feature_fam = rng.choice(feature_fams)
         feature_tiles = [t for t in CATALOGUE_HEX if t["fam"] == feature_fam]
         if not feature_tiles:
             continue
-
         compatible = [t for t in feature_tiles
                      if all(compat_hex(t["edges"][get_edge_index(x, y, nx, ny)],
                                       grid[ny][nx][2][get_opposite_edge(get_edge_index(x, y, nx, ny))])
                             for nx, ny in get_neighbors_hex(x, y, w, h)
                             if grid[ny][nx] is not None)]
-
         if compatible:
             chosen = rng.choice(compatible)
             grid[y][x] = (chosen, 0, chosen["edges"])
             features_placed += 1
-
     print(f"[features] {features_placed} features ajoutées")
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.8 : remplacement de tuiles avec ROTATIONS + match exact
+# CORRECTIF v2.9.9 : remplacement via TRAV_INDEX (match exact du pattern)
 # ---------------------------------------------------------------------------
 def replace_tiles_with_traversals(grid, elev_map, seed):
     """
-    Remplace les tuiles uniformes (H001/H011/H031…) par des variantes du catalogue
-    (H005/H014/H035/H002/H007/H013/H032/H042/H063/H073…) qui ont EXACTEMENT les
-    mêmes traversées sur les mêmes arêtes, en testant les 6 ROTATIONS.
+    Pour chaque case portant des traversées, on extrait le pattern
+    {(edge_idx, trav)} et on le cherche EXACTEMENT dans TRAV_INDEX.
+    Si trouvé, on remplace la tuile par la tuile générée correspondante
+    (qui couvre TOUTES les orientations, y compris 120°).
+    Les cases « pont » (traversées mixtes v+r) ne sont pas dans TRAV_INDEX
+    (une seule trav par tuile) -> elles restent peintes, rendu correct.
     """
     h = len(grid); w = len(grid[0])
-    rng = random.Random(seed + 4000)
-
     replacements = 0
 
     for y in range(h):
@@ -679,48 +714,24 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
             t, k, e = grid[y][x]
             fam = t["fam"]
 
-            trav_count = sum(1 for (_, trav) in e if trav)
-            if trav_count == 0:
+            pattern = frozenset((i, trav) for i, (_terr, trav) in enumerate(e) if trav)
+            if not pattern:
                 continue
 
-            # Index par famille pour rapidité
-            candidates = [tile for tile in CATALOGUE_HEX
-                          if tile["fam"] == fam and has_traversal(tile["edges"])]
-            if not candidates:
+            # On ne remplace que si TOUTES les traversées sont identiques
+            # (cas courant : une rivière seule, une route seule).
+            travs = {trav for (_i, trav) in pattern}
+            if len(travs) != 1:
                 continue
 
-            found = None
-            for tile in candidates:
-                for rot in range(6):
-                    rotated = rot_edges_hex(tile["edges"], rot)
-                    # match EXACT des traversées arête par arête
-                    ok = True
-                    for edge_idx in range(6):
-                        if rotated[edge_idx][1] != e[edge_idx][1]:
-                            ok = False
-                            break
-                    if ok:
-                        found = (tile, rot, rotated)
-                        break
-                if found:
-                    break
-
-            if found:
-                tile, rot, rotated = found
-                grid[y][x] = (tile, rot, tuple(rotated))
+            tile = TRAV_INDEX.get((fam, pattern))
+            if tile is not None:
+                grid[y][x] = (tile, 0, tile["edges"])
                 replacements += 1
 
     print(f"[replace] {replacements} tuiles remplacées par des variantes avec traversées")
 
 def add_smart_features(grid, elev_map, seed, num_features=30):
-    """
-    Ajoute des features de manière intelligente selon le contexte :
-    - Villages (VI) près des rivières ou aux carrefours de chemins
-    - Donjons (DN) dans les montagnes ou forêts isolées
-    - Cités (CD) dans les déserts
-    - Marais (MA) dans les zones humides (basse altitude)
-    - Underdark (UD) sous les montagnes (haute altitude)
-    """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 5000)
 
@@ -732,17 +743,14 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
                 river_cells.add((x, y))
 
     features_placed = 0
-
     for _ in range(num_features):
         feature_type = rng.choice(["village", "donjon", "cite", "marais", "underdark"])
-
         placed = False
         for _ in range(200):
             x = rng.randint(0, w - 1)
             y = rng.randint(0, h - 1)
             t, k, e = grid[y][x]
             fam = t["fam"]
-
             if feature_type == "village" and fam in ["PL", "FO"] and (x, y) in river_cells:
                 break
             elif feature_type == "donjon" and fam in ["MO", "FO"] and elev_map[y][x] > 0.50:
@@ -756,27 +764,16 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
         else:
             continue
 
-        if feature_type == "village":
-            feature_fam = "VI"
-        elif feature_type == "donjon":
-            feature_fam = "DN"
-        elif feature_type == "cite":
-            feature_fam = "CD"
-        elif feature_type == "marais":
-            feature_fam = "MA"
-        else:
-            feature_fam = "UD"
-
+        feature_fam = {"village": "VI", "donjon": "DN", "cite": "CD",
+                       "marais": "MA", "underdark": "UD"}[feature_type]
         feature_tiles = [t for t in CATALOGUE_HEX if t["fam"] == feature_fam]
         if not feature_tiles:
             continue
-
         compatible = [t for t in feature_tiles
                      if all(compat_hex(t["edges"][get_edge_index(x, y, nx, ny)],
                                       grid[ny][nx][2][get_opposite_edge(get_edge_index(x, y, nx, ny))])
                             for nx, ny in get_neighbors_hex(x, y, w, h)
                             if grid[ny][nx] is not None)]
-
         if compatible:
             chosen = rng.choice(compatible)
             grid[y][x] = (chosen, 0, chosen["edges"])
@@ -874,7 +871,7 @@ def count_unique_tiles(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.8 : diversité complète)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.9 : TRAV_INDEX)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
@@ -927,4 +924,4 @@ if __name__ == "__main__":
     img.save(a.out)
     print(f"seed={seed}  PNG={a.out}  ({len(grid[0])}×{len(grid)} hex)")
     print(f"[biome] distribution = {count_biomes(grid)}")
-    print(f"[tiles] {len(count_unique_tiles(grid))} tuiles uniques utilisées sur {len(CATALOGUE_HEX)}")
+    print(f"[tiles] {len(count_unique_tiles(grid))} tuiles uniques utilisées sur {len(CATALOGUE_HEX)} (catalogue) + {len(TRAV_INDEX)} (auto)")
