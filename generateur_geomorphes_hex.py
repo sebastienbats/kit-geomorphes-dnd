@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 améliorée v2.9.3)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 corrigée v2.9.4)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -8,13 +8,12 @@ Génération hexagonale complète avec :
   - v2.9.1 : Whittaker avec élévation (MO), compat_hex lâche, routes simplifiées.
   - v2.9.2 : Rivières robustes (seuil 0.60, chemins longs, contraintes assouplies).
   - v2.9.3 : Rivières avec tolérance remontée, routes avec chemins :c, features densifiées.
+  - v2.9.4 : CORRECTION BUG IndexError dans add_rivers (indices inversés elev_map[ny][nx]).
 
-CORRECTIFS v2.9.3 :
-  * add_rivers : tolérance +0.05 sur l'élévation (permet de franchir des cols),
-    chemins forcés jusqu'à la mer ou 150 étapes, log du nombre de rivières complètes.
-  * add_routes : utilise aussi les tuiles avec :c (chemins), pas seulement :r (routes),
-    crée des segments continus entre POIs.
-  * add_features : densité augmentée (10 features au lieu de 5), variété UD/DN/VI/CD.
+CORRECTIF v2.9.4 :
+  * add_rivers : correction de l'accès à elev_map[best_neighbor[1]][best_neighbor[0]]
+    au lieu de elev_map[best_neighbor[0]][best_neighbor[1]] (best_neighbor = (nx, ny),
+    mais elev_map est indexé par [y][x]).
 """
 import random, argparse, os, sys, math, time
 from collections import Counter
@@ -452,13 +451,14 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     )
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.3 : Phase 3 — Post-processing amélioré
+# CORRECTIF v2.9.4 : Phase 3 — Post-processing avec bug IndexError corrigé
 # ---------------------------------------------------------------------------
 
 def add_rivers(grid, elev_map, seed, num_rivers=5):
     """
     Ajoute des rivières : descente depuis les montagnes vers la mer.
     v2.9.3 : tolérance +0.05 sur l'élévation, chemins forcés jusqu'à 150 étapes.
+    v2.9.4 : CORRECTION BUG IndexError — elev_map[ny][nx] au lieu de elev_map[nx][ny].
     """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 1000)
@@ -496,9 +496,15 @@ def add_rivers(grid, elev_map, seed, num_rivers=5):
                     continue
                 # CORRECTIF v2.9.3 : tolérance +0.05 sur l'élévation
                 if elev_map[ny][nx] < best_elev + 0.05:
-                    if best_neighbor is None or elev_map[ny][nx] < elev_map[best_neighbor[0]][best_neighbor[1]]:
-                        best_elev = elev_map[ny][nx]
+                    # CORRECTIF v2.9.4 : best_neighbor = (nx, ny), donc [1]=ny, [0]=nx
+                    if best_neighbor is None:
                         best_neighbor = (nx, ny)
+                        best_elev = elev_map[ny][nx]
+                    else:
+                        best_nx, best_ny = best_neighbor
+                        if elev_map[ny][nx] < elev_map[best_ny][best_nx]:
+                            best_neighbor = (nx, ny)
+                            best_elev = elev_map[ny][nx]
             
             if best_neighbor is None:
                 break
@@ -745,7 +751,7 @@ def count_biomes(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 améliorée v2.9.3)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 corrigée v2.9.4)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
