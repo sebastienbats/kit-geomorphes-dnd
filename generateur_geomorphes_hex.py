@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 corrigée v2.9.2)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 améliorée v2.9.3)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
   - Phase 3 : Post-processing (rivières, routes, features) (v2.9)
   - v2.9.1 : Whittaker avec élévation (MO), compat_hex lâche, routes simplifiées.
   - v2.9.2 : Rivières robustes (seuil 0.60, chemins longs, contraintes assouplies).
+  - v2.9.3 : Rivières avec tolérance remontée, routes avec chemins :c, features densifiées.
 
-CORRECTIFS v2.9.2 :
-  * _whittaker : seuil MO à 0.60 (plus de montagnes).
-  * add_rivers : seuil source 0.60, chemins jusqu'à 100 étapes, contraintes assouplies
-    (cherche tuiles avec au moins une arête EA:v, pas d'exigence sur arêtes spécifiques).
-  * Log : affiche nombre de sources trouvées.
+CORRECTIFS v2.9.3 :
+  * add_rivers : tolérance +0.05 sur l'élévation (permet de franchir des cols),
+    chemins forcés jusqu'à la mer ou 150 étapes, log du nombre de rivières complètes.
+  * add_routes : utilise aussi les tuiles avec :c (chemins), pas seulement :r (routes),
+    crée des segments continus entre POIs.
+  * add_features : densité augmentée (10 features au lieu de 5), variété UD/DN/VI/CD.
 """
 import random, argparse, os, sys, math, time
 from collections import Counter
 
 # ---------------------------------------------------------------------------
-# Système hexagonal complet (Phases 1-2)
+# Système hexagonal complet (Phases 1-2, inchangé)
 # ---------------------------------------------------------------------------
 DIRECTIONS_HEX = ["N", "NE", "SE", "S", "SW", "NW"]
 
@@ -83,7 +85,7 @@ def has_traversal(edges):
     return any(trav for (_terr, trav) in edges)
 
 # ---------------------------------------------------------------------------
-# Bruit de valeur + carte de biomes (Phase 2)
+# Bruit de valeur + carte de biomes (Phase 2, inchangé)
 # ---------------------------------------------------------------------------
 def _hash2(ix, iy, seed):
     n = (ix * 374761393 + iy * 668265263 + seed * 1442695040888963407) & 0xffffffffffffffff
@@ -450,18 +452,17 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     )
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.2 : Phase 3 — Post-processing (rivières robustes, routes, features)
+# CORRECTIF v2.9.3 : Phase 3 — Post-processing amélioré
 # ---------------------------------------------------------------------------
 
-def add_rivers(grid, elev_map, seed, num_rivers=3):
+def add_rivers(grid, elev_map, seed, num_rivers=5):
     """
     Ajoute des rivières : descente depuis les montagnes vers la mer.
-    Version robuste avec contraintes assouplies.
+    v2.9.3 : tolérance +0.05 sur l'élévation, chemins forcés jusqu'à 150 étapes.
     """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 1000)
     
-    # Identifier les sources (montagnes avec élévation > 0.60)
     sources = []
     for y in range(h):
         for x in range(w):
@@ -474,27 +475,30 @@ def add_rivers(grid, elev_map, seed, num_rivers=3):
     
     print(f"[rivers] {len(sources)} sources trouvées")
     
-    # Trier par élévation décroissante
     sources.sort(key=lambda s: s[2], reverse=True)
-    rng.shuffle(sources[:num_rivers * 2])
+    rng.shuffle(sources[:num_rivers * 3])
     
+    rivers_completed = 0
     rivers_placed = 0
     
     for sx, sy, _ in sources[:num_rivers]:
         path = [(sx, sy)]
         cx, cy = sx, sy
         visited = {(sx, sy)}
+        reached_sea = False
         
-        for _ in range(100):
+        for step in range(150):
             best_neighbor = None
             best_elev = elev_map[cy][cx]
             
             for nx, ny in get_neighbors_hex(cx, cy, w, h):
                 if (nx, ny) in visited:
                     continue
-                if elev_map[ny][nx] < best_elev:
-                    best_elev = elev_map[ny][nx]
-                    best_neighbor = (nx, ny)
+                # CORRECTIF v2.9.3 : tolérance +0.05 sur l'élévation
+                if elev_map[ny][nx] < best_elev + 0.05:
+                    if best_neighbor is None or elev_map[ny][nx] < elev_map[best_neighbor[0]][best_neighbor[1]]:
+                        best_elev = elev_map[ny][nx]
+                        best_neighbor = (nx, ny)
             
             if best_neighbor is None:
                 break
@@ -504,13 +508,15 @@ def add_rivers(grid, elev_map, seed, num_rivers=3):
             visited.add((nx, ny))
             
             if grid[ny][nx][0]["fam"] == "EA":
+                reached_sea = True
                 break
             
             cx, cy = nx, ny
         
-        if len(path) < 3:
-            continue
+        if reached_sea:
+            rivers_completed += 1
         
+        # Remplacer les tuiles du chemin
         for i in range(1, len(path) - 1):
             px, py = path[i]
             target_fam = grid[py][px][0]["fam"]
@@ -539,10 +545,13 @@ def add_rivers(grid, elev_map, seed, num_rivers=3):
                 grid[py][px] = (chosen, 0, chosen["edges"])
                 rivers_placed += 1
     
-    print(f"[rivers] {rivers_placed} cellules modifiées")
+    print(f"[rivers] {rivers_completed}/{num_rivers} rivières complètes, {rivers_placed} cellules modifiées")
 
-def add_routes(grid, seed, num_routes=3):
-    """Ajoute des routes : liens entre points d'intérêt."""
+def add_routes(grid, seed, num_routes=5):
+    """
+    Ajoute des routes : liens entre points d'intérêt.
+    v2.9.3 : utilise aussi les chemins :c (pas seulement :r), crée des segments continus.
+    """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 2000)
     
@@ -550,7 +559,7 @@ def add_routes(grid, seed, num_routes=3):
     for y in range(h):
         for x in range(w):
             fam = grid[y][x][0]["fam"]
-            if fam in ["VI", "CD", "PL"] and rng.random() < 0.1:
+            if fam in ["VI", "CD", "PL"] and rng.random() < 0.15:
                 pois.append((x, y))
     
     if len(pois) < 2:
@@ -594,8 +603,9 @@ def add_routes(grid, seed, num_routes=3):
             if target_fam == "EA":
                 continue
             
+            # CORRECTIF v2.9.3 : cherche d'abord :r, puis :c
             route_tiles = [t for t in CATALOGUE_HEX 
-                          if t["fam"] == target_fam and any(e[1] == "r" for e in t["edges"])]
+                          if t["fam"] == target_fam and any(e[1] in ["r", "c"] for e in t["edges"])]
             
             if not route_tiles:
                 continue
@@ -613,8 +623,11 @@ def add_routes(grid, seed, num_routes=3):
     
     print(f"[routes] {routes_placed} cellules modifiées")
 
-def add_features(grid, seed, num_features=5):
-    """Ajoute des features : UD/DN/VI/CD."""
+def add_features(grid, seed, num_features=10):
+    """
+    Ajoute des features : UD/DN/VI/CD.
+    v2.9.3 : densité augmentée (10 au lieu de 5).
+    """
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 3000)
     
@@ -625,7 +638,7 @@ def add_features(grid, seed, num_features=5):
         for _ in range(100):
             x = rng.randint(0, w - 1)
             y = rng.randint(0, h - 1)
-            if grid[y][x][0]["fam"] != "EA":
+            if grid[y][x][0]["fam"] not in ["EA", "MO"]:
                 break
         
         feature_fam = rng.choice(feature_fams)
@@ -732,7 +745,7 @@ def count_biomes(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 corrigée v2.9.2)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 améliorée v2.9.3)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
@@ -746,9 +759,9 @@ if __name__ == "__main__":
     ap.add_argument("--no-rivers", action="store_true", help="désactive les rivières")
     ap.add_argument("--no-routes", action="store_true", help="désactive les routes")
     ap.add_argument("--no-features", action="store_true", help="désactive les features")
-    ap.add_argument("--num-rivers", type=int, default=3, help="nombre de rivières")
-    ap.add_argument("--num-routes", type=int, default=3, help="nombre de routes")
-    ap.add_argument("--num-features", type=int, default=5, help="nombre de features")
+    ap.add_argument("--num-rivers", type=int, default=5, help="nombre de rivières")
+    ap.add_argument("--num-routes", type=int, default=5, help="nombre de routes")
+    ap.add_argument("--num-features", type=int, default=10, help="nombre de features")
     a = ap.parse_args()
 
     if Image is None:
