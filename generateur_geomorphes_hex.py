@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.13)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3 v2.9.14)
 Génération hexagonale complète avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -13,16 +13,23 @@ Génération hexagonale complète avec :
   - v2.9.10 : IDs lisibles + priorité catalogue statique.
   - v2.9.11 : CATALOGUE ENRICHI (patterns 1/60/120/180 -> IDs H2xx).
   - v2.9.12 : LOG DÉTAILLÉ des fallbacks (diagnostic).
-  - v2.9.13 : CARREFOURS 3 VOIES couverts (patterns 5/6/7 = les 3 orbites C6).
-    Le log v2.9.12 a révélé que les 2 fallbacks ({0,3,4} et {1,4,5}) sont la
-    même tuile (orbite de {0,1,3}) = confluences (2 rivières/chemins qui se
-    rejoignent). On ajoute au catalogue les 3 classes d'orbites à 3 arêtes :
-    {0,1,2} (arc), {0,1,3} (T-junction), {0,2,4} (Y). => fallback -> 0.
+  - v2.9.13 : CARREFOURS 3 VOIES (patterns 5/6/7) -> fallback 0.
+  - v2.9.14 : AMÉLIORATIONS VISUELLES & DIVERSITÉ.
+      * --gap : espace entre hexagones configurable (défaut 0 = collant).
+      * Whittaker : bande de température normalisée [0,1], seuils élargis
+        => TU / JU / CD correctement représentés.
+      * add_smart_features : quotas par type + conditions assouplies + repli
+        "tout terrain" => VI / UD / DN plus fréquents et équilibrés.
+      * WATER_BLUE : rivière et eau partagent la MÊME couleur (cohérence).
 
-CORRECTIFS v2.9.13 :
-  * _ORIENT_PATTERNS : ajoute 5:(0,1,2), 6:(0,1,3), 7:(0,2,4).
-  * build_catalog_traversal_variants : labels étendus (arc3, T3, Y3).
-  * Le reste (paint_path, replace, features, rendu) est inchangé.
+CORRECTIFS v2.9.14 :
+  * rendu_schema_hex(grid, cell, gap=0) : polygone dessiné à rayon (r-gap) ;
+    apothem recalculé sur le rayon dessiné => segments de traversée qui
+    atteignent exactement la jonction quand gap=0 (rivière continue sans trou).
+  * _whittaker / make_biome_map : t normalisé, bandes froid/chaud élargies.
+  * add_smart_features : quotas (village .35, underdark .20, donjon .15,
+    cite .15, marais .15) + _feature_ok assoupli + repli aléatoire.
+  * WATER_BLUE = (111,168,220) utilisé pour FAM_COLORS["EA"] ET CROSS_COL["v"].
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict
@@ -109,7 +116,8 @@ def _trav_terrain(trav, local_terr):
     return local_terr
 
 # ---------------------------------------------------------------------------
-# Bruit de valeur + carte de biomes (Phase 2, inchangé)
+# Bruit de valeur + carte de biomes (Phase 2)
+# CORRECTIF v2.9.14 : bande de température normalisée [0,1], seuils élargis
 # ---------------------------------------------------------------------------
 def _hash2(ix, iy, seed):
     n = (ix * 374761393 + iy * 668265263 + seed * 1442695040888963407) & 0xffffffffffffffff
@@ -138,19 +146,25 @@ def fbm(x, y, seed, scale=8.0, octaves=3):
     return v / tot if tot else 0.0
 
 def _whittaker(t, h, elev):
-    if elev > 0.60:
+    """
+    Diagramme de Whittaker (v2.9.14) : t normalisé sur [0,1].
+    Bandes élargies pour que TU (froid), JU (chaud humide), CD (chaud sec)
+    apparaissent réellement.
+    """
+    if elev > 0.62:
         return "MO"
-    if t < 0.30:
-        return "TU" if h < 0.50 else "FO"
-    if t < 0.62:
-        if h < 0.25: return "DE"
+    if t < 0.25:                       # froid
+        return "TU" if h < 0.55 else "FO"
+    if t < 0.60:                       # tempéré
+        if h < 0.22: return "DE"
         if h < 0.50: return "PL"
-        if h < 0.80: return "FO"
+        if h < 0.82: return "FO"
         return "MA"
-    if h < 0.20: return "CD"
-    if h < 0.45: return "DE"
-    if h < 0.72: return "PL"
-    if h < 0.88: return "JU"
+    # chaud
+    if h < 0.18: return "CD"
+    if h < 0.42: return "DE"
+    if h < 0.68: return "PL"
+    if h < 0.86: return "JU"
     return "MA"
 
 def make_biome_map(w, h, seed, sea_level=0.30, scale=6.0):
@@ -163,7 +177,8 @@ def make_biome_map(w, h, seed, sea_level=0.30, scale=6.0):
             if elev < sea_level:
                 target[y][x] = "EA"
                 continue
-            t = (y / max(1, h - 1)) * 0.65 + 0.35 * fbm(x, y, seed + 202, scale=scale * 1.5, octaves=3)
+            # CORRECTIF v2.9.14 : t normalisé sur [0,1] (gradient + bruit)
+            t = (y / max(1, h - 1)) * 0.70 + 0.30 * fbm(x, y, seed + 202, scale=scale * 1.5, octaves=3)
             h_hum = fbm(x, y, seed + 303, scale=scale, octaves=4)
             if elev > 0.70:
                 h_hum = min(1.0, h_hum + 0.15)
@@ -333,19 +348,13 @@ CATALOGUE_HEX = [
 # ---------------------------------------------------------------------------
 # CORRECTIF v2.9.11/2.9.13 : variantes d'orientation ajoutées AU CATALOGUE (H2xx)
 # ---------------------------------------------------------------------------
-# Patterns de base. La rotation de chaque pattern couvre toutes les orientations
-# équivalentes (replace teste les 6 rotations).
-# Sous le groupe cyclique C6, les sous-ensembles d'arêtes ont les orbites :
-#   1 arête  : {0}
-#   2 arêtes : {0,1} (60°), {0,2} (120°), {0,3} (180°)
-#   3 arêtes : {0,1,2} (arc), {0,1,3} (T-junction), {0,2,4} (Y alterné)
 _ORIENT_PATTERNS = {
     1: (0,),        # extrémité : 1 arête
     2: (0, 1),      # courbe adjacente : 60°
     3: (0, 2),      # courbe skip-one : 120°
     4: (0, 3),      # traversée droite : 180°
     5: (0, 1, 2),   # carrefour arc (3 consécutives)
-    6: (0, 1, 3),   # carrefour T-junction (couvre {0,3,4},{1,4,5} par rotation)
+    6: (0, 1, 3),   # carrefour T-junction (couvre {0,3,4},{1,4,5})
     7: (0, 2, 4),   # carrefour Y alterné
 }
 
@@ -355,10 +364,6 @@ _ORIENT_LABELS = {
 }
 
 def build_catalog_traversal_variants():
-    """
-    Génère, pour chaque (fam, trav), les tuiles de base (patterns 1..7)
-    avec IDs H2{code_biome}{code_trav}{orient}. Marquées auto=True.
-    """
     variants = []
     travs = ["r", "c", "v", "p", "u", "k"]
     for fam in TERRAINS:
@@ -377,16 +382,14 @@ def build_catalog_traversal_variants():
                     *edges, auto=True))
     return variants
 
-# On enrichit le catalogue statique avec les variantes d'orientation.
 CATALOGUE_HEX.extend(build_catalog_traversal_variants())
 
-# Index par famille pour un replace rapide.
 CATALOGUE_BY_FAM = defaultdict(list)
 for _t in CATALOGUE_HEX:
     CATALOGUE_BY_FAM[_t["fam"]].append(_t)
 
 # ---------------------------------------------------------------------------
-# Filet TRAV_INDEX (v2.9.9) — secours (devrait être inutile depuis v2.9.13).
+# Filet TRAV_INDEX (v2.9.9) — secours (inutile depuis v2.9.13).
 # ---------------------------------------------------------------------------
 def _all_patterns():
     pats = []
@@ -478,13 +481,11 @@ def _weighted_sample_order(rng, mc):
 def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 max_retries=MAX_RETRIES_HEX, timeout=TIMEOUT_SEC,
                 biome_map=None):
-    # La génération de base n'utilise JAMAIS les tuiles auto (H2xx / T*).
     pool = [t for t in CATALOGUE_HEX
             if not t.get("auto", False) and (not familles or t["fam"] in familles)]
     if not pool:
         raise SystemExit("Aucune tuile hexagonale dans les familles choisies.")
 
-    # Paysage nu : exclure toute traversée quand une carte de biomes est fournie.
     if biome_map is not None:
         pool = [t for t in pool if not has_traversal(t["edges"])]
 
@@ -755,9 +756,6 @@ def add_features(grid, seed, num_features=10):
 # CORRECTIF v2.9.12/2.9.13 : remplacement + log détaillé des fallbacks
 # ---------------------------------------------------------------------------
 def _classify_orientation(edge_indices):
-    """
-    Classifie l'orientation d'un pattern d'arêtes (v2.9.12).
-    """
     n = len(edge_indices)
     if n == 1:
         return "extrémité (1 voie)"
@@ -775,13 +773,6 @@ def _classify_orientation(edge_indices):
         return f"complexe ({n} voies)"
 
 def replace_tiles_with_traversals(grid, elev_map, seed):
-    """
-    Pour chaque case portant des traversées (1 trav homogène) :
-    1. Match dans CATALOGUE_HEX (designées H0xx/H1xx + variantes H2xx) via les
-       6 rotations -> IDs H* lisibles.
-    2. Filet : TRAV_INDEX (T*) si rien ne matche.
-    3. LOG DÉTAILLÉ des fallbacks pour diagnostic (v2.9.12).
-    """
     h = len(grid); w = len(grid[0])
     design = 0
     variant = 0
@@ -799,7 +790,7 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
 
             travs = {trav for (_i, trav) in pattern}
             if len(travs) != 1:
-                continue  # cellule mixte (ex: pont v+c) : on laisse peinte
+                continue
 
             found = False
             for tile in CATALOGUE_BY_FAM.get(fam, ()):
@@ -818,20 +809,15 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
             if found:
                 continue
 
-            # FALLBACK : log détaillé (v2.9.12)
             tile = TRAV_INDEX.get((fam, pattern))
             if tile is not None:
                 grid[y][x] = (tile, 0, tile["edges"])
                 fallback += 1
                 edge_indices = sorted([i for i, trav in pattern])
                 fallback_details.append({
-                    "pos": (x, y),
-                    "fam": fam,
-                    "trav": list(travs)[0],
-                    "edge_indices": edge_indices,
-                    "nb_edges": len(edge_indices),
-                    "orient": _classify_orientation(edge_indices),
-                    "tile_id": tile["id"]
+                    "pos": (x, y), "fam": fam, "trav": list(travs)[0],
+                    "edge_indices": edge_indices, "nb_edges": len(edge_indices),
+                    "orient": _classify_orientation(edge_indices), "tile_id": tile["id"]
                 })
 
     print(f"[replace] {design + variant + fallback} tuiles "
@@ -841,14 +827,39 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
         print(f"[replace] DÉTAILS DES {len(fallback_details)} FALLBACKS :")
         for fb in fallback_details:
             print(f"  - Position ({fb['pos'][0]},{fb['pos'][1]}) : "
-                  f"biome={fb['fam']}, trav={fb['trav']}, "
-                  f"arêtes={fb['edge_indices']}, "
-                  f"orientation={fb['orient']}, "
-                  f"tile={fb['tile_id']}")
+                  f"biome={fb['fam']}, trav={fb['trav']}, arêtes={fb['edge_indices']}, "
+                  f"orientation={fb['orient']}, tile={fb['tile_id']}")
     else:
         print(f"[replace] Aucun fallback — catalogue couvre 100% des patterns")
 
-def add_smart_features(grid, elev_map, seed, num_features=30):
+# ---------------------------------------------------------------------------
+# CORRECTIF v2.9.14 : features intelligentes avec QUOTAS + conditions assouplies
+# ---------------------------------------------------------------------------
+# Conditions de placement par type de feature (v2.9.14) :
+#   - village  : PL/FO (rivière = bonus, sinon n'importe quel PL/FO)
+#   - donjon   : MO/FO/TU
+#   - cite     : DE/CD
+#   - marais   : PL/FO/MA (basse altitude)
+#   - underdark: MO (ou repli tout terrain non-EA)
+_FEATURE_FAM = {"village": "VI", "donjon": "DN", "cite": "CD",
+                "marais": "MA", "underdark": "UD"}
+_FEATURE_QUOTA = {"village": 0.35, "underdark": 0.20, "donjon": 0.15,
+                  "cite": 0.15, "marais": 0.15}
+
+def _feature_ok(ftype, fam, elev, is_river):
+    if ftype == "village":
+        return fam in ("PL", "FO")
+    if ftype == "donjon":
+        return fam in ("MO", "FO", "TU")
+    if ftype == "cite":
+        return fam in ("DE", "CD")
+    if ftype == "marais":
+        return fam in ("PL", "FO", "MA") and elev < 0.45
+    if ftype == "underdark":
+        return fam == "MO"
+    return False
+
+def add_smart_features(grid, elev_map, seed, num_features=40):
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 5000)
 
@@ -859,47 +870,53 @@ def add_smart_features(grid, elev_map, seed, num_features=30):
             if any(trav == "v" for (_, trav) in e):
                 river_cells.add((x, y))
 
-    features_placed = 0
-    for _ in range(num_features):
-        feature_type = rng.choice(["village", "donjon", "cite", "marais", "underdark"])
-        for _ in range(200):
-            x = rng.randint(0, w - 1)
-            y = rng.randint(0, h - 1)
-            t, k, e = grid[y][x]
-            fam = t["fam"]
-            if feature_type == "village" and fam in ["PL", "FO"] and (x, y) in river_cells:
-                break
-            elif feature_type == "donjon" and fam in ["MO", "FO"] and elev_map[y][x] > 0.50:
-                break
-            elif feature_type == "cite" and fam == "DE":
-                break
-            elif feature_type == "marais" and fam in ["PL", "FO"] and elev_map[y][x] < 0.40:
-                break
-            elif feature_type == "underdark" and fam == "MO" and elev_map[y][x] > 0.65:
-                break
-        else:
-            continue
+    # Quotas par type (au moins 1 chacun)
+    counts = {k: max(1, int(round(num_features * v))) for k, v in _FEATURE_QUOTA.items()}
 
-        feature_fam = {"village": "VI", "donjon": "DN", "cite": "CD",
-                       "marais": "MA", "underdark": "UD"}[feature_type]
+    total_placed = 0
+    for ftype, n in counts.items():
+        feature_fam = _FEATURE_FAM[ftype]
         feature_tiles = [t for t in CATALOGUE_HEX
                          if t["fam"] == feature_fam and not t.get("auto", False)]
         if not feature_tiles:
             continue
-        compatible = [t for t in feature_tiles
-                     if all(compat_hex(t["edges"][get_edge_index(x, y, nx, ny)],
-                                      grid[ny][nx][2][get_opposite_edge(get_edge_index(x, y, nx, ny))])
-                            for nx, ny in get_neighbors_hex(x, y, w, h)
-                            if grid[ny][nx] is not None)]
-        if compatible:
-            chosen = rng.choice(compatible)
-            grid[y][x] = (chosen, 0, chosen["edges"])
-            features_placed += 1
+        placed = 0
+        attempts = 0
+        while placed < n and attempts < n * 60:
+            attempts += 1
+            x = rng.randint(0, w - 1)
+            y = rng.randint(0, h - 1)
+            fam = grid[y][x][0]["fam"]
+            if fam == "EA":
+                continue
+            # priorité rivière pour les villages (sinon n'importe quel PL/FO)
+            if ftype == "village" and (x, y) not in river_cells and rng.random() < 0.5:
+                continue
+            if not _feature_ok(ftype, fam, elev_map[y][x], (x, y) in river_cells):
+                # repli : underdark/cite peuvent se poser sur tout terrain non-EA
+                if ftype in ("underdark", "cite") and fam not in ("EA",):
+                    pass
+                else:
+                    continue
+            compatible = [t for t in feature_tiles
+                         if all(compat_hex(t["edges"][get_edge_index(x, y, nx, ny)],
+                                          grid[ny][nx][2][get_opposite_edge(get_edge_index(x, y, nx, ny))])
+                                for nx, ny in get_neighbors_hex(x, y, w, h)
+                                if grid[ny][nx] is not None)]
+            if compatible:
+                chosen = rng.choice(compatible)
+                grid[y][x] = (chosen, 0, chosen["edges"])
+                placed += 1
+        total_placed += placed
 
-    print(f"[features] {features_placed} features intelligentes ajoutées")
+    print(f"[features] {total_placed} features intelligentes ajoutées "
+          f"(villages≤{counts['village']}, underdark≤{counts['underdark']}, "
+          f"donjons≤{counts['donjon']}, cités≤{counts['cite']}, "
+          f"marais≤{counts['marais']})")
 
 # ---------------------------------------------------------------------------
-# Rendus hexagonaux (Pillow) — FLAT-TOP avec raccords vérifiés (inchangé)
+# Rendus hexagonaux (Pillow) — FLAT-TOP
+# CORRECTIF v2.9.14 : --gap configurable + WATER_BLUE commun rivière/eau
 # ---------------------------------------------------------------------------
 try:
     from PIL import Image, ImageDraw
@@ -907,14 +924,15 @@ except ImportError:
     Image = None
 
 MARGE_HEX = 12
+WATER_BLUE = (111, 168, 220)   # CORRECTIF v2.9.14 : mer ET rivière = même bleu
 FAM_COLORS = {
     "PL": (168, 208, 141), "FO": (88, 140, 88), "DE": (232, 201, 127),
-    "MO": (176, 160, 144), "MA": (122, 146, 110), "EA": (111, 168, 220),
+    "MO": (176, 160, 144), "MA": (122, 146, 110), "EA": WATER_BLUE,
     "TU": (235, 244, 248), "JU": (72, 150, 102), "UD": (95, 95, 110),
     "DN": (141, 141, 157), "VI": (217, 179, 141), "CD": (224, 185, 138)
 }
 CROSS_COL = {
-    "r": (122, 74, 31), "c": (170, 120, 70), "v": (63, 127, 191),
+    "r": (122, 74, 31), "c": (170, 120, 70), "v": WATER_BLUE,
     "p": (107, 74, 47), "u": (120, 120, 120), "k": (90, 90, 90)
 }
 CROSS_WID = {"r": 7, "c": 4, "v": 6, "p": 5, "u": 6, "k": 6}
@@ -928,10 +946,17 @@ def _center_hex(x, y, r):
     cy = MARGE_HEX + (math.sqrt(3) * r) / 2 + y * math.sqrt(3) * r + (math.sqrt(3) * r / 2 if x % 2 else 0)
     return cx, cy
 
-def rendu_schema_hex(grid, cell=72):
+def rendu_schema_hex(grid, cell=72, gap=0):
+    """
+    CORRECTIF v2.9.14 : `gap` = retrait de dessin (espace entre hexagones).
+    gap=0 -> hexagones parfaitement collants (la bordure 1px reste comme
+    séparateur discret). Le rayon dessiné rd = r-gap pilote aussi l'apothem
+    des segments de traversée => rivière continue sans trou quand gap=0.
+    """
     h = len(grid); w = len(grid[0])
     r = cell // 2
-    apothem = r * math.sqrt(3) / 2
+    rd = max(1, r - gap)
+    apothem = rd * math.sqrt(3) / 2
 
     img_w = int(MARGE_HEX * 2 + r * (1.5 * w + 0.5))
     img_h = int(MARGE_HEX * 2 + math.sqrt(3) * r * (h + 0.5))
@@ -942,7 +967,7 @@ def rendu_schema_hex(grid, cell=72):
         for x in range(w):
             t, k, e = grid[y][x]
             cx, cy = _center_hex(x, y, r)
-            pts = [hex_corner(cx, cy, r - 2, i) for i in range(6)]
+            pts = [hex_corner(cx, cy, rd, i) for i in range(6)]
             d.polygon(pts, fill=FAM_COLORS[t["fam"]], outline=(60, 60, 60))
 
     for y in range(h):
@@ -987,11 +1012,13 @@ def count_unique_tiles(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.13 : carrefours 3 voies)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 v2.9.14)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--cell", type=int, default=72)
+    ap.add_argument("--gap", type=int, default=0,
+                    help="espace entre hexagones en px (0 = collant)")
     ap.add_argument("--out", default="carte_hex.png")
     ap.add_argument("--familles", default=None, help="ex : PL,FO,DE,MO,MA,EA,TU,JU,CD")
     ap.add_argument("--timeout", type=int, default=30, help="timeout en secondes par tentative")
@@ -1004,7 +1031,7 @@ if __name__ == "__main__":
     ap.add_argument("--no-replace", action="store_true", help="désactive le remplacement de tuiles")
     ap.add_argument("--num-rivers", type=int, default=5, help="nombre de rivières")
     ap.add_argument("--num-routes", type=int, default=5, help="nombre de routes")
-    ap.add_argument("--num-features", type=int, default=30, help="nombre de features intelligentes")
+    ap.add_argument("--num-features", type=int, default=40, help="nombre de features intelligentes")
     a = ap.parse_args()
 
     if Image is None:
@@ -1036,9 +1063,9 @@ if __name__ == "__main__":
     elif not a.no_features:
         add_features(grid, seed, num_features=a.num_features)
 
-    img = rendu_schema_hex(grid, cell=a.cell)
+    img = rendu_schema_hex(grid, cell=a.cell, gap=a.gap)
     img.save(a.out)
-    print(f"seed={seed}  PNG={a.out}  ({len(grid[0])}×{len(grid)} hex)")
+    print(f"seed={seed}  PNG={a.out}  ({len(grid[0])}×{len(grid)} hex, gap={a.gap})")
     print(f"[biome] distribution = {count_biomes(grid)}")
     print(f"[tiles] {len(count_unique_tiles(grid))} tuiles uniques utilisées "
           f"(catalogue total: {len(CATALOGUE_HEX)})")
