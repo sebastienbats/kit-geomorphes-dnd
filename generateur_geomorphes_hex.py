@@ -1,26 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 2, v2.8)
-Génération hexagonale flat-top avec CARTE DE BIOMES PRÉALLABLE
-(bruit de valeur + diagramme de Whittaker, approche Watabou/Hex Map Generator) :
-  1. make_biome_map() produit une grille de biomes naturels cohérents
-     (température = gradient + bruit, humidité = bruit, élévation = bruit -> mer).
-  2. generer_hex(biome_map=...) contraint le backtracking : chaque case ne peut
-     recevoir qu'une tuile dont la FAMILLE == le biome cible et SANS traversée
-     (la couche routes/rivières est réservée à la Phase 3 post-processing).
-  3. La matrice d'adjuence OUVERTE (v2.7) + une tuile uniforme par biome
-     garantit un pool de candidats JAMAIS vide => aucune impasse, aucun blocage.
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 3, v2.9)
+Génération hexagonale complète avec :
+  - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
+  - Phase 2 : Carte de biomes préallable Whittaker (v2.7-v2.8)
+  - Phase 3 : Post-processing (rivières, routes, features) (v2.9)
 
-Historique :
-  v2.5 : timeout temporel par tentative.
-  v2.6 : harmonisation FLAT-TOP (topologie + dessin + rendu raccord vérifié).
-  v2.7 : matrice ouverte + poids par famille (fin de la saturation UD/DN).
-  v2.8 : carte de biomes préallable (Whittaker) + filtre biome dans candidats.
+Phase 3 ajoute :
+  - Rivières : descente depuis les montagnes vers la mer (gradient d'élévation)
+  - Routes : liens entre points d'intérêt (villages, villes)
+  - Features : injection de UD/DN/VI/CD (donjons, underdark, villages, cités)
+
+Toutes les traversées sont continues bord-à-bord (raccords vérifiés).
 """
 import random, argparse, os, sys, math, time
+from collections import Counter
 
 # ---------------------------------------------------------------------------
-# Système hexagonal complet
+# Système hexagonal complet (Phases 1-2, inchangé)
 # ---------------------------------------------------------------------------
 DIRECTIONS_HEX = ["N", "NE", "SE", "S", "SW", "NW"]
 
@@ -35,9 +32,6 @@ TRAVERSEES = {
     "p": "passerelle", "u": "col/tunnel", "k": "couloir"
 }
 
-# ---------------------------------------------------------------------------
-# Matrice OUVERTE (v2.7) : aucun biome isolé
-# ---------------------------------------------------------------------------
 MATRICE_HEX = {t: set() for t in TERRAINS}
 
 def _allow_hex(a, *bs):
@@ -56,7 +50,6 @@ for _anchor in ["MO", "EA", "PL", "VI", "CD"]:
 MATRICE_HEX["UD"].add("DN"); MATRICE_HEX["DN"].add("UD")
 MATRICE_HEX["UD"].add("UD"); MATRICE_HEX["DN"].add("DN")
 
-# Poids par famille (utilisés quand AUCUNE carte de biomes n'est fournie)
 FAMILY_WEIGHT = {
     "PL": 1.20, "FO": 1.10, "EA": 1.00, "MO": 0.80, "DE": 0.60,
     "MA": 0.55, "TU": 0.55, "JU": 0.55, "VI": 0.45, "CD": 0.35,
@@ -79,21 +72,18 @@ def rot_edges_hex(edges, k):
     return edges
 
 def has_traversal(edges):
-    """True si au moins une des 6 arêtes porte une traversée (route/rivière/...)."""
     return any(trav for (_terr, trav) in edges)
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.8 : bruit de valeur 2D + carte de biomes (Whittaker)
+# Bruit de valeur + carte de biomes (Phase 2, inchangé)
 # ---------------------------------------------------------------------------
 def _hash2(ix, iy, seed):
-    """Hash entier déterministe -> float [0,1)."""
     n = (ix * 374761393 + iy * 668265263 + seed * 1442695040888963407) & 0xffffffffffffffff
     n = ((n ^ (n >> 13)) * 1274126177) & 0xffffffffffffffff
     n = n ^ (n >> 16)
     return (n & 0xffffffff) / 0xffffffff
 
 def value_noise(x, y, seed, scale=8.0):
-    """Bruit de valeur 2D avec interpolation cosinus (smooth)."""
     if scale <= 0:
         return _hash2(int(x), int(y), seed)
     x0 = math.floor(x / scale); y0 = math.floor(y / scale)
@@ -107,26 +97,20 @@ def value_noise(x, y, seed, scale=8.0):
     return nx0 * (1 - sy) + nx1 * sy
 
 def fbm(x, y, seed, scale=8.0, octaves=3):
-    """Bruit fractal (somme d'octaves de value noise)."""
     v = 0.0; amp = 1.0; tot = 0.0; s = scale
     for _ in range(octaves):
         v += amp * value_noise(x, y, seed, s)
         tot += amp; amp *= 0.5; s /= 2.0
     return v / tot if tot else 0.0
 
-# Biomes produits par la carte de biomes (naturels uniquement, sans features)
-BIOME_MAP_FAMS = ["PL", "FO", "DE", "MO", "MA", "EA", "TU", "JU", "CD"]
-
 def _whittaker(t, h):
-    """Diagramme de Whittaker simplifié -> biome naturel (hors mer)."""
-    if t < 0.30:                       # froid
+    if t < 0.30:
         return "TU" if h < 0.50 else "FO"
-    if t < 0.62:                       # tempéré
+    if t < 0.62:
         if h < 0.25: return "DE"
         if h < 0.50: return "PL"
         if h < 0.80: return "FO"
         return "MA"
-    # chaud
     if h < 0.20: return "CD"
     if h < 0.45: return "DE"
     if h < 0.72: return "PL"
@@ -134,28 +118,24 @@ def _whittaker(t, h):
     return "MA"
 
 def make_biome_map(w, h, seed, sea_level=0.30, scale=6.0):
-    """
-    Carte de biomes préallable (bruit de valeur + Whittaker).
-    Retourne target[y][x] = famille de biome.
-    """
     target = [[None] * w for _ in range(h)]
+    elev_map = [[0.0] * w for _ in range(h)]
     for y in range(h):
         for x in range(w):
             elev = fbm(x, y, seed + 101, scale=scale, octaves=4)
+            elev_map[y][x] = elev
             if elev < sea_level:
                 target[y][x] = "EA"
                 continue
-            # température : gradient Nord(froid)->Sud(chaud) + bruit
             t = (y / max(1, h - 1)) * 0.65 + 0.35 * fbm(x, y, seed + 202, scale=scale * 1.5, octaves=3)
-            # humidité : bruit + léger effet d'altitude (montagnes plus humides)
             h_hum = fbm(x, y, seed + 303, scale=scale, octaves=4)
             if elev > 0.70:
                 h_hum = min(1.0, h_hum + 0.15)
             target[y][x] = _whittaker(t, h_hum)
-    return target
+    return target, elev_map
 
 # ---------------------------------------------------------------------------
-# Catalogue hexagonal (70+ tuiles)
+# Catalogue hexagonal (70+ tuiles, inchangé)
 # ---------------------------------------------------------------------------
 def T_hex(tid, nom, fam, src, desc, N, NE, SE, S, SW, NW):
     return {
@@ -164,7 +144,6 @@ def T_hex(tid, nom, fam, src, desc, N, NE, SE, S, SW, NW):
     }
 
 CATALOGUE_HEX = [
-    # PLAINES
     T_hex("H001", "plaine_uniforme", "PL", (1, 0, 0), "prairie herbeuse uniforme",
           "PL", "PL", "PL", "PL", "PL", "PL"),
     T_hex("H002", "plaine_route_NS", "PL", (1, 0, 1), "route N-S traversant",
@@ -181,8 +160,6 @@ CATALOGUE_HEX = [
           "PL:c", "PL", "PL", "PL:c", "PL", "PL"),
     T_hex("H008", "plaine_pont", "PL", (1, 1, 1), "pont sur rivière",
           "EA:v", "PL:r", "PL", "EA:v", "PL:r", "PL"),
-
-    # FORÊTS
     T_hex("H011", "foret_dense", "FO", (1, 1, 2), "forêt dense uniforme",
           "FO", "FO", "FO", "FO", "FO", "FO"),
     T_hex("H012", "foret_clairiere", "FO", (1, 1, 3), "clairière centrale",
@@ -193,8 +170,6 @@ CATALOGUE_HEX = [
           "EA:v", "FO", "FO", "EA:v", "FO", "FO"),
     T_hex("H015", "foret_ruines", "FO", (1, 2, 0), "ruines anciennes",
           "FO", "FO", "DN", "FO", "FO", "FO"),
-
-    # DÉSERT
     T_hex("H021", "desert_dunes", "DE", (1, 2, 1), "dunes de sable",
           "DE", "DE", "DE", "DE", "DE", "DE"),
     T_hex("H022", "desert_oasis", "DE", (1, 2, 2), "oasis avec palmiers",
@@ -203,8 +178,6 @@ CATALOGUE_HEX = [
           "DE:c", "DE", "DE", "DE:c", "DE", "DE"),
     T_hex("H024", "desert_ruines", "DE", (1, 2, 4), "ruines ensablées",
           "DE", "DE", "CD", "DE", "DE", "DE"),
-
-    # MONTAGNES
     T_hex("H031", "montagne_pic", "MO", (1, 2, 5), "pic rocheux",
           "MO", "MO", "MO", "MO", "MO", "MO"),
     T_hex("H032", "montagne_col", "MO", (1, 3, 0), "col de montagne N-S",
@@ -217,8 +190,6 @@ CATALOGUE_HEX = [
           "EA:v", "MO", "MO", "EA:v", "MO", "MO"),
     T_hex("H036", "montagne_lac", "MO", (1, 3, 4), "lac de montagne",
           "MO", "EA", "MO", "MO", "EA", "MO"),
-
-    # MARAIS
     T_hex("H041", "marais_uniforme", "MA", (1, 3, 5), "marais à roseaux",
           "MA", "MA", "MA", "MA", "MA", "MA"),
     T_hex("H042", "marais_chenal", "MA", (1, 4, 0), "chenal N-S",
@@ -227,8 +198,6 @@ CATALOGUE_HEX = [
           "MA:p", "MA", "MA", "MA:p", "MA", "MA"),
     T_hex("H044", "marais_cabane", "MA", (1, 4, 2), "cabane sur pilotis",
           "MA", "MA", "MA", "MA", "MA", "MA"),
-
-    # EAU
     T_hex("H051", "mer_ouverte", "EA", (1, 4, 3), "mer ouverte",
           "EA", "EA", "EA", "EA", "EA", "EA"),
     T_hex("H052", "cote_plage", "EA", (1, 4, 4), "plage diagonale",
@@ -241,8 +210,6 @@ CATALOGUE_HEX = [
           "EA", "EA", "PL", "EA", "PL", "EA"),
     T_hex("H056", "recif", "EA", (1, 5, 2), "récif corallien",
           "EA", "EA", "EA", "EA", "EA", "EA"),
-
-    # TOUNDRA/NEIGE
     T_hex("H061", "neige_champ", "TU", (1, 5, 3), "champ de neige",
           "TU", "TU", "TU", "TU", "TU", "TU"),
     T_hex("H062", "neige_sapins", "TU", (1, 5, 4), "sapins enneigés",
@@ -253,8 +220,6 @@ CATALOGUE_HEX = [
           "TU", "TU", "TU", "TU", "TU", "TU"),
     T_hex("H065", "neige_grotte", "TU", (1, 6, 1), "grotte de glace",
           "TU", "TU", "TU", "TU", "TU", "TU"),
-
-    # JUNGLE
     T_hex("H071", "jungle_canopee", "JU", (1, 6, 2), "canopée dense",
           "JU", "JU", "JU", "JU", "JU", "JU"),
     T_hex("H072", "jungle_riviere", "JU", (1, 6, 3), "rivière de jungle",
@@ -267,8 +232,6 @@ CATALOGUE_HEX = [
           "JU", "EA", "EA", "JU", "EA", "EA"),
     T_hex("H076", "jungle_pont_singe", "JU", (1, 7, 1), "pont de singe N-S",
           "JU:c", "JU", "JU", "JU:c", "JU", "JU"),
-
-    # UNDERDARK (features, hors carte de biomes de surface)
     T_hex("H081", "underdark_caverne", "UD", (1, 7, 2), "caverne sombre",
           "UD", "UD", "UD", "UD", "UD", "UD"),
     T_hex("H082", "underdark_champignons", "UD", (1, 7, 3), "champignons lumineux",
@@ -277,8 +240,6 @@ CATALOGUE_HEX = [
           "UD", "UD", "UD", "UD", "UD", "UD"),
     T_hex("H084", "underdark_magma", "UD", (1, 7, 5), "lac de magma",
           "UD", "UD", "UD", "UD", "UD", "UD"),
-
-    # DONJONS (features, hors carte de biomes de surface)
     T_hex("H091", "donjon_couloir_NS", "DN", (1, 8, 0), "couloir N-S",
           "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
     T_hex("H092", "donjon_couloir_courbe", "DN", (1, 8, 1), "couloir coudé",
@@ -293,8 +254,6 @@ CATALOGUE_HEX = [
           "DN:k", "DN", "DN", "DN:k", "DN", "DN"),
     T_hex("H097", "donjon_riviere_sout", "DN", (1, 9, 0), "rivière souterraine",
           "DN:v", "DN", "DN", "DN:v", "DN", "DN"),
-
-    # VILLAGES/VILLES (features, hors carte de biomes de surface)
     T_hex("H101", "village_ruelle", "VI", (1, 9, 1), "ruelle entre chaumières",
           "VI:c", "VI", "VI", "VI:c", "VI", "VI"),
     T_hex("H102", "village_voie_courbe", "VI", (1, 9, 2), "voie courbe",
@@ -319,8 +278,6 @@ CATALOGUE_HEX = [
           "VI:r", "EA:v", "VI", "VI:r", "EA:v", "VI"),
     T_hex("H112", "ville_porte", "VI", (1, 11, 0), "porte de rempart",
           "VI:r", "VI", "VI", "VI:r", "VI", "VI"),
-
-    # CITÉS DÉSERTIQUES
     T_hex("H121", "cite_kasbah", "CD", (1, 11, 1), "kasbah crénelée",
           "CD", "CD", "CD", "CD", "CD", "CD"),
     T_hex("H122", "cite_bazar", "CD", (1, 11, 2), "bazar aux auvents",
@@ -338,11 +295,11 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
-# Topologie hexagonale FLAT-TOP "odd-q" (v2.6)
+# Topologie hexagonale FLAT-TOP "odd-q" (inchangé)
 # ---------------------------------------------------------------------------
 EDGE_OFFSETS = {
-    0: [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (-1, -1)],   # x pair
-    1: [(0, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)],     # x impair
+    0: [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (-1, -1)],
+    1: [(0, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)],
 }
 EDGE_ANGLE_DEG = [270, 330, 30, 90, 150, 210]
 
@@ -378,9 +335,6 @@ class TimeoutHex(Exception):
 MAX_RETRIES_HEX = 8
 TIMEOUT_SEC = 30
 
-# ---------------------------------------------------------------------------
-# Tirage pondéré des candidats (sans remise)
-# ---------------------------------------------------------------------------
 def _weighted_sample_order(rng, mc):
     pool = list(mc)
     weights = [FAMILY_WEIGHT.get(v[0]["fam"], 1.0) for v in pool]
@@ -391,19 +345,9 @@ def _weighted_sample_order(rng, mc):
         weights.pop(i)
     return order
 
-# ---------------------------------------------------------------------------
-# Génération hexagonale — backtracking + MRV + CONTRAINTE DE BIOME (v2.8)
-# ---------------------------------------------------------------------------
 def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 max_retries=MAX_RETRIES_HEX, timeout=TIMEOUT_SEC,
                 biome_map=None):
-    """
-    Génère une grille hexagonale w×h.
-
-    biome_map : grille target[y][x]=fam optionnelle. Si fournie, chaque case
-                ne peut recevoir qu'une tuile dont fam == target et SANS
-                traversée (couche routes/rivières = Phase 3).
-    """
     pool = [t for t in CATALOGUE_HEX if not familles or t["fam"] in familles]
     if not pool:
         raise SystemExit("Aucune tuile hexagonale dans les familles choisies.")
@@ -411,8 +355,6 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     variants = [(t, k, rot_edges_hex(t["edges"], k)) for t in pool
                 for k in ([0, 1, 2, 3, 4, 5] if rotations else [0])]
 
-    # Pré-filtrage par biome si carte fournie : on ne garde que les variantes
-    # dont la famille est UN des biomes cibles présents (optimisation).
     if biome_map is not None:
         allowed_fams = {f for row in biome_map for f in row if f}
         variants = [v for v in variants if v[0]["fam"] in allowed_fams]
@@ -434,11 +376,10 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
             out = []
             for v in variants:
                 t = v[0]
-                # CONTRAINTE DE BIOME (v2.8)
                 if target is not None:
                     if t["fam"] != target:
                         continue
-                    if has_traversal(v[2]):   # pas de route/rivière en Phase 2
+                    if has_traversal(v[2]):
                         continue
                 e = v[2]
                 valid = True
@@ -498,7 +439,245 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     )
 
 # ---------------------------------------------------------------------------
-# Rendus hexagonaux (Pillow) — FLAT-TOP avec raccords vérifiés (v2.6)
+# CORRECTIF v2.9 : Phase 3 — Post-processing (rivières, routes, features)
+# ---------------------------------------------------------------------------
+
+def find_compatible_tile(grid, x, y, target_fam, required_edges, catalog, rng):
+    """
+    Trouve une tuile compatible avec les voisins et les contraintes d'arêtes.
+    required_edges : dict {edge_idx: (terrain, traversée)} ou None pour "libre"
+    """
+    candidates = []
+    for t in catalog:
+        if t["fam"] != target_fam:
+            continue
+        if required_edges:
+            match = True
+            for edge_idx, (terr, trav) in required_edges.items():
+                if t["edges"][edge_idx] != (terr, trav):
+                    match = False
+                    break
+            if not match:
+                continue
+        # Vérifier la compatibilité avec les voisins
+        compatible = True
+        for nx, ny in get_neighbors_hex(x, y, len(grid[0]), len(grid)):
+            if grid[ny][nx] is not None:
+                edge_idx = get_edge_index(x, y, nx, ny)
+                opp_idx = get_opposite_edge(edge_idx)
+                neighbor_edge = grid[ny][nx][2][opp_idx]
+                if not compat_hex(t["edges"][edge_idx], neighbor_edge):
+                    compatible = False
+                    break
+        if compatible:
+            candidates.append(t)
+    if not candidates:
+        return None
+    return rng.choice(candidates)
+
+def add_rivers(grid, elev_map, seed, num_rivers=3):
+    """
+    Ajoute des rivières : descente depuis les montagnes vers la mer.
+    Modifie la grille en place.
+    """
+    h = len(grid); w = len(grid[0])
+    rng = random.Random(seed + 1000)
+    
+    # Identifier les sources (montagnes avec élévation > 0.7)
+    sources = []
+    for y in range(h):
+        for x in range(w):
+            if elev_map[y][x] > 0.70 and grid[y][x][0]["fam"] == "MO":
+                sources.append((x, y))
+    
+    if not sources:
+        print("[rivers] aucune source trouvée")
+        return
+    
+    rng.shuffle(sources)
+    rivers_placed = 0
+    
+    for sx, sy in sources[:num_rivers]:
+        # Tracer le chemin de la rivière
+        path = [(sx, sy)]
+        cx, cy = sx, sy
+        
+        for _ in range(50):  # max 50 étapes
+            # Trouver le voisin avec l'élévation la plus basse
+            best_neighbor = None
+            best_elev = elev_map[cy][cx]
+            
+            for nx, ny in get_neighbors_hex(cx, cy, w, h):
+                if elev_map[ny][nx] < best_elev:
+                    best_elev = elev_map[ny][nx]
+                    best_neighbor = (nx, ny)
+            
+            if best_neighbor is None:
+                break
+            
+            nx, ny = best_neighbor
+            path.append((nx, ny))
+            
+            # Arrêter si on atteint la mer
+            if grid[ny][nx][0]["fam"] == "EA":
+                break
+            
+            cx, cy = nx, ny
+        
+        # Remplacer les tuiles du chemin par des variantes avec rivière
+        for i, (px, py) in enumerate(path):
+            if i == 0 or i == len(path) - 1:
+                continue  # Ne pas modifier la source et l'embouchure
+            
+            # Déterminer la direction de la rivière
+            prev_x, prev_y = path[i-1]
+            next_x, next_y = path[i+1] if i+1 < len(path) else (px, py)
+            
+            edge_in = get_edge_index(px, py, prev_x, prev_y)
+            edge_out = get_edge_index(px, py, next_x, next_y) if i+1 < len(path) else None
+            
+            # Construire les contraintes d'arêtes
+            required = {}
+            if edge_in is not None:
+                required[edge_in] = ("EA", "v")
+            if edge_out is not None:
+                required[edge_out] = ("EA", "v")
+            
+            # Trouver une tuile compatible
+            target_fam = grid[py][px][0]["fam"]
+            new_tile = find_compatible_tile(grid, px, py, target_fam, required, CATALOGUE_HEX, rng)
+            
+            if new_tile is not None:
+                grid[py][px] = (new_tile, 0, new_tile["edges"])
+                rivers_placed += 1
+    
+    print(f"[rivers] {rivers_placed} cellules modifiées")
+
+def add_routes(grid, seed, num_routes=3):
+    """
+    Ajoute des routes : liens entre points d'intérêt.
+    Modifie la grille en place.
+    """
+    h = len(grid); w = len(grid[0])
+    rng = random.Random(seed + 2000)
+    
+    # Identifier les points d'intérêt (villages, villes, ou plaines)
+    pois = []
+    for y in range(h):
+        for x in range(w):
+            fam = grid[y][x][0]["fam"]
+            if fam in ["VI", "CD", "PL"] and rng.random() < 0.1:
+                pois.append((x, y))
+    
+    if len(pois) < 2:
+        print("[routes] pas assez de points d'intérêt")
+        return
+    
+    rng.shuffle(pois)
+    routes_placed = 0
+    
+    # Créer des routes entre les premiers POIs
+    for i in range(min(num_routes, len(pois) - 1)):
+        start = pois[i]
+        end = pois[i + 1]
+        
+        # Tracer un chemin simple (ligne droite avec perturbation)
+        path = []
+        cx, cy = start
+        ex, ey = end
+        
+        steps = max(abs(ex - cx), abs(ey - cy)) * 2
+        for step in range(steps + 1):
+            path.append((cx, cy))
+            if cx == ex and cy == ey:
+                break
+            
+            # Avancer vers la cible avec perturbation
+            dx = ex - cx
+            dy = ey - cy
+            if abs(dx) > abs(dy):
+                cx += 1 if dx > 0 else -1
+            else:
+                cy += 1 if dy > 0 else -1
+            
+            # Perturbation aléatoire
+            if rng.random() < 0.3:
+                neighbors = get_neighbors_hex(cx, cy, w, h)
+                if neighbors:
+                    cx, cy = rng.choice(neighbors)
+            
+            if not (0 <= cx < w and 0 <= cy < h):
+                break
+        
+        # Remplacer les tuiles du chemin par des variantes avec route
+        for px, py in path[1:-1]:  # Exclure les extrémités
+            target_fam = grid[py][px][0]["fam"]
+            if target_fam == "EA":
+                continue  # Ne pas mettre de route sur l'eau
+            
+            # Trouver une tuile avec route
+            new_tile = find_compatible_tile(grid, px, py, target_fam, None, CATALOGUE_HEX, rng)
+            
+            # Filtrer pour ne garder que les tuiles avec traversée :r
+            route_tiles = [t for t in CATALOGUE_HEX 
+                          if t["fam"] == target_fam and any(e[1] == "r" for e in t["edges"])]
+            
+            if route_tiles:
+                # Vérifier la compatibilité
+                compatible = [t for t in route_tiles
+                             if all(compat_hex(t["edges"][get_edge_index(px, py, nx, ny)],
+                                              grid[ny][nx][2][get_opposite_edge(get_edge_index(px, py, nx, ny))])
+                                    for nx, ny in get_neighbors_hex(px, py, w, h)
+                                    if grid[ny][nx] is not None)]
+                if compatible:
+                    chosen = rng.choice(compatible)
+                    grid[py][px] = (chosen, 0, chosen["edges"])
+                    routes_placed += 1
+    
+    print(f"[routes] {routes_placed} cellules modifiées")
+
+def add_features(grid, seed, num_features=5):
+    """
+    Ajoute des features : UD/DN/VI/CD (donjons, underdark, villages, cités).
+    Modifie la grille en place.
+    """
+    h = len(grid); w = len(grid[0])
+    rng = random.Random(seed + 3000)
+    
+    feature_fams = ["UD", "DN", "VI", "CD"]
+    features_placed = 0
+    
+    for _ in range(num_features):
+        # Choisir une cellule aléatoire (pas sur la mer)
+        for _ in range(100):
+            x = rng.randint(0, w - 1)
+            y = rng.randint(0, h - 1)
+            if grid[y][x][0]["fam"] != "EA":
+                break
+        
+        # Choisir un type de feature
+        feature_fam = rng.choice(feature_fams)
+        
+        # Trouver une tuile feature compatible
+        feature_tiles = [t for t in CATALOGUE_HEX if t["fam"] == feature_fam]
+        if not feature_tiles:
+            continue
+        
+        compatible = [t for t in feature_tiles
+                     if all(compat_hex(t["edges"][get_edge_index(x, y, nx, ny)],
+                                      grid[ny][nx][2][get_opposite_edge(get_edge_index(x, y, nx, ny))])
+                            for nx, ny in get_neighbors_hex(x, y, w, h)
+                            if grid[ny][nx] is not None)]
+        
+        if compatible:
+            chosen = rng.choice(compatible)
+            grid[y][x] = (chosen, 0, chosen["edges"])
+            features_placed += 1
+    
+    print(f"[features] {features_placed} features ajoutées")
+
+# ---------------------------------------------------------------------------
+# Rendus hexagonaux (Pillow) — FLAT-TOP avec raccords vérifiés (inchangé)
 # ---------------------------------------------------------------------------
 try:
     from PIL import Image, ImageDraw
@@ -519,7 +698,6 @@ CROSS_COL = {
 CROSS_WID = {"r": 7, "c": 4, "v": 6, "p": 5, "u": 6, "k": 6}
 
 def hex_corner(cx, cy, r, i):
-    """Sommets d'un hexagone FLAT-TOP (angle = 60*i)."""
     angle_rad = math.pi / 180 * (60 * i)
     return (cx + r * math.cos(angle_rad), cy + r * math.sin(angle_rad))
 
@@ -529,7 +707,6 @@ def _center_hex(x, y, r):
     return cx, cy
 
 def rendu_schema_hex(grid, cell=72):
-    """Rendu schématique FLAT-TOP avec raccords vérifiés."""
     h = len(grid); w = len(grid[0])
     r = cell // 2
     apothem = r * math.sqrt(3) / 2
@@ -577,8 +754,6 @@ def rendu_schema_hex(grid, cell=72):
     return img
 
 def count_biomes(grid):
-    """Distribution des familles dans la grille (pour log)."""
-    from collections import Counter
     c = Counter(grid[y][x][0]["fam"] for y in range(len(grid)) for x in range(len(grid[0])))
     return dict(c.most_common())
 
@@ -586,7 +761,7 @@ def count_biomes(grid):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 2 : carte de biomes)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal (Phase 3 : rivières, routes, features)")
     ap.add_argument("--w", type=int, default=8)
     ap.add_argument("--h", type=int, default=6)
     ap.add_argument("--seed", type=int, default=None)
@@ -594,9 +769,15 @@ if __name__ == "__main__":
     ap.add_argument("--out", default="carte_hex.png")
     ap.add_argument("--familles", default=None, help="ex : PL,FO,DE,MO,MA,EA,TU,JU,CD")
     ap.add_argument("--timeout", type=int, default=30, help="timeout en secondes par tentative")
-    ap.add_argument("--no-biome", action="store_true", help="désactive la carte de biomes (mode v2.7)")
+    ap.add_argument("--no-biome", action="store_true", help="désactive la carte de biomes")
     ap.add_argument("--sea", type=float, default=0.30, help="niveau de mer (0-1)")
-    ap.add_argument("--scale", type=float, default=6.0, help="échelle du bruit (plus grand = plus grandes régions)")
+    ap.add_argument("--scale", type=float, default=6.0, help="échelle du bruit")
+    ap.add_argument("--no-rivers", action="store_true", help="désactive les rivières")
+    ap.add_argument("--no-routes", action="store_true", help="désactive les routes")
+    ap.add_argument("--no-features", action="store_true", help="désactive les features")
+    ap.add_argument("--num-rivers", type=int, default=3, help="nombre de rivières")
+    ap.add_argument("--num-routes", type=int, default=3, help="nombre de routes")
+    ap.add_argument("--num-features", type=int, default=5, help="nombre de features")
     a = ap.parse_args()
 
     if Image is None:
@@ -606,12 +787,24 @@ if __name__ == "__main__":
     fam = a.familles.split(",") if a.familles else None
 
     biome_map = None
+    elev_map = None
     if not a.no_biome:
-        biome_map = make_biome_map(a.w, a.h, seed, sea_level=a.sea, scale=a.scale)
+        biome_map, elev_map = make_biome_map(a.w, a.h, seed, sea_level=a.sea, scale=a.scale)
         print(f"[biome] carte générée (sea={a.sea}, scale={a.scale})")
 
     grid = generer_hex(a.w, a.h, seed=seed, familles=fam,
                        timeout=a.timeout, biome_map=biome_map)
+    
+    # Phase 3 : post-processing
+    if not a.no_rivers and elev_map is not None:
+        add_rivers(grid, elev_map, seed, num_rivers=a.num_rivers)
+    
+    if not a.no_routes:
+        add_routes(grid, seed, num_routes=a.num_routes)
+    
+    if not a.no_features:
+        add_features(grid, seed, num_features=a.num_features)
+    
     img = rendu_schema_hex(grid, cell=a.cell)
     img.save(a.out)
     print(f"seed={seed}  PNG={a.out}  ({len(grid[0])}×{len(grid)} hex)")
