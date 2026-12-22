@@ -31,13 +31,42 @@ CORRECTIFS v2.7 :
   * load_world() : charge les 4 politiques (continent/royaume/duche/tactique)
   * _save_politique() : helper de sérialisation
   * Rétrocompatibilité : monde_hex.json conservé (politique tactique legacy)
+  * Gestion robuste des chemins d'import (ROOT = parent de server/)
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# ===========================================================================
+# GESTION DES CHEMINS D'IMPORT
+# ===========================================================================
+# service.py est dans server/, les modules sont à la racine du projet
+# ROOT doit pointer vers la racine du projet (parent de server/)
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+# Vérification des modules requis
+_MODULES_REQUIS = [
+    'generateur_geomorphes_hex',
+    'interieur_hex',
+    'hex_utils',
+    'politique_hex',
+    'kit_extensions_hex',
+    'rencontres_dyn_hex',
+    'heraldique',
+    'chronique',
+    'interieur',
+    'hexmaps',
+]
+
+for mod in _MODULES_REQUIS:
+    try:
+        __import__(mod)
+    except ImportError as e:
+        print(f"[ERREUR] Module requis '{mod}' introuvable : {e}", file=sys.stderr)
+        print(f"  ROOT = {ROOT}", file=sys.stderr)
+        print(f"  sys.path = {sys.path[:3]}", file=sys.stderr)
+        raise
 
 # ===========================================================================
 # IMPORTS : Pipeline Hexagonal Fractal
@@ -236,10 +265,13 @@ def _save_politique(path, pol, bords, peages):
         "bords": [list(b) for b in bords],
         "peages": [{"pair": [list(p[0]), list(p[1])], "regions": list(p["regions"])} for p in peages],
     }
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     json.dump(data, open(path, "w"))
 
 def _load_politique(path):
     """Charge une politique hexagonale depuis un fichier JSON."""
+    path = Path(path)
     if not path.exists():
         return None, [], []
     try:
@@ -350,11 +382,10 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     job.pct = 87
 
     # --- Niveau 2 : Politique ROYAUME (sous-divisions) ---
-    # Upsample du realm continent vers la grille royaume
     realm_continent_up = _upsample_realm(pol_continent["realm"], 20, 14, 10, 7)
     pol_royaume = PH.calcul_politique_hex_contraint(
         grid_royaume, c_seed + 1000,
-        num_regions=royaumes * 2,  # 2 duchés par royaume en moyenne
+        num_regions=royaumes * 2,
         parent_realm=realm_continent_up
     )
     bords_royaume, peages_royaume = PH.bords_politique_hex(
