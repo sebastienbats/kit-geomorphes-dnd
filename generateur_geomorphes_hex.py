@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.19)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.20)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -21,15 +21,18 @@ Génération hexagonale avancée avec :
     trop profonde" sur 50×50. + add_rivers avec fallback plateau (5/5 rivières).
   - v2.9.18 : Mode fast (>1000 cases) + timeout adaptatif + log de progression.
   - v2.9.19 : Tactique fixée à 20×20 (village/zone de combat) + quotas
-    proportionnés (rivers=2, routes=2, features=10) + sea_level=0.06 (étangs).
+    proportionnés (rivers=2, routes=2, features=10).
+  - v2.9.20 : Tactique paramètres réalistes + biome_dominant optionnel.
+      * scale=8.0 (régions cohérentes, pas de bruit granulaire)
+      * sea_level=0.20 (~20% d'eau = 2-3 étangs visibles)
+      * mountain_level=0.75 (~10% de reliefs = quelques collines)
+      * biome_dominant : force un biome majoritaire (70% des cases non-EA)
 
-CORRECTIFS v2.9.19 :
-  * generer_tactique_hex : w=20, h=20 par défaut (500m×500m), sea_level=0.06
-    (1-2 étangs pour que les rivières s'y jettent), scale=3.0 (détails tactiques),
-    mountain_level=0.70 (10-15% de reliefs), num_rivers=2, num_routes=2,
-    num_features=10 (~2.5% de la grille).
-  * 400 cases => MRV normal (seuil fast = 1000), timeout auto = max(30, 80) = 80s.
-  * Cohérence : 1 hex Duché (1 km) ≈ 40 hex tactiques de côté => zoom naturel.
+CORRECTIFS v2.9.20 :
+  * generer_tactique_hex : scale=8.0, sea_level=0.20, mountain_level=0.75,
+    paramètre optionnel biome_dominant (ex: "PL", "FO", "MO") qui remplace
+    70% des cases non-EA par ce biome => cohérence visuelle avec le duché
+    parent (un duché de plaine -> tactique majoritairement plaine).
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict
@@ -635,10 +638,8 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     else:
         var_by_fam = None
 
-    # CORRECTIF v2.9.18 : timeout plus généreux pour les grandes grilles
     eff_timeout = max(timeout, (w * h) // 5)
     
-    # CORRECTIF v2.9.18 : mode rapide pour les très grandes grilles
     if fast or (w * h) > 1000:
         print(f"[generer_hex] Mode rapide activé ({w}×{h} = {w*h} cases)")
         return _generer_hex_fast(w, h, seed, biome_map, var_by_fam, variants, eff_timeout)
@@ -859,7 +860,6 @@ def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
 
 # ---------------------------------------------------------------------------
 # Phase 3 — rivières, routes, features
-# CORRECTIF v2.9.17 : add_rivers avec fallback plateau
 # ---------------------------------------------------------------------------
 def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62):
     h = len(grid); w = len(grid[0])
@@ -1235,30 +1235,34 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.19 : Génération tactique hexagonale — 20×20 par défaut
+# CORRECTIF v2.9.20 : Génération tactique hexagonale — paramètres réalistes
 # ---------------------------------------------------------------------------
-def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.06, scale=3.0,
+def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                          num_rivers=2, num_routes=2, num_features=10,
-                         mountain_level=0.70):
+                         mountain_level=0.75, biome_dominant=None):
     """
     Génère une carte tactique hexagonale (1 hex = 25 m).
     Par défaut 20×20 = 500 m × 500 m : taille d'un village / zone de combat,
     lisible à l'écran (≈1440 px avec cell=72) et générée en ~2 s en MRV
     (400 cases < seuil 1000 => pas de mode fast, qualité optimale).
 
+    CORRECTIF v2.9.20 : paramètres réalistes pour petite échelle :
+      - scale=8.0 (au lieu de 3.0) => régions cohérentes, pas de bruit granulaire
+      - sea_level=0.20 (au lieu de 0.06) => ~20% d'eau = 2-3 étangs visibles
+      - mountain_level=0.75 (au lieu de 0.70) => ~10% de reliefs = quelques collines
+      - biome_dominant (optionnel) : force un biome majoritaire (70% des cases
+        non-EA) => cohérence visuelle avec le duché parent.
+
     Paramètres proportionnés à 20×20 :
-      - sea_level=0.06  => ~24 cases d'eau = 1-2 étangs (les rivières s'y jettent)
-      - scale=3.0       => régions cohérentes mais avec détails tactiques
       - num_rivers=2    => 2 cours d'eau traversant la zone
       - num_routes=2    => 2 axes de circulation
       - num_features=10 => villages/donjons/ruines (~2.5 % de la grille)
-      - mountain_level=0.70 => ~10-15 % de reliefs (collines/pics), pas une chaîne
 
     Retourne (grid, elev_map, biome_map).
     """
     print(f"[tactique] Génération {w}×{h} hex (seed={seed}, "
-          f"sea={sea_level}, scale={scale}, rivers={num_rivers}, "
-          f"routes={num_routes}, features={num_features})")
+          f"sea={sea_level}, scale={scale}, mountain={mountain_level}, "
+          f"biome_dominant={biome_dominant})")
 
     config = HexMapConfig()
     config.seed = seed
@@ -1269,8 +1273,18 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.06, scale=3.0,
     config.mountain_level = mountain_level
 
     biome_map, elev_map, _, _ = make_biome_map_advanced(w, h, config)
+    
+    # CORRECTIF v2.9.20 : forcer un biome dominant si demandé
+    if biome_dominant is not None:
+        print(f"[tactique] Application du biome dominant : {biome_dominant}")
+        for y in range(h):
+            for x in range(w):
+                if biome_map[y][x] is not None and biome_map[y][x] != "EA":
+                    # 70% de chance de remplacer par le biome dominant
+                    if random.Random(seed + y * w + x).random() < 0.70:
+                        biome_map[y][x] = biome_dominant
 
-    # 400 cases => MRV normal (seuil fast = 1000), timeout auto = max(30, 400//5=80)
+    # 400 cases => MRV normal (seuil fast = 1000), timeout auto = max(30, 80) = 80s
     grid = generer_hex(w, h, seed=seed, biome_map=biome_map)
 
     if num_rivers > 0:
@@ -1298,7 +1312,7 @@ def deserialiser_grid_hex(data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.19)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.20)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
