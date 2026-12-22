@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.20)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.22)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -18,28 +18,37 @@ Génération hexagonale avancée avec :
   - v2.9.15 : PARAMÈTRES AVANCÉS (Astropulse) + IMAGES + LACS.
   - v2.9.16 : Normalisation élévation + VARIANTS_BY_FAM + timeout adaptatif.
   - v2.9.17 : BACKTRACKING ITÉRATIF (pile explicite) => plus de "récursion
-    trop profonde" sur 50×50. + add_rivers avec fallback plateau (5/5 rivières).
+    trop profonde". + add_rivers avec fallback plateau.
   - v2.9.18 : Mode fast (>1000 cases) + timeout adaptatif + log de progression.
-  - v2.9.19 : Tactique fixée à 20×20 (village/zone de combat) + quotas
-    proportionnés (rivers=2, routes=2, features=10).
+  - v2.9.19 : Tactique fixée à 20×20 + quotas proportionnés.
   - v2.9.20 : Tactique paramètres réalistes + biome_dominant optionnel.
-      * scale=8.0 (régions cohérentes, pas de bruit granulaire)
-      * sea_level=0.20 (~20% d'eau = 2-3 étangs visibles)
-      * mountain_level=0.75 (~10% de reliefs = quelques collines)
-      * biome_dominant : force un biome majoritaire (70% des cases non-EA)
+  - v2.9.21 : COHÉRENCE CLIMATIQUE + RIVIÈRES GARANTIES (temp_range, BFS).
+  - v2.9.22 : HÉRITAGE AUTOMATIQUE du biome dominant depuis l'échelle parente.
+      * calculer_biome_dominant(grid, exclure={'EA'}) : retourne le biome
+        majoritaire d'une grille (utilisé pour hériter du duché parent).
+      * generer_tactique_hex : biome_dominant='auto' (défaut) + grid_parent.
+        Si grid_parent fourni, calcule automatiquement le biome dominant et
+        l'applique => cohérence fractale Duché → Tactique.
+      * Si grid_parent=None et biome_dominant='auto' : warning + Whittaker libre.
+      * Rétrocompatible : biome_dominant='PL'/'FO'/etc. force toujours ce biome.
 
-CORRECTIFS v2.9.20 :
-  * generer_tactique_hex : scale=8.0, sea_level=0.20, mountain_level=0.75,
-    paramètre optionnel biome_dominant (ex: "PL", "FO", "MO") qui remplace
-    70% des cases non-EA par ce biome => cohérence visuelle avec le duché
-    parent (un duché de plaine -> tactique majoritairement plaine).
+CORRECTIFS v2.9.22 :
+  * calculer_biome_dominant(grid, exclure=None) : Counter sur grid[y][x][0]["fam"],
+    retourne le biome le plus fréquent (exclut EA par défaut).
+  * generer_tactique_hex : signature étendue avec grid_parent=None.
+    Si biome_dominant == 'auto' et grid_parent is not None :
+      - appelle calculer_biome_dominant(grid_parent, exclure={'EA'})
+      - log "[tactique] Biome dominant hérité du parent : {fam}"
+    Si biome_dominant == 'auto' et grid_parent is None :
+      - log "[tactique] WARNING : biome_dominant='auto' mais grid_parent=None
+        => Whittaker libre"
+      - biome_dominant = None (pas d'application)
+  * Valeur par défaut de biome_dominant : 'auto' (au lieu de None).
 """
 import random, argparse, os, sys, math, time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 
-# CORRECTIF v2.9.17 : filet de sécurité (le bt est itératif, mais d'autres
-# parties du code peuvent être récursives).
 try:
     sys.setrecursionlimit(10000)
 except Exception:
@@ -67,6 +76,8 @@ class HexMapConfig:
         self.hot_temp = 0.60
         self.cold_temp = 0.25
         self.snow_temp = 0.15
+        # CORRECTIF v2.9.21 : bande de température (remap après normalisation)
+        self.temp_range = (0.0, 1.0)
         # Biomes (seuils)
         self.forest_threshold = 0.50
         self.jungle_threshold = 0.70
@@ -171,7 +182,7 @@ def _trav_terrain(trav, local_terr):
     return local_terr
 
 # ---------------------------------------------------------------------------
-# Bruit de valeur + carte de biomes AVANCÉE (normalisation v2.9.16)
+# Bruit de valeur + carte de biomes AVANCÉE (normalisation + temp_range)
 # ---------------------------------------------------------------------------
 def _hash2(ix, iy, seed):
     n = (ix * 374761393 + iy * 668265263 + seed * 1442695040888963407) & 0xffffffffffffffff
@@ -205,6 +216,12 @@ def _normalize_grid(raw):
     mx = max(raw[y][x] for y in range(h) for x in range(w))
     rng = (mx - mn) or 1.0
     return [[(raw[y][x] - mn) / rng for x in range(w)] for y in range(h)]
+
+def _remap_grid(raw, lo, hi):
+    """CORRECTIF v2.9.21 : remappe une grille [0,1] vers [lo,hi]."""
+    if (lo, hi) == (0.0, 1.0):
+        return raw
+    return [[lo + t * (hi - lo) for t in row] for row in raw]
 
 def _whittaker_advanced(t, h, elev, config):
     if elev > config.mountain_level:
@@ -247,6 +264,9 @@ def make_biome_map_advanced(w, h, config):
     temp_map = _normalize_grid(raw_temp)
     humid_map = _normalize_grid(raw_hum)
 
+    # CORRECTIF v2.9.21 : bande de température (climat cohérent sur petite grille)
+    temp_map = _remap_grid(temp_map, config.temp_range[0], config.temp_range[1])
+
     target = [[None] * w for _ in range(h)]
     for y in range(h):
         for x in range(w):
@@ -268,6 +288,32 @@ def make_biome_map(w, h, seed, sea_level=0.30, scale=6.0):
     config.continental_scale = scale
     target, elev_map, _, _ = make_biome_map_advanced(w, h, config)
     return target, elev_map
+
+# ---------------------------------------------------------------------------
+# CORRECTIF v2.9.22 : Calcul du biome dominant d'une grille
+# ---------------------------------------------------------------------------
+def calculer_biome_dominant(grid, exclure=None):
+    """
+    Retourne le biome le plus fréquent dans une grille hexagonale.
+    exclure : set de biomes à ignorer (par défaut {'EA'} car l'eau n'est pas
+    un "biome dominant" au sens climat).
+    Utilisé pour hériter automatiquement le biome dominant du duché parent
+    vers la carte tactique (cohérence fractale).
+    """
+    if exclure is None:
+        exclure = {"EA"}
+    counts = Counter()
+    for row in grid:
+        for cell in row:
+            if cell is None:
+                continue
+            t = cell[0]  # (tile, k, edges)
+            fam = t["fam"]
+            if fam not in exclure:
+                counts[fam] += 1
+    if not counts:
+        return None
+    return counts.most_common(1)[0][0]
 
 # ---------------------------------------------------------------------------
 # Lacs
@@ -485,7 +531,7 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
-# Variantes d'orientation (H2xx) — 4 orbites de 3 arêtes (v2.9.16/17)
+# Variantes d'orientation (H2xx) — 4 orbites de 3 arêtes
 # ---------------------------------------------------------------------------
 _ORIENT_PATTERNS = {
     1: (0,), 2: (0, 1), 3: (0, 2), 4: (0, 3),
@@ -610,8 +656,7 @@ def _weighted_sample_order(rng, mc):
     return order
 
 # ---------------------------------------------------------------------------
-# Génération hexagonale — backtracking + MRV
-# CORRECTIF v2.9.17 : bt() ITÉRATIF (pile explicite) => plus de RecursionError
+# Génération hexagonale — backtracking + MRV (bt itératif)
 # ---------------------------------------------------------------------------
 def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 max_retries=MAX_RETRIES_HEX, timeout=TIMEOUT_SEC,
@@ -639,7 +684,7 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
         var_by_fam = None
 
     eff_timeout = max(timeout, (w * h) // 5)
-    
+
     if fast or (w * h) > 1000:
         print(f"[generer_hex] Mode rapide activé ({w}×{h} = {w*h} cases)")
         return _generer_hex_fast(w, h, seed, biome_map, var_by_fam, variants, eff_timeout)
@@ -681,15 +726,12 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
             while True:
                 if time.time() - start_time > eff_timeout:
                     raise TimeoutHex(f"timeout après {eff_timeout}s")
-                
                 progress = int(100 * (total - len(libres)) / total)
                 if progress >= last_progress + 10:
                     last_progress = progress
                     print(f"[generer_hex] Progression: {progress}% ({total - len(libres)}/{total})")
-
                 if not libres:
                     return True
-
                 meil = None; mc = None
                 for i, (x, y) in enumerate(libres):
                     c = candidats(x, y)
@@ -699,7 +741,6 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
                         meil, mc = i, c
                     if len(mc) == 1:
                         break
-
                 if mc is None:
                     while stack:
                         meil_p, xy_p, mc_p, idx_p = stack.pop()
@@ -714,7 +755,6 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
                     else:
                         return False
                     continue
-
                 x, y = libres.pop(meil)
                 grid[y][x] = mc[0]
                 stack.append((meil, (x, y), mc, 0))
@@ -740,21 +780,19 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
     )
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.18 : Mode rapide (glouton sans backtracking)
+# Mode rapide (glouton sans backtracking)
 # ---------------------------------------------------------------------------
 def _generer_hex_fast(w, h, seed, biome_map, var_by_fam, variants, timeout):
     base_seed = seed if seed is not None else random.randrange(10 ** 6)
     rng = random.Random(base_seed)
     grid = [[None] * w for _ in range(h)]
     start_time = time.time()
-    
     order = []
     cx, cy = w // 2, h // 2
     visited = set()
     dx, dy = 1, 0
     segment_length = 1
     segment_passed = 0
-    
     for _ in range(w * h):
         if 0 <= cx < w and 0 <= cy < h:
             order.append((cx, cy))
@@ -765,12 +803,10 @@ def _generer_hex_fast(w, h, seed, biome_map, var_by_fam, variants, timeout):
             dx, dy = -dy, dx
             if dx == 1 or dx == -1:
                 segment_length += 1
-    
     for y in range(h):
         for x in range(w):
             if (x, y) not in visited:
                 order.append((x, y))
-    
     unfilled = 0
     for x, y in order:
         if time.time() - start_time > timeout:
@@ -809,7 +845,6 @@ def _generer_hex_fast(w, h, seed, biome_map, var_by_fam, variants, timeout):
                 grid[y][x] = rng.choice(cand_list)
             else:
                 unfilled += 1
-    
     elapsed = time.time() - start_time
     print(f"[generer_hex_fast] OK {w}×{h} seed={base_seed} temps={elapsed:.1f}s "
           f"biome={'oui' if biome_map else 'non'} cases_non_remplies={unfilled}")
@@ -859,9 +894,38 @@ def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
     return painted
 
 # ---------------------------------------------------------------------------
-# Phase 3 — rivières, routes, features
+# CORRECTIF v2.9.21 : BFS vers l'eau la plus proche (garantit rivières)
 # ---------------------------------------------------------------------------
-def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62):
+def _find_nearest_water(grid, start, avoid, w, h):
+    """
+    BFS depuis start vers la première case EA, en évitant les cases de `avoid`
+    (sauf la case EA cible). Retourne le chemin complet (incluant start et la
+    case EA) ou None.
+    """
+    q = deque([start])
+    prev = {start: None}
+    while q:
+        x, y = q.popleft()
+        if grid[y][x][0]["fam"] == "EA":
+            path = []
+            cur = (x, y)
+            while cur is not None:
+                path.append(cur)
+                cur = prev[cur]
+            return list(reversed(path))
+        for nx, ny in get_neighbors_hex(x, y, w, h):
+            if (nx, ny) in prev:
+                continue
+            if (nx, ny) in avoid and grid[ny][nx][0]["fam"] != "EA":
+                continue
+            prev[(nx, ny)] = (x, y)
+            q.append((nx, ny))
+    return None
+
+# ---------------------------------------------------------------------------
+# Phase 3 — rivières (avec garantie d'atteindre l'eau), routes, features
+# ---------------------------------------------------------------------------
+def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62, max_len=150):
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 1000)
     sources = []
@@ -886,7 +950,7 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62):
         reached_sea = False
         stagnation = 0
 
-        for _step in range(150):
+        for _step in range(max_len):
             cur_elev = elev_map[cy][cx]
             best_neighbor = None
             best_elev = cur_elev
@@ -919,6 +983,15 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62):
             if grid[ny][nx][0]["fam"] == "EA":
                 reached_sea = True; break
             cx, cy = nx, ny
+
+        # CORRECTIF v2.9.21 : si la descente a stagné, on prolonge vers l'eau
+        if not reached_sea:
+            water_path = _find_nearest_water(grid, (cx, cy), visited, w, h)
+            if water_path and len(water_path) > 1:
+                for cell in water_path[1:]:
+                    path.append(cell)
+                    visited.add(cell)
+                reached_sea = True
 
         if reached_sea:
             rivers_completed += 1
@@ -1235,34 +1308,37 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.20 : Génération tactique hexagonale — paramètres réalistes
+# CORRECTIF v2.9.22 : Tactique avec héritage automatique du biome dominant
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                          num_rivers=2, num_routes=2, num_features=10,
-                         mountain_level=0.75, biome_dominant=None):
+                         mountain_level=0.75, biome_dominant='auto',
+                         temp_range=(0.30, 0.60), river_max_len=200,
+                         grid_parent=None):
     """
     Génère une carte tactique hexagonale (1 hex = 25 m).
-    Par défaut 20×20 = 500 m × 500 m : taille d'un village / zone de combat,
-    lisible à l'écran (≈1440 px avec cell=72) et générée en ~2 s en MRV
-    (400 cases < seuil 1000 => pas de mode fast, qualité optimale).
+    Par défaut 20×20 = 500 m × 500 m.
 
-    CORRECTIF v2.9.20 : paramètres réalistes pour petite échelle :
-      - scale=8.0 (au lieu de 3.0) => régions cohérentes, pas de bruit granulaire
-      - sea_level=0.20 (au lieu de 0.06) => ~20% d'eau = 2-3 étangs visibles
-      - mountain_level=0.75 (au lieu de 0.70) => ~10% de reliefs = quelques collines
-      - biome_dominant (optionnel) : force un biome majoritaire (70% des cases
-        non-EA) => cohérence visuelle avec le duché parent.
+    CORRECTIF v2.9.22 : héritage automatique du biome dominant.
+      - biome_dominant='auto' (défaut) : calcule automatiquement depuis grid_parent
+        via calculer_biome_dominant(grid_parent, exclure={'EA'}).
+      - biome_dominant='PL'/'FO'/etc. : force ce biome (rétrocompatible).
+      - biome_dominant=None : Whittaker libre (pas de biome dominant).
+      - grid_parent : grille hexagonale du duché/royaume parent.
+        Si None et biome_dominant='auto' : warning + Whittaker libre.
 
-    Paramètres proportionnés à 20×20 :
-      - num_rivers=2    => 2 cours d'eau traversant la zone
-      - num_routes=2    => 2 axes de circulation
-      - num_features=10 => villages/donjons/ruines (~2.5 % de la grille)
+    Paramètres :
+      - sea_level=0.20 : ~20% d'eau = 2-3 étangs visibles
+      - scale=8.0 : régions cohérentes, pas de bruit granulaire
+      - mountain_level=0.75 : ~10% de reliefs = quelques collines
+      - temp_range=(0.30,0.60) : climat tempéré (zéro TU/JU/CD)
+      - num_rivers=2, num_routes=2, num_features=10 : quotas proportionnés
 
     Retourne (grid, elev_map, biome_map).
     """
     print(f"[tactique] Génération {w}×{h} hex (seed={seed}, "
           f"sea={sea_level}, scale={scale}, mountain={mountain_level}, "
-          f"biome_dominant={biome_dominant})")
+          f"temp_range={temp_range}, biome_dominant={biome_dominant})")
 
     config = HexMapConfig()
     config.seed = seed
@@ -1271,25 +1347,44 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     config.sea_level = sea_level
     config.continental_scale = scale
     config.mountain_level = mountain_level
+    config.temp_range = temp_range
 
     biome_map, elev_map, _, _ = make_biome_map_advanced(w, h, config)
-    
-    # CORRECTIF v2.9.20 : forcer un biome dominant si demandé
+
+    # CORRECTIF v2.9.22 : héritage automatique du biome dominant
+    if biome_dominant == 'auto':
+        if grid_parent is not None:
+            biome_dominant = calculer_biome_dominant(grid_parent, exclure={'EA'})
+            print(f"[tactique] Biome dominant hérité du parent : {biome_dominant}")
+        else:
+            print(f"[tactique] WARNING : biome_dominant='auto' mais grid_parent=None "
+                  f"=> Whittaker libre")
+            biome_dominant = None
+
+    # Application du biome dominant (si défini)
     if biome_dominant is not None:
         print(f"[tactique] Application du biome dominant : {biome_dominant}")
+        # Biomes climatiques incompatibles qu'on écrase totalement
+        incompatible = {"TU", "JU", "CD"} if biome_dominant in ("PL", "FO", "MA", "DE", "MO") else set()
         for y in range(h):
             for x in range(w):
-                if biome_map[y][x] is not None and biome_map[y][x] != "EA":
-                    # 70% de chance de remplacer par le biome dominant
-                    if random.Random(seed + y * w + x).random() < 0.70:
-                        biome_map[y][x] = biome_dominant
+                cur = biome_map[y][x]
+                if cur is None or cur == "EA":
+                    continue
+                if cur in incompatible:
+                    biome_map[y][x] = biome_dominant
+                    continue
+                # Sinon : 55% de chance de remplacer (préserve les lisières)
+                r = random.Random(seed + y * w + x).random()
+                if r < 0.55:
+                    biome_map[y][x] = biome_dominant
 
-    # 400 cases => MRV normal (seuil fast = 1000), timeout auto = max(30, 80) = 80s
+    # 400 cases => MRV normal (seuil fast = 1000)
     grid = generer_hex(w, h, seed=seed, biome_map=biome_map)
 
     if num_rivers > 0:
         add_rivers(grid, elev_map, seed, num_rivers=num_rivers,
-                   mountain_level=mountain_level)
+                   mountain_level=mountain_level, max_len=river_max_len)
     if num_routes > 0:
         add_routes(grid, seed, num_routes=num_routes)
     if num_features > 0:
@@ -1312,7 +1407,7 @@ def deserialiser_grid_hex(data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.20)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.22)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
@@ -1332,6 +1427,8 @@ if __name__ == "__main__":
     ap.add_argument("--humid-octaves", type=int, default=4)
     ap.add_argument("--hot-temp", type=float, default=0.60)
     ap.add_argument("--cold-temp", type=float, default=0.25)
+    ap.add_argument("--temp-range", type=float, nargs=2, default=(0.0, 1.0),
+                    help="bande de température [min,max] (ex: 0.30 0.60 = tempéré)")
     ap.add_argument("--river-count", type=int, default=5)
     ap.add_argument("--river-max-len", type=int, default=150)
     ap.add_argument("--lake-strength", type=float, default=0.05)
@@ -1362,6 +1459,7 @@ if __name__ == "__main__":
     config.temp_scale = a.temp_scale; config.temp_octaves = a.temp_octaves
     config.humid_scale = a.humid_scale; config.humid_octaves = a.humid_octaves
     config.hot_temp = a.hot_temp; config.cold_temp = a.cold_temp
+    config.temp_range = tuple(a.temp_range)
     config.river_count = a.river_count; config.river_max_len = a.river_max_len
     config.lake_strength = a.lake_strength
     config.lake_min_coast_dist = a.lake_min_coast_dist
@@ -1371,6 +1469,7 @@ if __name__ == "__main__":
     print(f"[config] sea_level={config.sea_level}, mountain_level={config.mountain_level}")
     print(f"[config] temp_scale={config.temp_scale}, humid_scale={config.humid_scale}")
     print(f"[config] hot_temp={config.hot_temp}, cold_temp={config.cold_temp}")
+    print(f"[config] temp_range={config.temp_range}")
 
     biome_map, elev_map, temp_map, humid_map = make_biome_map_advanced(config.w, config.h, config)
     grid = generer_hex(config.w, config.h, seed=config.seed, biome_map=biome_map,
@@ -1378,7 +1477,7 @@ if __name__ == "__main__":
 
     if not a.no_rivers:
         add_rivers(grid, elev_map, config.seed, num_rivers=config.river_count,
-                   mountain_level=config.mountain_level)
+                   mountain_level=config.mountain_level, max_len=config.river_max_len)
     if not a.no_lakes:
         generate_lakes(grid, elev_map, config)
     if not a.no_routes:
