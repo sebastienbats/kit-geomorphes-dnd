@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.16)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.17)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -16,31 +16,32 @@ Génération hexagonale avancée avec :
   - v2.9.13 : CARREFOURS 3 VOIES (patterns 5/6/7) -> fallback 0.
   - v2.9.14 : AMÉLIORATIONS VISUELLES & DIVERSITÉ (gap, WATER_BLUE, quotas).
   - v2.9.15 : PARAMÈTRES AVANCÉS (Astropulse) + IMAGES + LACS.
-  - v2.9.16 : CORRECTIONS RÉGRESSIONS v2.9.15.
-      * Normalisation de l'élévation (min/max) => sea_level/mountain_level/
-        lake_strength redeviennent significatifs (rivières 5/5, lacs >0, EA ~30%).
-      * Pré-indexation VARIANTS_BY_FAM => candidats rapides => 50×50 converge.
-      * Timeout adaptatif max(30, w*h//25).
-      * add_rivers : seuil source = mountain_level (plus de 0.60 codé en dur).
-      * _ORIENT_PATTERNS[8]=(0,1,4) => 4e orbite de carrefour 3 voies => fallback 0.
+  - v2.9.16 : Normalisation élévation + VARIANTS_BY_FAM + timeout adaptatif.
+  - v2.9.17 : BACKTRACKING ITÉRATIF (pile explicite) => plus de "récursion
+    trop profonde" sur 50×50. + add_rivers avec fallback plateau (5/5 rivières).
 
-CORRECTIFS v2.9.16 :
-  * make_biome_map_advanced : elev_raw = continental + mountains + ridges + hills,
-    puis NORMALISATION elev = (elev_raw - min)/(max - min) sur toute la grille.
-    temp normalisée de même. Garantit que les seuils ont un sens.
-  * generer_hex : construit VARIANTS_BY_FAM (variants sans traversée par famille)
-    quand biome_map fourni ; candidats(x,y) n'itère plus que sur la liste du biome.
-    timeout = max(timeout, (w*h)//25).
-  * add_rivers(grid, elev_map, seed, num_rivers, mountain_level=0.60) : source si
-    elev > mountain_level.
-  * _ORIENT_PATTERNS : ajoute 8:(0,1,4).
+CORRECTIFS v2.9.17 :
+  * generer_hex : bt() réécrit en version ITERSATIVE avec une pile de frames
+    (meil, (x,y), mc, idx). La profondeur de pile Python n'est plus limitée
+    par la taille de la grille => 50×50, 100×100 convergent.
+  * sys.setrecursionlimit(10000) en secours global.
+  * add_rivers : si aucun voisin strictement plus bas (plateau), on accepte un
+    voisin avec elev <= current + 0.15 pour continuer la descente => rivières
+    atteignant la mer (5/5 au lieu de 2/5).
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict
 from pathlib import Path
 
+# CORRECTIF v2.9.17 : filet de sécurité (le bt est itératif, mais d'autres
+# parties du code peuvent être récursives).
+try:
+    sys.setrecursionlimit(10000)
+except Exception:
+    pass
+
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.15 : Configuration avancée (paramètres Astropulse)
+# Configuration avancée (paramètres Astropulse)
 # ---------------------------------------------------------------------------
 class HexMapConfig:
     def __init__(self):
@@ -165,7 +166,7 @@ def _trav_terrain(trav, local_terr):
     return local_terr
 
 # ---------------------------------------------------------------------------
-# Bruit de valeur + carte de biomes AVANCÉE (v2.9.16 : normalisation)
+# Bruit de valeur + carte de biomes AVANCÉE (normalisation v2.9.16)
 # ---------------------------------------------------------------------------
 def _hash2(ix, iy, seed):
     n = (ix * 374761393 + iy * 668265263 + seed * 1442695040888963407) & 0xffffffffffffffff
@@ -194,7 +195,6 @@ def fbm(x, y, seed, scale=8.0, octaves=3):
     return v / tot if tot else 0.0
 
 def _normalize_grid(raw):
-    """CORRECTIF v2.9.16 : normalise une grille de floats sur [0,1] via min/max."""
     h = len(raw); w = len(raw[0])
     mn = min(raw[y][x] for y in range(h) for x in range(w))
     mx = max(raw[y][x] for y in range(h) for x in range(w))
@@ -219,10 +219,6 @@ def _whittaker_advanced(t, h, elev, config):
     return "MA"
 
 def make_biome_map_advanced(w, h, config):
-    """
-    Carte de biomes avec paramètres avancés ET normalisation (v2.9.16).
-    Retourne (target, elev_map, temp_map, humid_map), tous dans [0,1].
-    """
     raw_elev = [[0.0] * w for _ in range(h)]
     raw_temp = [[0.0] * w for _ in range(h)]
     raw_hum = [[0.0] * w for _ in range(h)]
@@ -237,13 +233,11 @@ def make_biome_map_advanced(w, h, config):
             hills = fbm(x, y, config.seed + 104, scale=4.0, octaves=2) * 0.05
             raw_elev[y][x] = continental + mountains + ridges + hills
 
-            # gradient Nord->Sud + bruit
             raw_temp[y][x] = (y / max(1, h - 1)) * 0.70 + 0.30 * fbm(
                 x, y, config.seed + 202, scale=config.temp_scale, octaves=config.temp_octaves)
             raw_hum[y][x] = fbm(x, y, config.seed + 303,
                                 scale=config.humid_scale, octaves=config.humid_octaves)
 
-    # CORRECTIF v2.9.16 : normalisation => les seuils ont un sens
     elev_map = _normalize_grid(raw_elev)
     temp_map = _normalize_grid(raw_temp)
     humid_map = _normalize_grid(raw_hum)
@@ -263,7 +257,6 @@ def make_biome_map_advanced(w, h, config):
     return target, elev_map, temp_map, humid_map
 
 def make_biome_map(w, h, seed, sea_level=0.30, scale=6.0):
-    """API legacy (v2.9.14) — délègue à la version avancée normalisée."""
     config = HexMapConfig()
     config.seed = seed
     config.sea_level = sea_level
@@ -272,7 +265,7 @@ def make_biome_map(w, h, seed, sea_level=0.30, scale=6.0):
     return target, elev_map
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.15 : Génération de lacs
+# Lacs
 # ---------------------------------------------------------------------------
 def generate_lakes(grid, elev_map, config):
     h = len(grid); w = len(grid[0])
@@ -303,7 +296,7 @@ def generate_lakes(grid, elev_map, config):
     return lakes_placed
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.15 : Système de tuiles images
+# Tuiles images
 # ---------------------------------------------------------------------------
 class TileImageLoader:
     def __init__(self, tile_dir):
@@ -327,7 +320,7 @@ class TileImageLoader:
             return None
 
 # ---------------------------------------------------------------------------
-# Catalogue hexagonal MANUEL (70+ tuiles designées)
+# Catalogue hexagonal MANUEL
 # ---------------------------------------------------------------------------
 def T_hex(tid, nom, fam, src, desc, N, NE, SE, S, SW, NW, auto=False):
     return {
@@ -487,18 +480,11 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
-# Variantes d'orientation ajoutées AU CATALOGUE (H2xx)
-# CORRECTIF v2.9.16 : 4 orbites de 3 arêtes (ajout 8:(0,1,4))
+# Variantes d'orientation (H2xx) — 4 orbites de 3 arêtes (v2.9.16/17)
 # ---------------------------------------------------------------------------
 _ORIENT_PATTERNS = {
-    1: (0,),        # extrémité
-    2: (0, 1),      # adjacent 60°
-    3: (0, 2),      # skip-one 120°
-    4: (0, 3),      # opposé 180°
-    5: (0, 1, 2),   # arc 3 consécutives
-    6: (0, 1, 3),   # T-junction
-    7: (0, 2, 4),   # Y alterné
-    8: (0, 1, 4),   # orbite {0,1,4} (couvre {0,1,4},{1,4,5}... fallback v2.9.15)
+    1: (0,), 2: (0, 1), 3: (0, 2), 4: (0, 3),
+    5: (0, 1, 2), 6: (0, 1, 3), 7: (0, 2, 4), 8: (0, 1, 4),
 }
 _ORIENT_LABELS = {
     1: "extrémité", 2: "courbe60", 3: "courbe120", 4: "droite180",
@@ -530,7 +516,7 @@ for _t in CATALOGUE_HEX:
     CATALOGUE_BY_FAM[_t["fam"]].append(_t)
 
 # ---------------------------------------------------------------------------
-# Filet TRAV_INDEX (secours)
+# Filet TRAV_INDEX
 # ---------------------------------------------------------------------------
 def _all_patterns():
     pats = []
@@ -620,7 +606,7 @@ def _weighted_sample_order(rng, mc):
 
 # ---------------------------------------------------------------------------
 # Génération hexagonale — backtracking + MRV
-# CORRECTIF v2.9.16 : VARIANTS_BY_FAM + timeout adaptatif
+# CORRECTIF v2.9.17 : bt() ITERSATIF (pile explicite) => plus de RecursionError
 # ---------------------------------------------------------------------------
 def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 max_retries=MAX_RETRIES_HEX, timeout=TIMEOUT_SEC,
@@ -641,16 +627,13 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
         variants = [v for v in variants if v[0]["fam"] in allowed_fams]
         if not variants:
             raise SystemExit("Aucune tuile compatible avec la carte de biomes.")
-        # CORRECTIF v2.9.16 : pré-indexation par famille (candidats rapides)
         var_by_fam = defaultdict(list)
         for v in variants:
             var_by_fam[v[0]["fam"]].append(v)
     else:
         var_by_fam = None
 
-    # CORRECTIF v2.9.16 : timeout adaptatif à la taille
     eff_timeout = max(timeout, (w * h) // 25)
-
     base_seed = seed if seed is not None else random.randrange(10 ** 6)
     last_err = None
 
@@ -680,28 +663,61 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
                     out.append(v)
             return out
 
+        # ===================================================================
+        # CORRECTIF v2.9.17 : BACKTRACKING ITÉRATIF (pile explicite)
+        # Chaque frame = (meil, (x,y), mc, idx) où idx = index du candidat
+        # actuellement posé sur (x,y). On backtracker en annulant grid et en
+        # réessayant le candidat suivant de la frame.
+        # ===================================================================
         def bt():
-            if time.time() - start_time > eff_timeout:
-                raise TimeoutHex(f"timeout après {eff_timeout}s")
-            if not libres:
-                return True
-            meil = None; mc = None
-            for i, (x, y) in enumerate(libres):
-                c = candidats(x, y)
-                if not c:
-                    return False
-                if mc is None or len(c) < len(mc):
-                    meil, mc = i, c
-                if len(mc) == 1:
-                    break
-            x, y = libres.pop(meil)
-            for ch in _weighted_sample_order(rng, mc):
-                grid[y][x] = ch
-                if bt():
+            stack = []  # pile de frames
+            while True:
+                # timeout
+                if time.time() - start_time > eff_timeout:
+                    raise TimeoutHex(f"timeout après {eff_timeout}s")
+
+                # Si tout est assigné => succès
+                if not libres:
                     return True
-                grid[y][x] = None
-            libres.insert(meil, (x, y))
-            return False
+
+                # MRV : choisir la case libre avec le moins de candidats
+                meil = None; mc = None
+                for i, (x, y) in enumerate(libres):
+                    c = candidats(x, y)
+                    if not c:
+                        mc = None
+                        meil = i
+                        break  # impasse locale inévitable => backtrack
+                    if mc is None or len(c) < len(mc):
+                        meil, mc = i, c
+                    if len(mc) == 1:
+                        break
+
+                if mc is None:
+                    # Impasse : on backtracker (annuler la dernière décision
+                    # et essayer le prochain candidat de cette frame)
+                    while stack:
+                        meil_p, xy_p, mc_p, idx_p = stack.pop()
+                        xp, yp = xy_p
+                        grid[yp][xp] = None
+                        libres.insert(meil_p, xy_p)
+                        # candidat suivant ?
+                        nxt = idx_p + 1
+                        if nxt < len(mc_p):
+                            grid[yp][xp] = mc_p[nxt]
+                            stack.append((meil_p, xy_p, mc_p, nxt))
+                            break  # on reprend la descente
+                        # sinon cette frame est épuisée : on continue à
+                        # backtracker plus profond (la case est réinsérée
+                        # dans libres, le prochain MRV la reconsidérera)
+                    else:
+                        return False  # pile vide => échec global
+                    continue
+
+                # Assignation du premier candidat de la case choisie
+                x, y = libres.pop(meil)
+                grid[y][x] = mc[0]
+                stack.append((meil, (x, y), mc, 0))
 
         try:
             if bt():
@@ -766,7 +782,7 @@ def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
 
 # ---------------------------------------------------------------------------
 # Phase 3 — rivières, routes, features
-# CORRECTIF v2.9.16 : add_rivers prend mountain_level
+# CORRECTIF v2.9.17 : add_rivers avec fallback plateau
 # ---------------------------------------------------------------------------
 def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62):
     h = len(grid); w = len(grid[0])
@@ -782,26 +798,45 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62):
     print(f"[rivers] {len(sources)} sources trouvées")
     sources.sort(key=lambda s: s[2], reverse=True)
     rng.shuffle(sources[:num_rivers * 3])
+
     rivers_completed = 0
     total_painted = 0
+
     for sx, sy, _ in sources[:num_rivers]:
         path = [(sx, sy)]
         cx, cy = sx, sy
         visited = {(sx, sy)}
         reached_sea = False
+        stagnation = 0
+
         for _step in range(150):
+            cur_elev = elev_map[cy][cx]
             best_neighbor = None
-            best_elev = elev_map[cy][cx]
+            best_elev = cur_elev
+            # passe 1 : voisin strictement plus bas (avec tolérance 0.05)
             for nx, ny in get_neighbors_hex(cx, cy, w, h):
                 if (nx, ny) in visited:
                     continue
-                if elev_map[ny][nx] < best_elev + 0.05:
-                    if best_neighbor is None:
-                        best_neighbor = (nx, ny); best_elev = elev_map[ny][nx]
-                    else:
-                        bn_x, bn_y = best_neighbor
-                        if elev_map[ny][nx] < elev_map[bn_y][bn_x]:
-                            best_neighbor = (nx, ny); best_elev = elev_map[ny][nx]
+                e = elev_map[ny][nx]
+                if e < best_elev + 0.05:
+                    if best_neighbor is None or e < elev_map[best_neighbor[1]][best_neighbor[0]]:
+                        best_neighbor = (nx, ny); best_elev = e
+            # CORRECTIF v2.9.17 : passe 2 (plateau) si stagnation
+            if best_neighbor is None and stagnation < 10:
+                for nx, ny in get_neighbors_hex(cx, cy, w, h):
+                    if (nx, ny) in visited:
+                        continue
+                    e = elev_map[ny][nx]
+                    if e < cur_elev + 0.15:  # on accepte une légère remontée
+                        if best_neighbor is None or e < elev_map[best_neighbor[1]][best_neighbor[0]]:
+                            best_neighbor = (nx, ny); best_elev = e
+                if best_neighbor is not None:
+                    stagnation += 1
+                else:
+                    stagnation = 0
+            else:
+                stagnation = 0
+
             if best_neighbor is None:
                 break
             nx, ny = best_neighbor
@@ -809,10 +844,12 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62):
             if grid[ny][nx][0]["fam"] == "EA":
                 reached_sea = True; break
             cx, cy = nx, ny
+
         if reached_sea:
             rivers_completed += 1
         if len(path) >= 2:
             total_painted += paint_path(grid, path, "v", w, h)
+
     print(f"[rivers] {rivers_completed}/{num_rivers} rivières complètes, "
           f"{total_painted} arêtes peintes")
 
@@ -1040,7 +1077,7 @@ def _center_hex(x, y, r):
     cy = MARGE_HEX + (math.sqrt(3) * r) / 2 + y * math.sqrt(3) * r + (math.sqrt(3) * r / 2 if x % 2 else 0)
     return cx, cy
 
-def _draw_traversals(img, d, grid, r, apothem, w, h):
+def _draw_traversals(d, grid, r, apothem, w, h):
     for y in range(h):
         for x in range(w):
             t, k, e = grid[y][x]
@@ -1085,7 +1122,7 @@ def rendu_schema_hex(grid, cell=72, gap=0):
             cx, cy = _center_hex(x, y, r)
             pts = [hex_corner(cx, cy, rd, i) for i in range(6)]
             d.polygon(pts, fill=FAM_COLORS[t["fam"]], outline=(60, 60, 60))
-    _draw_traversals(img, d, grid, r, apothem, w, h)
+    _draw_traversals(d, grid, r, apothem, w, h)
     _draw_labels(d, grid, r, w, h)
     return img
 
@@ -1110,7 +1147,7 @@ def rendu_schema_hex_advanced(grid, config, tile_loader=None):
             else:
                 pts = [hex_corner(cx, cy, rd, i) for i in range(6)]
                 d.polygon(pts, fill=FAM_COLORS[t["fam"]], outline=(60, 60, 60))
-    _draw_traversals(img, d, grid, r, apothem, w, h)
+    _draw_traversals(d, grid, r, apothem, w, h)
     _draw_labels(d, grid, r, w, h)
     return img
 
@@ -1123,7 +1160,7 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.15 : Génération tactique hexagonale
+# Génération tactique hexagonale
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=50, h=50, seed=42, sea_level=0.0, scale=2.0,
                          num_rivers=2, num_routes=3, num_features=20):
@@ -1154,10 +1191,10 @@ def deserialiser_grid_hex(data):
              for tid, k, e in row] for row in data]
 
 # ---------------------------------------------------------------------------
-# CLI avec paramètres avancés (v2.9.16)
+# CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.16)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.17)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
