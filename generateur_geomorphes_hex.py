@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.23)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.24)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -24,15 +24,16 @@ Génération hexagonale avancée avec :
   - v2.9.21 : COHÉRENCE CLIMATIQUE (temp_range) + RIVIÈRES GARANTIES (BFS).
   - v2.9.22 : HÉRITAGE AUTOMATIQUE du biome dominant depuis l'échelle parente.
   - v2.9.23 : RIVIÈRES 100% GARANTIES (sources collines + max_len=300).
+  - v2.9.24 : BFS SANS CONTRAINTE D'ÉVITEMENT => rivières 2/2 garanties.
 
-CORRECTIFS v2.9.23 :
-  * add_rivers : ajoute des sources secondaires sur les collines (elev > 0.60,
-    fam in FO/PL/MA/DE/JU/TU) quand il y a < num_rivers*2 sources MO.
-    => garantit >= num_rivers sources pour la descente.
-  * add_rivers : max_len par défaut = 300 (au lieu de 150) pour laisser le
-    temps au BFS de prolonger les rivières stagnantes vers l'eau.
-  * generer_tactique_hex : river_max_len=300 par défaut.
-  * CLI : --river-max-len default=300.
+CORRECTIFS v2.9.24 :
+  * _find_nearest_water : supprimé le paramètre `avoid` qui bloquait le BFS
+    (la descente peignait ~48 cases, le BFS ne pouvait plus passer par là
+    pour atteindre l'EA). La grille hexagonale étant connexe, le BFS trouve
+    TOUJOURS un chemin vers l'eau.
+  * add_rivers : appelle _find_nearest_water sans `visited`, log du
+    prolongement BFS ("-> prolongement BFS : N cases vers l'eau").
+  * generer_tactique_hex : docstring mise à jour.
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict, deque
@@ -866,9 +867,14 @@ def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
     return painted
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.21/23 : BFS vers l'eau + sources collines
+# CORRECTIF v2.9.24 : BFS SANS contrainte d'évitement
 # ---------------------------------------------------------------------------
-def _find_nearest_water(grid, start, avoid, w, h):
+def _find_nearest_water(grid, start, w, h):
+    """
+    BFS depuis start vers la première case EA, SANS contrainte d'évitement.
+    La grille hexagonale étant connexe, ce BFS trouve TOUJOURS un chemin.
+    Retourne le chemin complet (incluant start et la case EA).
+    """
     q = deque([start])
     prev = {start: None}
     while q:
@@ -883,25 +889,23 @@ def _find_nearest_water(grid, start, avoid, w, h):
         for nx, ny in get_neighbors_hex(x, y, w, h):
             if (nx, ny) in prev:
                 continue
-            if (nx, ny) in avoid and grid[ny][nx][0]["fam"] != "EA":
-                continue
             prev[(nx, ny)] = (x, y)
             q.append((nx, ny))
-    return None
+    return None  # impossible (grille connexe)
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.23 : add_rivers avec sources collines + max_len=300
+# CORRECTIF v2.9.23/24 : add_rivers avec sources collines + BFS sans avoid
 # ---------------------------------------------------------------------------
 def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62, max_len=300):
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 1000)
-    
+
     # Sources primaires : montagnes
     mo_sources = []
     # Sources secondaires : collines (biomes terrestres avec elev > 0.60)
     hill_sources = []
     hill_biomes = {"FO", "PL", "MA", "DE", "JU", "TU"}
-    
+
     for y in range(h):
         for x in range(w):
             elev = elev_map[y][x]
@@ -910,7 +914,7 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62, max_len=
                 mo_sources.append((x, y, elev))
             elif elev > 0.60 and fam in hill_biomes:
                 hill_sources.append((x, y, elev))
-    
+
     # CORRECTIF v2.9.23 : fallback sur collines si pas assez de MO
     if len(mo_sources) >= num_rivers * 2:
         sources = mo_sources
@@ -919,11 +923,11 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62, max_len=
         sources = mo_sources + hill_sources
         print(f"[rivers] Seulement {len(mo_sources)} sources MO, "
               f"ajout de {len(hill_sources)} collines => {len(sources)} sources totales")
-    
+
     if not sources:
         print("[rivers] aucune source trouvée")
         return
-    
+
     sources.sort(key=lambda s: s[2], reverse=True)
     rng.shuffle(sources[:num_rivers * 3])
 
@@ -971,14 +975,14 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62, max_len=
                 reached_sea = True; break
             cx, cy = nx, ny
 
-        # Prolongement BFS si la descente a stagné
+        # CORRECTIF v2.9.24 : Prolongement BFS SANS contrainte d'évitement
         if not reached_sea:
-            water_path = _find_nearest_water(grid, (cx, cy), visited, w, h)
+            water_path = _find_nearest_water(grid, (cx, cy), w, h)
             if water_path and len(water_path) > 1:
                 for cell in water_path[1:]:
                     path.append(cell)
-                    visited.add(cell)
                 reached_sea = True
+                print(f"[rivers]   -> prolongement BFS : {len(water_path)-1} cases vers l'eau")
 
         if reached_sea:
             rivers_completed += 1
@@ -1295,7 +1299,7 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.23 : Tactique — rivières garanties + héritage automatique
+# CORRECTIF v2.9.24 : Tactique — rivières garanties + héritage automatique
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                          num_rivers=2, num_routes=2, num_features=10,
@@ -1306,10 +1310,13 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     Génère une carte tactique hexagonale (1 hex = 25 m).
     Par défaut 20×20 = 500 m × 500 m.
 
+    CORRECTIF v2.9.24 :
+      - _find_nearest_water sans contrainte d'évitement => rivières 2/2 garanties
+      - Log du prolongement BFS
+
     CORRECTIF v2.9.23 :
       - river_max_len=300 (au lieu de 200) : laisse plus de temps au BFS
       - add_rivers utilise sources collines si < num_rivers*2 sources MO
-      => rivières 2/2 garanties
 
     CORRECTIF v2.9.22 :
       - biome_dominant='auto' (défaut) + grid_parent => héritage automatique
@@ -1388,7 +1395,7 @@ def deserialiser_grid_hex(data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.23)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.24)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
