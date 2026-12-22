@@ -51,7 +51,7 @@ def test_hex_utils():
     print(f"   hex_distance(0,0 → 3,3) = {d1} (attendu: 5)")
     print(f"   hex_distance(5,5 → 5,5) = {d2} (attendu: 0)")
     print(f"   hex_distance(0,0 → 10,0) = {d3} (attendu: 10)")
-    assert d1 == 6, f"Erreur: {d1} != 5"
+    assert d1 == 5, f"Erreur: {d1} != 5"
     assert d2 == 0, f"Erreur: {d2} != 0"
     assert d3 == 10, f"Erreur: {d3} != 10"
     print("   ✅ Distances correctes")
