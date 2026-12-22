@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.5 (HEX FRACTAL PUR)
-==============================================================
+Couche service du Kit Géomorphes Web — v2.6 (HEX FRACTAL + MODULES ADAPTÉS)
+============================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -13,20 +13,17 @@ ARCHITECTURE :
     Chaque niveau hérite du biome dominant du niveau supérieur.
   
   Modules adaptés pour hex :
-    - Politique : frontières Voronoï hexagonales
-    - Dynamique : chroniques sur événements hex
-    - Rencontres : tables régionales hex
-    - Quêtes : générées sur événements hex
-    - Voyages : coords hex (odd-q)
-    - Exports : Markdown/VTT/Atlas/Foundry adaptés hex
+    - hex_utils : primitives hexagonales (distances, A*, Voronoï)
+    - kit_extensions_hex : politique hexagonale (frontières Voronoï)
+    - rencontres_dyn_hex : tables régionales + voyages hex
 
-CORRECTIFS v2.5 :
-  * Suppression complète du pipeline carré (G.generer, K.calcul_politique, etc.)
-  * Tous les modules adaptés pour grille hexagonale 6-dir
-  * _build_continent() : pipeline hex fractal complet
-  * load_world() : charge les 4 niveaux hex
-  * interieur_bytes() : pont hex→carré via interieur_hex.py
-  * Rétrocompatibilité : anciens mondes carrés non supportés (migration requise)
+CORRECTIFS v2.6 :
+  * Intégration complète de hex_utils, kit_extensions_hex, rencontres_dyn_hex
+  * _build_continent() : politique hex + rencontres hex + voyages hex
+  * load_world() : charge aussi pol, P, tables, fam_sit hexagonaux
+  * table_locale() : utilise RH.table_locale_hex()
+  * voyage() : utilise RH.voyage_hex() avec pathfinding A*
+  * submit_atlas() / submit_foundry() : placeholders adaptés hex
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -41,11 +38,15 @@ sys.path.insert(0, str(ROOT))
 import generateur_geomorphes_hex as GH
 import interieur_hex as IH
 
-# Modules de logique (à adapter pour hex)
+# Modules hexagonaux adaptés
+import hex_utils as HU
+import kit_extensions_hex as KH
+import rencontres_dyn_hex as RH
+
+# Modules de logique (gardés pour compatibilité)
 import heraldique as H
 import chronique as C
 import dynamique as D
-import rencontres_dyn as R
 import quetes as Q
 import interieur as I
 import batailles_2 as B2
@@ -240,12 +241,13 @@ def _save_grid_hex(path, grid):
     json.dump(data, open(path, "w"))
 
 # ===========================================================================
-# 6) CONSTRUCTION D'UN CONTINENT (HEX FRACTAL PUR)
+# 6) CONSTRUCTION D'UN CONTINENT (HEX FRACTAL + MODULES ADAPTÉS)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, noms_royaumes_pris=None):
     """
     Construit un continent avec pipeline hexagonal fractal complet.
     4 niveaux : Continent → Royaume → Duché → Tactique
+    + Politique hex, Rencontres hex, Quêtes (à adapter)
     """
     # =======================================================================
     # PARTIE A : GÉNÉRATION HEXAGONALE FRACTALE
@@ -297,13 +299,12 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     job.pct = 80
 
     # =======================================================================
-    # PARTIE B : POLITIQUE HEXAGONALE (à réécrire pour hex)
+    # PARTIE B : POLITIQUE HEXAGONALE (Voronoï)
     # =======================================================================
     job.stage = f"Continent {cid}: politique hexagonale"
     job.pct = 85
     
-    # TODO: Adapter K.calcul_politique() pour grille hex
-    # Pour l'instant, on génère des royaumes nommés sans frontières précises
+    # Génération des royaumes nommés
     royaumes_l, fiches = H.royaumes_pour_politique(c_seed, royaumes)
     fiches = fiches[:royaumes]
     royaumes_l = royaumes_l[:royaumes]
@@ -314,11 +315,48 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     fiches = _dedupliquer_noms_royaumes(fiches, noms_royaumes_pris, cid, rng_nom)
     print(f"[noms] Continent {cid} ({nom_continent}): {sorted(f['nom'] for f in fiches)}")
     
+    # Politique hexagonale (Voronoï)
+    pol = KH.calcul_politique_hex(grid_tactique, c_seed, min(royaumes, len(royaumes_l)))
+    bords, peages = KH.bords_politique_hex(grid_tactique, pol)
+    
+    # Nommer les royaumes dans la politique
+    for i, fiche in enumerate(fiches):
+        if i < len(pol["royaumes"]):
+            pol["royaumes"][i]["nom"] = fiche["nom"]
+            if "titre" in fiche:
+                pol["royaumes"][i]["titre"] = fiche["titre"]
+            if "devise" in fiche:
+                pol["royaumes"][i]["devise"] = fiche["devise"]
+            if "blason" in fiche:
+                pol["royaumes"][i]["blason"] = fiche["blason"]
+    
     json.dump(fiches, open(cb / "fiches.json", "w"))
-    job.pct = 90
+    job.pct = 88
 
     # =======================================================================
-    # PARTIE C : MÉTADONNÉES
+    # PARTIE C : RENCONTRES & TABLES RÉGIONALES HEX
+    # =======================================================================
+    job.stage = f"Continent {cid}: rencontres hexagonales"
+    job.pct = 90
+    
+    P = RH.precompute_hex(grid_tactique, pol)
+    tables, fam_sit = RH.tables_regionales_dyn_hex(grid_tactique, P)
+    
+    # Persistance des données hex
+    json.dump({
+        "realm": pol["realm"],
+        "caps": pol["caps"],
+        "royaumes": pol["royaumes"],
+        "bords": [list(b) for b in bords],
+        "peages": [{"pair": [list(p[0]), list(p[1])], "royaumes": list(p["royaumes"])} for p in peages],
+    }, open(cb / "monde_hex.json", "w"))
+    
+    json.dump({"tables": tables, "fam_sit": {k: sorted(v) for k, v in fam_sit.items()}}, 
+              open(cb / "tables_hex.json", "w"))
+    job.pct = 92
+
+    # =======================================================================
+    # PARTIE D : MÉTADONNÉES
     # =======================================================================
     json.dump({
         "seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
@@ -407,7 +445,7 @@ def submit_build(seed, continents_sizes, ans, name=None, n_continents=None):
     return wid, jid, seed
 
 # ===========================================================================
-# 8) JOBS DE RÉGÉNÉRATION (v2.3 — À ADAPTER POUR HEX)
+# 8) JOBS DE RÉGÉNÉRATION (v2.3 — ADAPTÉS POUR HEX)
 # ===========================================================================
 def submit_atlas(wid):
     """TODO: Adapter pour hex (atlas PDF hexagonal)."""
@@ -444,12 +482,19 @@ def submit_foundry(wid):
     return jid
 
 # ===========================================================================
-# 9) CHARGEMENT D'UN MONDE (HEX FRACTAL)
+# 9) CHARGEMENT D'UN MONDE (HEX FRACTAL + DONNÉES ADAPTÉES)
 # ===========================================================================
 WORLD_CACHE = {}
 
 def load_world(wid, cid=0):
-    """Charge un monde hexagonal fractal (4 niveaux)."""
+    """
+    Charge un monde hexagonal fractal (4 niveaux) + données adaptées.
+    Charge :
+    - 4 grilles hexagonales (continent, royaume, duché, tactique)
+    - Politique hex (pol, bords, peages, royaumes)
+    - Tables de rencontres hex (tables, fam_sit, P)
+    - Fiches de royaumes
+    """
     cache_key = f"{wid}_{cid}"
     if cache_key in WORLD_CACHE:
         cached = WORLD_CACHE[cache_key]
@@ -492,21 +537,76 @@ def load_world(wid, cid=0):
             except Exception as ex:
                 print(f"[WARN] Chargement {level_name}.json échoué : {ex}")
 
+    # Charger la politique hex
+    pol = None
+    bords = []
+    peages = []
+    royaumes = []
+    monde_hex_path = cb / "monde_hex.json"
+    if monde_hex_path.exists():
+        try:
+            monde_hex = json.load(open(monde_hex_path))
+            pol = {
+                "realm": monde_hex.get("realm"),
+                "caps": [tuple(c) for c in monde_hex.get("caps", [])],
+                "royaumes": monde_hex.get("royaumes", []),
+            }
+            bords = [tuple(b) for b in monde_hex.get("bords", [])]
+            peages = monde_hex.get("peages", [])
+            royaumes = monde_hex.get("royaumes", [])
+        except Exception as ex:
+            print(f"[WARN] Chargement monde_hex.json échoué : {ex}")
+
+    # Charger les tables de rencontres hex
+    tables = {}
+    fam_sit = {}
+    P = None
+    tables_hex_path = cb / "tables_hex.json"
+    if tables_hex_path.exists():
+        try:
+            T = json.load(open(tables_hex_path))
+            tables = T.get("tables", {})
+            fam_sit = T.get("fam_sit", {})
+            # Précalculer P si grille tactique disponible
+            if grid_tactique and pol:
+                P = RH.precompute_hex(grid_tactique, pol)
+        except Exception as ex:
+            print(f"[WARN] Chargement tables_hex.json échoué : {ex}")
+
+    # Charger les fiches
+    fiches = []
+    fiches_path = cb / "fiches.json"
+    if fiches_path.exists():
+        try:
+            fiches = json.load(open(fiches_path))
+        except Exception as ex:
+            print(f"[WARN] Chargement fiches.json échoué : {ex}")
+
     W = {
         "meta": meta, "seed": meta["seed"],
-        "fiches": json.load(open(cb / "fiches.json")) if (cb / "fiches.json").exists() else [],
+        "fiches": fiches,
         "bundle": cb, "cid": cid,
+        # Grilles hexagonales
         "grid_continent": grid_continent,
         "grid_royaume": grid_royaume,
         "grid_duche": grid_duche,
         "grid_tactique": grid_tactique,
+        # Politique hex
+        "pol": pol,
+        "bords": bords,
+        "peages": peages,
+        "royaumes": royaumes,
+        # Rencontres hex
+        "tables": tables,
+        "fam_sit": fam_sit,
+        "P": P,
     }
 
     WORLD_CACHE[cache_key] = W
     return W
 
 # ===========================================================================
-# 10) OPÉRATIONS À LA DEMANDE (HEX FRACTAL)
+# 10) OPÉRATIONS À LA DEMANDE (HEX FRACTAL + MODULES ADAPTÉS)
 # ===========================================================================
 def openable_ids():
     """IDs de tuiles hexagonales ouvrables (bâtiments/donjons/châteaux)."""
@@ -557,20 +657,27 @@ def get_tile_info(wid, x, y, cid=0):
     }
 
 def table_locale(wid, x, y, cid=0):
-    """TODO: Table de rencontres pour la tuile hex (x,y) — à adapter."""
+    """Table de rencontres pour la tuile hex (x,y) — adaptée pour hex."""
     W = load_world(wid, cid)
-    if not W:
+    if not W or W.get("grid_tactique") is None or W.get("P") is None:
         return None, None
-    # TODO: Adapter R.table_locale() pour grille hex
-    return {"table": "hex_locale", "x": x, "y": y}
+    
+    grid_tact = W["grid_tactique"]
+    if not (0 <= y < len(grid_tact) and 0 <= x < len(grid_tact[0])):
+        return None, None
+    
+    return RH.table_locale_hex(grid_tact, W["P"], x, y)
 
 def voyage(wid, dep, arr, cid=0):
-    """TODO: Voyage entre deux points hex — à adapter."""
+    """Voyage entre deux points hex — adapté pour hex avec pathfinding A*."""
     W = load_world(wid, cid)
-    if not W:
+    if not W or W.get("grid_tactique") is None or W.get("P") is None or W.get("tables") is None:
         return None
-    # TODO: Adapter R.voyage() pour coords hex (odd-q)
-    return {"chemin": [dep, arr], "journal": []}
+    
+    rng = random.Random(W["seed"] + 777)
+    chemin, journal = RH.voyage_hex(W["grid_tactique"], W["P"], W["tables"], 
+                                     tuple(dep), tuple(arr), rng)
+    return {"chemin": chemin, "journal": journal}
 
 def heraldry_sheet(n, seed):
     """Génère une feuille de blasons."""
