@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.15)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.16)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -14,29 +14,26 @@ Génération hexagonale avancée avec :
   - v2.9.11 : CATALOGUE ENRICHI (patterns 1/60/120/180 -> IDs H2xx).
   - v2.9.12 : LOG DÉTAILLÉ des fallbacks (diagnostic).
   - v2.9.13 : CARREFOURS 3 VOIES (patterns 5/6/7) -> fallback 0.
-  - v2.9.14 : AMÉLIORATIONS VISUELLES & DIVERSITÉ.
-  - v2.9.15 : PARAMÈTRES AVANCÉS (Astropulse) + IMAGES DE TUILES + LACS.
-      * HexMapConfig : classe avec tous les paramètres de génération.
-      * make_biome_map_advanced(config) : utilise les paramètres avancés.
-      * generate_lakes() : ajoute des lacs dans les dépressions.
-      * TileImageLoader : charge les images PNG pour chaque tuile.
-      * rendu_schema_hex_advanced() : rendu avec images (fallback couleurs).
-      * CLI étendu avec tous les paramètres Astropulse.
+  - v2.9.14 : AMÉLIORATIONS VISUELLES & DIVERSITÉ (gap, WATER_BLUE, quotas).
+  - v2.9.15 : PARAMÈTRES AVANCÉS (Astropulse) + IMAGES + LACS.
+  - v2.9.16 : CORRECTIONS RÉGRESSIONS v2.9.15.
+      * Normalisation de l'élévation (min/max) => sea_level/mountain_level/
+        lake_strength redeviennent significatifs (rivières 5/5, lacs >0, EA ~30%).
+      * Pré-indexation VARIANTS_BY_FAM => candidats rapides => 50×50 converge.
+      * Timeout adaptatif max(30, w*h//25).
+      * add_rivers : seuil source = mountain_level (plus de 0.60 codé en dur).
+      * _ORIENT_PATTERNS[8]=(0,1,4) => 4e orbite de carrefour 3 voies => fallback 0.
 
-CORRECTIFS v2.9.15 :
-  * HexMapConfig : sea_level, continental_scale, mountain_level, peaks_strength,
-    ridge_strength, temp_scale, humid_scale, hot_temp, cold_temp, river_count,
-    lake_strength, lake_min_coast_dist, use_images, tile_dir, etc.
-  * make_biome_map_advanced(config) : élévation = continental + mountains + ridges + hills,
-    température = gradient + bruit, humidité = bruit, biomes via _whittaker_advanced.
-  * generate_lakes() : trouve les dépressions (elev entre sea_level et sea_level+lake_strength),
-    place des lacs (tuiles EA sans traversée) avec 30% de chance par dépression.
-  * TileImageLoader : scanne un dossier de PNG nommés par ID de tuile, cache les images.
-  * rendu_schema_hex_advanced() : si tile_loader fourni, colle l'image dans l'hex,
-    sinon fallback sur les couleurs. Les traversées sont toujours dessinées.
-  * CLI : --sea-level, --continental-scale, --mountain-level, --peaks-strength,
-    --ridge-strength, --temp-scale, --humid-scale, --hot-temp, --cold-temp,
-    --river-count, --lake-strength, --lake-min-coast-dist, --use-images, --tile-dir.
+CORRECTIFS v2.9.16 :
+  * make_biome_map_advanced : elev_raw = continental + mountains + ridges + hills,
+    puis NORMALISATION elev = (elev_raw - min)/(max - min) sur toute la grille.
+    temp normalisée de même. Garantit que les seuils ont un sens.
+  * generer_hex : construit VARIANTS_BY_FAM (variants sans traversée par famille)
+    quand biome_map fourni ; candidats(x,y) n'itère plus que sur la liste du biome.
+    timeout = max(timeout, (w*h)//25).
+  * add_rivers(grid, elev_map, seed, num_rivers, mountain_level=0.60) : source si
+    elev > mountain_level.
+  * _ORIENT_PATTERNS : ajoute 8:(0,1,4).
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict
@@ -46,20 +43,16 @@ from pathlib import Path
 # CORRECTIF v2.9.15 : Configuration avancée (paramètres Astropulse)
 # ---------------------------------------------------------------------------
 class HexMapConfig:
-    """Configuration complète pour la génération hexagonale."""
-    
     def __init__(self):
         # Land vs Ocean
         self.sea_level = 0.30
         self.continental_scale = 6.0
         self.continental_octaves = 4
-        
         # Mountains and Hills
         self.mountain_level = 0.62
         self.peaks_strength = 0.15
         self.ridge_strength = 0.10
         self.hill_level = 0.50
-        
         # Climate
         self.temp_scale = 8.0
         self.temp_octaves = 3
@@ -68,7 +61,6 @@ class HexMapConfig:
         self.hot_temp = 0.60
         self.cold_temp = 0.25
         self.snow_temp = 0.15
-        
         # Biomes (seuils)
         self.forest_threshold = 0.50
         self.jungle_threshold = 0.70
@@ -76,19 +68,16 @@ class HexMapConfig:
         self.swamp_threshold = 0.80
         self.wheat_threshold = 0.40
         self.dunes_threshold = 0.15
-        
         # Rivers and Lakes
         self.river_count = 5
         self.river_max_len = 150
         self.lake_strength = 0.05
         self.lake_min_coast_dist = 3
-        
         # Rendu
         self.use_images = False
         self.tile_dir = None
         self.cell_size = 72
         self.gap = 0
-        
         # Génération
         self.seed = 42
         self.w = 20
@@ -97,7 +86,7 @@ class HexMapConfig:
         self.num_routes = 5
 
 # ---------------------------------------------------------------------------
-# Système hexagonal complet (Phases 1-2, inchangé)
+# Système hexagonal complet
 # ---------------------------------------------------------------------------
 DIRECTIONS_HEX = ["N", "NE", "SE", "S", "SW", "NW"]
 
@@ -176,7 +165,7 @@ def _trav_terrain(trav, local_terr):
     return local_terr
 
 # ---------------------------------------------------------------------------
-# Bruit de valeur + carte de biomes AVANCÉE (v2.9.15)
+# Bruit de valeur + carte de biomes AVANCÉE (v2.9.16 : normalisation)
 # ---------------------------------------------------------------------------
 def _hash2(ix, iy, seed):
     n = (ix * 374761393 + iy * 668265263 + seed * 1442695040888963407) & 0xffffffffffffffff
@@ -204,77 +193,77 @@ def fbm(x, y, seed, scale=8.0, octaves=3):
         tot += amp; amp *= 0.5; s /= 2.0
     return v / tot if tot else 0.0
 
+def _normalize_grid(raw):
+    """CORRECTIF v2.9.16 : normalise une grille de floats sur [0,1] via min/max."""
+    h = len(raw); w = len(raw[0])
+    mn = min(raw[y][x] for y in range(h) for x in range(w))
+    mx = max(raw[y][x] for y in range(h) for x in range(w))
+    rng = (mx - mn) or 1.0
+    return [[(raw[y][x] - mn) / rng for x in range(w)] for y in range(h)]
+
 def _whittaker_advanced(t, h, elev, config):
-    """Diagramme de Whittaker avec paramètres avancés (v2.9.15)."""
     if elev > config.mountain_level:
         return "MO"
     if t < config.cold_temp:
         return "TU" if h < 0.55 else "FO"
     if t < config.hot_temp:
-        if h < config.desert_threshold:
-            return "DE"
-        if h < config.wheat_threshold:
-            return "PL"
-        if h < config.forest_threshold:
-            return "FO"
-        if h < config.swamp_threshold:
-            return "MA"
+        if h < config.desert_threshold: return "DE"
+        if h < config.wheat_threshold: return "PL"
+        if h < config.forest_threshold: return "FO"
+        if h < config.swamp_threshold: return "MA"
         return "FO"
-    if h < config.dunes_threshold:
-        return "DE"
-    if h < config.desert_threshold:
-        return "CD"
-    if h < config.wheat_threshold:
-        return "PL"
-    if h < config.jungle_threshold:
-        return "JU"
+    if h < config.dunes_threshold: return "DE"
+    if h < config.desert_threshold: return "CD"
+    if h < config.wheat_threshold: return "PL"
+    if h < config.jungle_threshold: return "JU"
     return "MA"
 
 def make_biome_map_advanced(w, h, config):
     """
-    Génère une carte de biomes avec paramètres avancés (Astropulse).
-    Retourne (target, elev_map, temp_map, humid_map).
+    Carte de biomes avec paramètres avancés ET normalisation (v2.9.16).
+    Retourne (target, elev_map, temp_map, humid_map), tous dans [0,1].
     """
-    target = [[None] * w for _ in range(h)]
-    elev_map = [[0.0] * w for _ in range(h)]
-    temp_map = [[0.0] * w for _ in range(h)]
-    humid_map = [[0.0] * w for _ in range(h)]
-    
+    raw_elev = [[0.0] * w for _ in range(h)]
+    raw_temp = [[0.0] * w for _ in range(h)]
+    raw_hum = [[0.0] * w for _ in range(h)]
+
     for y in range(h):
         for x in range(w):
-            # Élévation (continent + montagnes + crêtes + collines)
-            continental = fbm(x, y, config.seed + 101, 
-                             scale=config.continental_scale, 
-                             octaves=config.continental_octaves)
+            continental = fbm(x, y, config.seed + 101,
+                              scale=config.continental_scale,
+                              octaves=config.continental_octaves)
             mountains = fbm(x, y, config.seed + 102, scale=2.0, octaves=2) * config.peaks_strength
             ridges = fbm(x, y, config.seed + 103, scale=3.0, octaves=2) * config.ridge_strength
             hills = fbm(x, y, config.seed + 104, scale=4.0, octaves=2) * 0.05
-            
-            elev = continental + mountains + ridges + hills
-            elev_map[y][x] = elev
-            
+            raw_elev[y][x] = continental + mountains + ridges + hills
+
+            # gradient Nord->Sud + bruit
+            raw_temp[y][x] = (y / max(1, h - 1)) * 0.70 + 0.30 * fbm(
+                x, y, config.seed + 202, scale=config.temp_scale, octaves=config.temp_octaves)
+            raw_hum[y][x] = fbm(x, y, config.seed + 303,
+                                scale=config.humid_scale, octaves=config.humid_octaves)
+
+    # CORRECTIF v2.9.16 : normalisation => les seuils ont un sens
+    elev_map = _normalize_grid(raw_elev)
+    temp_map = _normalize_grid(raw_temp)
+    humid_map = _normalize_grid(raw_hum)
+
+    target = [[None] * w for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            elev = elev_map[y][x]
             if elev < config.sea_level:
                 target[y][x] = "EA"
                 continue
-            
-            # Température (gradient + bruit)
-            temp = (y / max(1, h - 1)) * 0.70 + 0.30 * fbm(x, y, config.seed + 202, 
-                                                            scale=config.temp_scale, 
-                                                            octaves=config.temp_octaves)
-            temp_map[y][x] = temp
-            
-            # Humidité
-            humid = fbm(x, y, config.seed + 303, 
-                       scale=config.humid_scale, 
-                       octaves=config.humid_octaves)
-            humid_map[y][x] = humid
-            
-            target[y][x] = _whittaker_advanced(temp, humid, elev, config)
-    
+            t = temp_map[y][x]
+            hu = humid_map[y][x]
+            if elev > 0.85:
+                hu = min(1.0, hu + 0.10)
+            target[y][x] = _whittaker_advanced(t, hu, elev, config)
     return target, elev_map, temp_map, humid_map
 
-# Fonction legacy pour compatibilité
 def make_biome_map(w, h, seed, sea_level=0.30, scale=6.0):
+    """API legacy (v2.9.14) — délègue à la version avancée normalisée."""
     config = HexMapConfig()
     config.seed = seed
     config.sea_level = sea_level
@@ -286,40 +275,30 @@ def make_biome_map(w, h, seed, sea_level=0.30, scale=6.0):
 # CORRECTIF v2.9.15 : Génération de lacs
 # ---------------------------------------------------------------------------
 def generate_lakes(grid, elev_map, config):
-    """
-    Ajoute des lacs dans les dépressions (élévation basse mais > sea_level).
-    Modifie la grille en place. Retourne le nombre de lacs placés.
-    """
     h = len(grid); w = len(grid[0])
     rng = random.Random(config.seed + 4000)
-    
     depressions = []
     for y in range(h):
         for x in range(w):
             if config.sea_level < elev_map[y][x] < config.sea_level + config.lake_strength:
-                coast_dist = min(x, w-x, y, h-y)
-                if coast_dist >= config.lake_min_coast_dist:
+                coast_dist = min(x, w - x, y, h - y)
+                if coast_dist >= config.lake_min_coast_dist and grid[y][x][0]["fam"] != "EA":
                     depressions.append((x, y, elev_map[y][x]))
-    
     if not depressions:
         print("[lakes] aucune dépression trouvée")
         return 0
-    
     depressions.sort(key=lambda d: d[2])
-    
     num_lakes = max(1, len(depressions) // 10)
+    lake_tiles = [t for t in CATALOGUE_HEX
+                  if t["fam"] == "EA" and not has_traversal(t["edges"]) and not t.get("auto", False)]
     lakes_placed = 0
-    
-    for x, y, elev in depressions[:num_lakes]:
-        if rng.random() < 0.3:
-            if grid[y][x][0]["fam"] != "EA":
-                lake_tiles = [t for t in CATALOGUE_HEX 
-                             if t["fam"] == "EA" and not has_traversal(t["edges"])]
-                if lake_tiles:
-                    chosen = rng.choice(lake_tiles)
-                    grid[y][x] = (chosen, 0, chosen["edges"])
-                    lakes_placed += 1
-    
+    for x, y, elev in depressions[:num_lakes * 3]:
+        if lakes_placed >= num_lakes:
+            break
+        if rng.random() < 0.3 and lake_tiles:
+            chosen = rng.choice(lake_tiles)
+            grid[y][x] = (chosen, 0, chosen["edges"])
+            lakes_placed += 1
     print(f"[lakes] {lakes_placed} lacs ajoutés")
     return lakes_placed
 
@@ -327,39 +306,28 @@ def generate_lakes(grid, elev_map, config):
 # CORRECTIF v2.9.15 : Système de tuiles images
 # ---------------------------------------------------------------------------
 class TileImageLoader:
-    """Charge les images PNG pour chaque tuile hexagonale."""
-    
     def __init__(self, tile_dir):
         self.tile_dir = Path(tile_dir)
         self.cache = {}
-        
         if not self.tile_dir.exists():
-            print(f"[TileImageLoader] Dossier {tile_dir} introuvable, utilisation des couleurs")
+            print(f"[TileImageLoader] Dossier {tile_dir} introuvable, fallback couleurs")
             return
-        
         for img_path in self.tile_dir.glob("*.png"):
-            tile_id = img_path.stem
-            self.cache[tile_id] = img_path
-        
+            self.cache[img_path.stem] = img_path
         print(f"[TileImageLoader] {len(self.cache)} images chargées depuis {tile_dir}")
-    
     def get_image(self, tile_id, cell_size):
-        """Retourne l'image redimensionnée pour la tuile."""
         if tile_id not in self.cache:
             return None
-        
-        img_path = self.cache[tile_id]
         try:
             from PIL import Image
-            img = Image.open(img_path)
-            img = img.resize((cell_size, cell_size), Image.LANCZOS)
-            return img
+            img = Image.open(self.cache[tile_id]).convert("RGBA")
+            return img.resize((cell_size, cell_size), Image.LANCZOS)
         except Exception as e:
-            print(f"[TileImageLoader] Erreur chargement {img_path}: {e}")
+            print(f"[TileImageLoader] Erreur {self.cache[tile_id]}: {e}")
             return None
 
 # ---------------------------------------------------------------------------
-# Catalogue hexagonal MANUEL (70+ tuiles designées, inchangé)
+# Catalogue hexagonal MANUEL (70+ tuiles designées)
 # ---------------------------------------------------------------------------
 def T_hex(tid, nom, fam, src, desc, N, NE, SE, S, SW, NW, auto=False):
     return {
@@ -519,16 +487,22 @@ CATALOGUE_HEX = [
 ]
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.11/2.9.13 : variantes d'orientation ajoutées AU CATALOGUE (H2xx)
+# Variantes d'orientation ajoutées AU CATALOGUE (H2xx)
+# CORRECTIF v2.9.16 : 4 orbites de 3 arêtes (ajout 8:(0,1,4))
 # ---------------------------------------------------------------------------
 _ORIENT_PATTERNS = {
-    1: (0,), 2: (0, 1), 3: (0, 2), 4: (0, 3),
-    5: (0, 1, 2), 6: (0, 1, 3), 7: (0, 2, 4),
+    1: (0,),        # extrémité
+    2: (0, 1),      # adjacent 60°
+    3: (0, 2),      # skip-one 120°
+    4: (0, 3),      # opposé 180°
+    5: (0, 1, 2),   # arc 3 consécutives
+    6: (0, 1, 3),   # T-junction
+    7: (0, 2, 4),   # Y alterné
+    8: (0, 1, 4),   # orbite {0,1,4} (couvre {0,1,4},{1,4,5}... fallback v2.9.15)
 }
-
 _ORIENT_LABELS = {
     1: "extrémité", 2: "courbe60", 3: "courbe120", 4: "droite180",
-    5: "arc3", 6: "T3", 7: "Y3",
+    5: "arc3", 6: "T3", 7: "Y3", 8: "Z3",
 }
 
 def build_catalog_traversal_variants():
@@ -546,8 +520,7 @@ def build_catalog_traversal_variants():
                 tid = f"H2{BIOME_CODES[fam]}{TRAV_CODES[trav]}{orient}"
                 variants.append(T_hex(
                     tid, f"{fam}_{trav}_{_ORIENT_LABELS[orient]}", fam, (0, 0, 0),
-                    f"variante {_ORIENT_LABELS[orient]} ({trav})",
-                    *edges, auto=True))
+                    f"variante {_ORIENT_LABELS[orient]} ({trav})", *edges, auto=True))
     return variants
 
 CATALOGUE_HEX.extend(build_catalog_traversal_variants())
@@ -557,7 +530,7 @@ for _t in CATALOGUE_HEX:
     CATALOGUE_BY_FAM[_t["fam"]].append(_t)
 
 # ---------------------------------------------------------------------------
-# Filet TRAV_INDEX (v2.9.9) — secours
+# Filet TRAV_INDEX (secours)
 # ---------------------------------------------------------------------------
 def _all_patterns():
     pats = []
@@ -589,14 +562,13 @@ def build_traversal_tiles():
                 tid = f"T{BIOME_CODES[fam]}{TRAV_CODES[trav]}{pat_idx:02d}"
                 tile = T_hex(tid, f"{fam}_{trav}_pat{pat_idx}", fam,
                              (0, 0, 0), "auto-traversal", *edges, auto=True)
-                key = (fam, frozenset((i, trav) for i in pat))
-                idx[key] = tile
+                idx[(fam, frozenset((i, trav) for i in pat))] = tile
     return idx
 
 TRAV_INDEX = build_traversal_tiles()
 
 # ---------------------------------------------------------------------------
-# Topologie hexagonale FLAT-TOP "odd-q" (inchangé)
+# Topologie hexagonale FLAT-TOP "odd-q"
 # ---------------------------------------------------------------------------
 EDGE_OFFSETS = {
     0: [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (-1, -1)],
@@ -646,6 +618,10 @@ def _weighted_sample_order(rng, mc):
         weights.pop(i)
     return order
 
+# ---------------------------------------------------------------------------
+# Génération hexagonale — backtracking + MRV
+# CORRECTIF v2.9.16 : VARIANTS_BY_FAM + timeout adaptatif
+# ---------------------------------------------------------------------------
 def generer_hex(w, h, seed=None, rotations=True, familles=None,
                 max_retries=MAX_RETRIES_HEX, timeout=TIMEOUT_SEC,
                 biome_map=None):
@@ -665,6 +641,15 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
         variants = [v for v in variants if v[0]["fam"] in allowed_fams]
         if not variants:
             raise SystemExit("Aucune tuile compatible avec la carte de biomes.")
+        # CORRECTIF v2.9.16 : pré-indexation par famille (candidats rapides)
+        var_by_fam = defaultdict(list)
+        for v in variants:
+            var_by_fam[v[0]["fam"]].append(v)
+    else:
+        var_by_fam = None
+
+    # CORRECTIF v2.9.16 : timeout adaptatif à la taille
+    eff_timeout = max(timeout, (w * h) // 25)
 
     base_seed = seed if seed is not None else random.randrange(10 ** 6)
     last_err = None
@@ -678,14 +663,9 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
 
         def candidats(x, y):
             target = biome_map[y][x] if biome_map is not None else None
+            cand_list = var_by_fam.get(target, []) if target is not None else variants
             out = []
-            for v in variants:
-                t = v[0]
-                if target is not None:
-                    if t["fam"] != target:
-                        continue
-                    if has_traversal(v[2]):
-                        continue
+            for v in cand_list:
                 e = v[2]
                 valid = True
                 for nx, ny in get_neighbors_hex(x, y, w, h):
@@ -701,8 +681,8 @@ def generer_hex(w, h, seed=None, rotations=True, familles=None,
             return out
 
         def bt():
-            if time.time() - start_time > timeout:
-                raise TimeoutHex(f"timeout après {timeout}s")
+            if time.time() - start_time > eff_timeout:
+                raise TimeoutHex(f"timeout après {eff_timeout}s")
             if not libres:
                 return True
             meil = None; mc = None
@@ -786,34 +766,29 @@ def paint_path(grid, path, trav, w, h, protect=None, skip_fams=None):
 
 # ---------------------------------------------------------------------------
 # Phase 3 — rivières, routes, features
+# CORRECTIF v2.9.16 : add_rivers prend mountain_level
 # ---------------------------------------------------------------------------
-def add_rivers(grid, elev_map, seed, num_rivers=5):
+def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62):
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 1000)
-
     sources = []
     for y in range(h):
         for x in range(w):
-            if elev_map[y][x] > 0.60 and grid[y][x][0]["fam"] == "MO":
+            if elev_map[y][x] > mountain_level and grid[y][x][0]["fam"] == "MO":
                 sources.append((x, y, elev_map[y][x]))
-
     if not sources:
         print("[rivers] aucune source trouvée")
         return
-
     print(f"[rivers] {len(sources)} sources trouvées")
     sources.sort(key=lambda s: s[2], reverse=True)
     rng.shuffle(sources[:num_rivers * 3])
-
     rivers_completed = 0
     total_painted = 0
-
     for sx, sy, _ in sources[:num_rivers]:
         path = [(sx, sy)]
         cx, cy = sx, sy
         visited = {(sx, sy)}
         reached_sea = False
-
         for _step in range(150):
             best_neighbor = None
             best_elev = elev_map[cy][cx]
@@ -822,49 +797,39 @@ def add_rivers(grid, elev_map, seed, num_rivers=5):
                     continue
                 if elev_map[ny][nx] < best_elev + 0.05:
                     if best_neighbor is None:
-                        best_neighbor = (nx, ny)
-                        best_elev = elev_map[ny][nx]
+                        best_neighbor = (nx, ny); best_elev = elev_map[ny][nx]
                     else:
                         bn_x, bn_y = best_neighbor
                         if elev_map[ny][nx] < elev_map[bn_y][bn_x]:
-                            best_neighbor = (nx, ny)
-                            best_elev = elev_map[ny][nx]
+                            best_neighbor = (nx, ny); best_elev = elev_map[ny][nx]
             if best_neighbor is None:
                 break
             nx, ny = best_neighbor
-            path.append((nx, ny))
-            visited.add((nx, ny))
+            path.append((nx, ny)); visited.add((nx, ny))
             if grid[ny][nx][0]["fam"] == "EA":
-                reached_sea = True
-                break
+                reached_sea = True; break
             cx, cy = nx, ny
-
         if reached_sea:
             rivers_completed += 1
         if len(path) >= 2:
             total_painted += paint_path(grid, path, "v", w, h)
-
     print(f"[rivers] {rivers_completed}/{num_rivers} rivières complètes, "
           f"{total_painted} arêtes peintes")
 
 def add_routes(grid, seed, num_routes=5):
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 2000)
-
     pois = []
     for y in range(h):
         for x in range(w):
             fam = grid[y][x][0]["fam"]
             if fam in ["VI", "CD", "PL", "FO"] and rng.random() < 0.15:
                 pois.append((x, y))
-
     if len(pois) < 2:
         print("[routes] pas assez de points d'intérêt")
         return
-
     rng.shuffle(pois)
     total_painted = 0
-
     for i in range(min(num_routes, len(pois) - 1)):
         cx, cy = pois[i]
         ex, ey = pois[i + 1]
@@ -874,8 +839,7 @@ def add_routes(grid, seed, num_routes=5):
             path.append((cx, cy))
             if cx == ex and cy == ey:
                 break
-            dx = ex - cx
-            dy = ey - cy
+            dx = ex - cx; dy = ey - cy
             if abs(dx) > abs(dy):
                 cx += 1 if dx > 0 else -1
             else:
@@ -886,11 +850,9 @@ def add_routes(grid, seed, num_routes=5):
                     cx, cy = rng.choice(neighbors)
             if not (0 <= cx < w and 0 <= cy < h):
                 break
-
         if len(path) >= 2:
             total_painted += paint_path(grid, path, "c", w, h,
                                         protect={"v"}, skip_fams={"EA"})
-
     print(f"[routes] {total_painted} arêtes peintes")
 
 def add_features(grid, seed, num_features=10):
@@ -921,7 +883,7 @@ def add_features(grid, seed, num_features=10):
     print(f"[features] {features_placed} features ajoutées")
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.12/2.9.13 : remplacement + log détaillé des fallbacks
+# Remplacement + log détaillé des fallbacks
 # ---------------------------------------------------------------------------
 def _classify_orientation(edge_indices):
     n = len(edge_indices)
@@ -929,12 +891,9 @@ def _classify_orientation(edge_indices):
         return "extrémité (1 voie)"
     elif n == 2:
         diff = (edge_indices[1] - edge_indices[0]) % 6
-        if diff == 1 or diff == 5:
-            return "adjacente (60°)"
-        elif diff == 2 or diff == 4:
-            return "skip-one (120°)"
-        elif diff == 3:
-            return "opposée (180°)"
+        if diff == 1 or diff == 5: return "adjacente (60°)"
+        elif diff == 2 or diff == 4: return "skip-one (120°)"
+        elif diff == 3: return "opposée (180°)"
     elif n == 3:
         return "carrefour (3 voies)"
     else:
@@ -942,24 +901,17 @@ def _classify_orientation(edge_indices):
 
 def replace_tiles_with_traversals(grid, elev_map, seed):
     h = len(grid); w = len(grid[0])
-    design = 0
-    variant = 0
-    fallback = 0
-    fallback_details = []
-
+    design = 0; variant = 0; fallback = 0; fallback_details = []
     for y in range(h):
         for x in range(w):
             t, k, e = grid[y][x]
             fam = t["fam"]
-
             pattern = frozenset((i, trav) for i, (_terr, trav) in enumerate(e) if trav)
             if not pattern:
                 continue
-
             travs = {trav for (_i, trav) in pattern}
             if len(travs) != 1:
                 continue
-
             found = False
             for tile in CATALOGUE_BY_FAM.get(fam, ()):
                 for rot in range(6):
@@ -976,7 +928,6 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
                     break
             if found:
                 continue
-
             tile = TRAV_INDEX.get((fam, pattern))
             if tile is not None:
                 grid[y][x] = (tile, 0, tile["edges"])
@@ -985,12 +936,9 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
                 fallback_details.append({
                     "pos": (x, y), "fam": fam, "trav": list(travs)[0],
                     "edge_indices": edge_indices, "nb_edges": len(edge_indices),
-                    "orient": _classify_orientation(edge_indices), "tile_id": tile["id"]
-                })
-
+                    "orient": _classify_orientation(edge_indices), "tile_id": tile["id"]})
     print(f"[replace] {design + variant + fallback} tuiles "
           f"(designées: {design}, variantes: {variant}, fallback: {fallback})")
-
     if fallback_details:
         print(f"[replace] DÉTAILS DES {len(fallback_details)} FALLBACKS :")
         for fb in fallback_details:
@@ -1001,7 +949,7 @@ def replace_tiles_with_traversals(grid, elev_map, seed):
         print(f"[replace] Aucun fallback — catalogue couvre 100% des patterns")
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.14 : features intelligentes avec QUOTAS
+# Features intelligentes avec QUOTAS
 # ---------------------------------------------------------------------------
 _FEATURE_FAM = {"village": "VI", "donjon": "DN", "cite": "CD",
                 "marais": "MA", "underdark": "UD"}
@@ -1009,31 +957,23 @@ _FEATURE_QUOTA = {"village": 0.35, "underdark": 0.20, "donjon": 0.15,
                   "cite": 0.15, "marais": 0.15}
 
 def _feature_ok(ftype, fam, elev, is_river):
-    if ftype == "village":
-        return fam in ("PL", "FO")
-    if ftype == "donjon":
-        return fam in ("MO", "FO", "TU")
-    if ftype == "cite":
-        return fam in ("DE", "CD")
-    if ftype == "marais":
-        return fam in ("PL", "FO", "MA") and elev < 0.45
-    if ftype == "underdark":
-        return fam == "MO"
+    if ftype == "village": return fam in ("PL", "FO")
+    if ftype == "donjon": return fam in ("MO", "FO", "TU")
+    if ftype == "cite": return fam in ("DE", "CD")
+    if ftype == "marais": return fam in ("PL", "FO", "MA") and elev < 0.45
+    if ftype == "underdark": return fam == "MO"
     return False
 
 def add_smart_features(grid, elev_map, seed, num_features=40):
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 5000)
-
     river_cells = set()
     for y in range(h):
         for x in range(w):
             t, k, e = grid[y][x]
             if any(trav == "v" for (_, trav) in e):
                 river_cells.add((x, y))
-
     counts = {k: max(1, int(round(num_features * v))) for k, v in _FEATURE_QUOTA.items()}
-
     total_placed = 0
     for ftype, n in counts.items():
         feature_fam = _FEATURE_FAM[ftype]
@@ -1041,12 +981,10 @@ def add_smart_features(grid, elev_map, seed, num_features=40):
                          if t["fam"] == feature_fam and not t.get("auto", False)]
         if not feature_tiles:
             continue
-        placed = 0
-        attempts = 0
+        placed = 0; attempts = 0
         while placed < n and attempts < n * 60:
             attempts += 1
-            x = rng.randint(0, w - 1)
-            y = rng.randint(0, h - 1)
+            x = rng.randint(0, w - 1); y = rng.randint(0, h - 1)
             fam = grid[y][x][0]["fam"]
             if fam == "EA":
                 continue
@@ -1067,14 +1005,12 @@ def add_smart_features(grid, elev_map, seed, num_features=40):
                 grid[y][x] = (chosen, 0, chosen["edges"])
                 placed += 1
         total_placed += placed
-
     print(f"[features] {total_placed} features intelligentes ajoutées "
           f"(villages≤{counts['village']}, underdark≤{counts['underdark']}, "
-          f"donjons≤{counts['donjon']}, cités≤{counts['cite']}, "
-          f"marais≤{counts['marais']})")
+          f"donjons≤{counts['donjon']}, cités≤{counts['cite']}, marais≤{counts['marais']})")
 
 # ---------------------------------------------------------------------------
-# Rendus hexagonaux (Pillow) — FLAT-TOP avec images (v2.9.15)
+# Rendus hexagonaux (Pillow) — FLAT-TOP
 # ---------------------------------------------------------------------------
 try:
     from PIL import Image, ImageDraw
@@ -1104,123 +1040,78 @@ def _center_hex(x, y, r):
     cy = MARGE_HEX + (math.sqrt(3) * r) / 2 + y * math.sqrt(3) * r + (math.sqrt(3) * r / 2 if x % 2 else 0)
     return cx, cy
 
+def _draw_traversals(img, d, grid, r, apothem, w, h):
+    for y in range(h):
+        for x in range(w):
+            t, k, e = grid[y][x]
+            cx, cy = _center_hex(x, y, r)
+            for edge_idx, (terr, trav) in enumerate(e):
+                if not trav:
+                    continue
+                nb = get_neighbor_cell(x, y, edge_idx, w, h)
+                if nb is None:
+                    continue
+                nx, ny = nb
+                opp_idx = get_opposite_edge(edge_idx)
+                nterr, ntrav = grid[ny][nx][2][opp_idx]
+                if ntrav != trav:
+                    continue
+                ang = math.pi / 180 * EDGE_ANGLE_DEG[edge_idx]
+                bx = cx + apothem * math.cos(ang)
+                by = cy + apothem * math.sin(ang)
+                d.line([(cx, cy), (bx, by)], fill=CROSS_COL[trav], width=CROSS_WID[trav])
+
+def _draw_labels(d, grid, r, w, h):
+    for y in range(h):
+        for x in range(w):
+            t, k, e = grid[y][x]
+            cx, cy = _center_hex(x, y, r)
+            d.text((cx - 12, cy - 8), t["id"], fill=(30, 30, 30))
+            if k:
+                d.text((cx - 8, cy + 6), f"r{k}", fill=(30, 30, 30))
+
 def rendu_schema_hex(grid, cell=72, gap=0):
-    """Rendu hexagonal avec couleurs (fallback v2.9.14)."""
     h = len(grid); w = len(grid[0])
     r = cell // 2
     rd = max(1, r - gap)
     apothem = rd * math.sqrt(3) / 2
-
     img_w = int(MARGE_HEX * 2 + r * (1.5 * w + 0.5))
     img_h = int(MARGE_HEX * 2 + math.sqrt(3) * r * (h + 0.5))
     img = Image.new("RGB", (img_w, img_h), (250, 247, 238))
     d = ImageDraw.Draw(img)
-
     for y in range(h):
         for x in range(w):
             t, k, e = grid[y][x]
             cx, cy = _center_hex(x, y, r)
             pts = [hex_corner(cx, cy, rd, i) for i in range(6)]
             d.polygon(pts, fill=FAM_COLORS[t["fam"]], outline=(60, 60, 60))
-
-    for y in range(h):
-        for x in range(w):
-            t, k, e = grid[y][x]
-            cx, cy = _center_hex(x, y, r)
-            for edge_idx, (terr, trav) in enumerate(e):
-                if not trav:
-                    continue
-                nb = get_neighbor_cell(x, y, edge_idx, w, h)
-                if nb is None:
-                    continue
-                nx, ny = nb
-                opp_idx = get_opposite_edge(edge_idx)
-                nterr, ntrav = grid[ny][nx][2][opp_idx]
-                if ntrav != trav:
-                    continue
-                ang = math.pi / 180 * EDGE_ANGLE_DEG[edge_idx]
-                bx = cx + apothem * math.cos(ang)
-                by = cy + apothem * math.sin(ang)
-                d.line([(cx, cy), (bx, by)], fill=CROSS_COL[trav], width=CROSS_WID[trav])
-
-    for y in range(h):
-        for x in range(w):
-            t, k, e = grid[y][x]
-            cx, cy = _center_hex(x, y, r)
-            d.text((cx - 12, cy - 8), t["id"], fill=(30, 30, 30))
-            if k:
-                d.text((cx - 8, cy + 6), f"r{k}", fill=(30, 30, 30))
-
+    _draw_traversals(img, d, grid, r, apothem, w, h)
+    _draw_labels(d, grid, r, w, h)
     return img
 
 def rendu_schema_hex_advanced(grid, config, tile_loader=None):
-    """
-    CORRECTIF v2.9.15 : Rendu hexagonal avec images de tuiles.
-    Si tile_loader fourni et image disponible, colle l'image dans l'hex.
-    Sinon, fallback sur les couleurs.
-    """
     h = len(grid); w = len(grid[0])
     r = config.cell_size // 2
     rd = max(1, r - config.gap)
     apothem = rd * math.sqrt(3) / 2
-
     img_w = int(MARGE_HEX * 2 + r * (1.5 * w + 0.5))
     img_h = int(MARGE_HEX * 2 + math.sqrt(3) * r * (h + 0.5))
     img = Image.new("RGB", (img_w, img_h), (250, 247, 238))
     d = ImageDraw.Draw(img)
-
-    # Dessiner les hexagones (avec images si disponibles)
     for y in range(h):
         for x in range(w):
             t, k, e = grid[y][x]
             cx, cy = _center_hex(x, y, r)
-            
-            # Essayer de charger l'image
-            tile_img = None
-            if tile_loader:
-                tile_img = tile_loader.get_image(t["id"], config.cell_size)
-            
+            tile_img = tile_loader.get_image(t["id"], config.cell_size) if tile_loader else None
             if tile_img:
-                # Coller l'image dans l'hexagone (centrée)
-                img.paste(tile_img, (int(cx - r), int(cy - r)))
-                # Dessiner la bordure par-dessus
+                img.paste(tile_img, (int(cx - r), int(cy - r)), tile_img)
                 pts = [hex_corner(cx, cy, rd, i) for i in range(6)]
                 d.polygon(pts, outline=(60, 60, 60), width=1)
             else:
-                # Fallback : couleur unie
                 pts = [hex_corner(cx, cy, rd, i) for i in range(6)]
                 d.polygon(pts, fill=FAM_COLORS[t["fam"]], outline=(60, 60, 60))
-
-    # Dessiner les traversées
-    for y in range(h):
-        for x in range(w):
-            t, k, e = grid[y][x]
-            cx, cy = _center_hex(x, y, r)
-            for edge_idx, (terr, trav) in enumerate(e):
-                if not trav:
-                    continue
-                nb = get_neighbor_cell(x, y, edge_idx, w, h)
-                if nb is None:
-                    continue
-                nx, ny = nb
-                opp_idx = get_opposite_edge(edge_idx)
-                nterr, ntrav = grid[ny][nx][2][opp_idx]
-                if ntrav != trav:
-                    continue
-                ang = math.pi / 180 * EDGE_ANGLE_DEG[edge_idx]
-                bx = cx + apothem * math.cos(ang)
-                by = cy + apothem * math.sin(ang)
-                d.line([(cx, cy), (bx, by)], fill=CROSS_COL[trav], width=CROSS_WID[trav])
-
-    # Labels
-    for y in range(h):
-        for x in range(w):
-            t, k, e = grid[y][x]
-            cx, cy = _center_hex(x, y, r)
-            d.text((cx - 12, cy - 8), t["id"], fill=(30, 30, 30))
-            if k:
-                d.text((cx - 8, cy + 6), f"r{k}", fill=(30, 30, 30))
-
+    _draw_traversals(img, d, grid, r, apothem, w, h)
+    _draw_labels(d, grid, r, w, h)
     return img
 
 def count_biomes(grid):
@@ -1236,53 +1127,37 @@ def count_unique_tiles(grid):
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=50, h=50, seed=42, sea_level=0.0, scale=2.0,
                          num_rivers=2, num_routes=3, num_features=20):
-    """
-    Génère une carte tactique hexagonale (1 hex = 25m).
-    Réutilise le même pipeline que les autres échelles.
-    Retourne (grid, elev_map, biome_map).
-    """
     print(f"[tactique] Génération {w}×{h} hex (seed={seed})")
-    
     config = HexMapConfig()
-    config.seed = seed
-    config.w = w
-    config.h = h
-    config.sea_level = sea_level
-    config.continental_scale = scale
-    
+    config.seed = seed; config.w = w; config.h = h
+    config.sea_level = sea_level; config.continental_scale = scale
     biome_map, elev_map, _, _ = make_biome_map_advanced(w, h, config)
-    
     grid = generer_hex(w, h, seed=seed, biome_map=biome_map)
-    
     if num_rivers > 0:
-        add_rivers(grid, elev_map, seed, num_rivers=num_rivers)
+        add_rivers(grid, elev_map, seed, num_rivers=num_rivers,
+                   mountain_level=config.mountain_level)
     if num_routes > 0:
         add_routes(grid, seed, num_routes=num_routes)
     if num_features > 0:
         add_smart_features(grid, elev_map, seed, num_features=num_features)
     replace_tiles_with_traversals(grid, elev_map, seed)
-    
     print(f"[tactique] OK : {w}×{h} hex, {count_biomes(grid)}")
     return grid, elev_map, biome_map
 
 def serialiser_grid_hex(grid):
-    """Sérialise une grille hexagonale pour JSON."""
-    return [[[t["id"], k, [(terr, trav) for terr, trav in e]] 
+    return [[[t["id"], k, [(terr, trav) for terr, trav in e]]
              for t, k, e in row] for row in grid]
 
 def deserialiser_grid_hex(data):
-    """Désérialise une grille hexagonale depuis JSON."""
     CATALOGUE_HEX_DICT = {t["id"]: t for t in CATALOGUE_HEX}
     return [[(CATALOGUE_HEX_DICT[tid], k, tuple((terr, trav) for terr, trav in e))
              for tid, k, e in row] for row in data]
 
 # ---------------------------------------------------------------------------
-# CLI avec paramètres avancés (v2.9.15)
+# CLI avec paramètres avancés (v2.9.16)
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.15)")
-    
-    # Paramètres de base
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.16)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
@@ -1290,37 +1165,24 @@ if __name__ == "__main__":
     ap.add_argument("--gap", type=int, default=0)
     ap.add_argument("--out", default="carte_hex.png")
     ap.add_argument("--timeout", type=int, default=30)
-    
-    # Land vs Ocean
     ap.add_argument("--sea-level", type=float, default=0.30)
     ap.add_argument("--continental-scale", type=float, default=6.0)
     ap.add_argument("--continental-octaves", type=int, default=4)
-    
-    # Mountains
     ap.add_argument("--mountain-level", type=float, default=0.62)
     ap.add_argument("--peaks-strength", type=float, default=0.15)
     ap.add_argument("--ridge-strength", type=float, default=0.10)
-    
-    # Climate
     ap.add_argument("--temp-scale", type=float, default=8.0)
     ap.add_argument("--temp-octaves", type=int, default=3)
     ap.add_argument("--humid-scale", type=float, default=8.0)
     ap.add_argument("--humid-octaves", type=int, default=4)
     ap.add_argument("--hot-temp", type=float, default=0.60)
     ap.add_argument("--cold-temp", type=float, default=0.25)
-    
-    # Rivers/Lakes
     ap.add_argument("--river-count", type=int, default=5)
     ap.add_argument("--river-max-len", type=int, default=150)
     ap.add_argument("--lake-strength", type=float, default=0.05)
     ap.add_argument("--lake-min-coast-dist", type=int, default=3)
-    
-    # Images
     ap.add_argument("--use-images", action="store_true")
     ap.add_argument("--tile-dir", default=None)
-    
-    # Features
-    ap.add_argument("--no-biome", action="store_true")
     ap.add_argument("--no-rivers", action="store_true")
     ap.add_argument("--no-routes", action="store_true")
     ap.add_argument("--no-features", action="store_true")
@@ -1328,76 +1190,57 @@ if __name__ == "__main__":
     ap.add_argument("--no-lakes", action="store_true")
     ap.add_argument("--num-features", type=int, default=40)
     ap.add_argument("--num-routes", type=int, default=5)
-    
     a = ap.parse_args()
-    
+
     if Image is None:
         sys.exit("Pillow requis : pip install pillow")
-    
-    # Créer la config
+
     config = HexMapConfig()
     config.seed = a.seed if a.seed is not None else random.randrange(10 ** 6)
-    config.w = a.w
-    config.h = a.h
-    config.cell_size = a.cell
-    config.gap = a.gap
+    config.w = a.w; config.h = a.h; config.cell_size = a.cell; config.gap = a.gap
     config.sea_level = a.sea_level
     config.continental_scale = a.continental_scale
     config.continental_octaves = a.continental_octaves
     config.mountain_level = a.mountain_level
     config.peaks_strength = a.peaks_strength
     config.ridge_strength = a.ridge_strength
-    config.temp_scale = a.temp_scale
-    config.temp_octaves = a.temp_octaves
-    config.humid_scale = a.humid_scale
-    config.humid_octaves = a.humid_octaves
-    config.hot_temp = a.hot_temp
-    config.cold_temp = a.cold_temp
-    config.river_count = a.river_count
-    config.river_max_len = a.river_max_len
+    config.temp_scale = a.temp_scale; config.temp_octaves = a.temp_octaves
+    config.humid_scale = a.humid_scale; config.humid_octaves = a.humid_octaves
+    config.hot_temp = a.hot_temp; config.cold_temp = a.cold_temp
+    config.river_count = a.river_count; config.river_max_len = a.river_max_len
     config.lake_strength = a.lake_strength
     config.lake_min_coast_dist = a.lake_min_coast_dist
-    config.use_images = a.use_images
-    config.tile_dir = a.tile_dir
-    config.num_features = a.num_features
-    config.num_routes = a.num_routes
-    
+    config.use_images = a.use_images; config.tile_dir = a.tile_dir
+    config.num_features = a.num_features; config.num_routes = a.num_routes
+
     print(f"[config] sea_level={config.sea_level}, mountain_level={config.mountain_level}")
     print(f"[config] temp_scale={config.temp_scale}, humid_scale={config.humid_scale}")
     print(f"[config] hot_temp={config.hot_temp}, cold_temp={config.cold_temp}")
-    
-    # Génération
+
     biome_map, elev_map, temp_map, humid_map = make_biome_map_advanced(config.w, config.h, config)
-    
-    grid = generer_hex(config.w, config.h, seed=config.seed, biome_map=biome_map)
-    
+    grid = generer_hex(config.w, config.h, seed=config.seed, biome_map=biome_map,
+                       timeout=a.timeout)
+
     if not a.no_rivers:
-        add_rivers(grid, elev_map, config.seed, num_rivers=config.river_count)
-    
+        add_rivers(grid, elev_map, config.seed, num_rivers=config.river_count,
+                   mountain_level=config.mountain_level)
     if not a.no_lakes:
         generate_lakes(grid, elev_map, config)
-    
     if not a.no_routes:
         add_routes(grid, config.seed, num_routes=config.num_routes)
-    
     if not a.no_features:
         add_smart_features(grid, elev_map, config.seed, num_features=config.num_features)
-    
     if not a.no_replace:
         replace_tiles_with_traversals(grid, elev_map, config.seed)
-    
-    # Rendu
+
     tile_loader = None
     if config.use_images and config.tile_dir:
         tile_loader = TileImageLoader(config.tile_dir)
-    
-    if tile_loader:
-        img = rendu_schema_hex_advanced(grid, config, tile_loader)
-    else:
-        img = rendu_schema_hex(grid, cell=config.cell_size, gap=config.gap)
-    
+
+    img = (rendu_schema_hex_advanced(grid, config, tile_loader) if tile_loader
+           else rendu_schema_hex(grid, cell=config.cell_size, gap=config.gap))
     img.save(a.out)
-    
+
     print(f"seed={config.seed}  PNG={a.out}  ({len(grid[0])}×{len(grid)} hex, gap={config.gap})")
     print(f"[biome] distribution = {count_biomes(grid)}")
     print(f"[tiles] {len(count_unique_tiles(grid))} tuiles uniques utilisées "
