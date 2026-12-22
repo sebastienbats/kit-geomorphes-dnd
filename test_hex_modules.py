@@ -70,8 +70,8 @@ def test_hex_utils():
     print(f"   Voisins de (5,5) dans 20×20 : {len(voisins)} (attendu: 6)")
     assert len(voisins) == 6
     voisins_bord = HU.get_neighbors(0, 0, 20, 20)
-    print(f"   Voisins de (0,0) dans 20×20 : {len(voisins_bord)} (attendu: 3)")
-    assert len(voisins_bord) == 3
+    print(f"   Voisins de (0,0) dans 20×20 : {len(voisins_bord)} (attendu: 2, coin odd-q)")
+    assert len(voisins_bord) == 2
     
     # 1.4 Pathfinding A*
     print("\n🛤️  1.4 Pathfinding A*")
