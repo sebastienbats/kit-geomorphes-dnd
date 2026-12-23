@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST DES RENCONTRES FRACTALES (v2.1)
+TEST DES RENCONTRES FRACTALES (v2.2)
 =====================================
 Reconstruit un monde (seed=42) et vérifie que les rencontres sont bien
-contextuelles (biome + politique) avec la v2.1 :
-  - Péages = sous-échantillon (1 par paire de régions)
-  - dist_frontiere / dist_capitale via BFS
-  - "Intérieur royaume" = loin des frontières ET des capitales
+contextuelles (biome + politique + zones de guerre).
 
 Tests effectués :
   1. Reconstruction du monde avec seed=42
-  2. Vérification des contextes politiques (intérieur/frontière/péage/capitale)
+  2. Vérification des contextes politiques (intérieur/frontière/péage/capitale/zone_guerre)
   3. Comparaison des tables de rencontres selon le contexte
   4. Voyage avec rencontres fractales
   5. Cohérence fractale de la politique
+  6. Statistiques des zones de guerre (NOUVEAU v2.2)
 """
 import sys
 import os
@@ -34,7 +32,7 @@ import rencontres_dyn_hex as RH
 # 1) RECONSTRUCTION DU MONDE
 # ===========================================================================
 print("=" * 70)
-print("TEST DES RENCONTRES FRACTALES (v2.1)")
+print("TEST DES RENCONTRES FRACTALES (v2.2)")
 print("=" * 70)
 
 print("\n🔧 Étape 1 : Reconstruction du monde (seed=42)...")
@@ -59,21 +57,34 @@ print(f"   ✅ Monde chargé")
 print(f"   - Grille tactique : {len(W['grid_tactique'][0])}×{len(W['grid_tactique'])}")
 print(f"   - Politique tactique : {len(W['pol_tactique']['regions'])} régions")
 print(f"   - Capitales : {len(W['pol_tactique']['caps'])}")
+print(f"   - Quêtes : {len(W.get('quetes', []))}")
 
 # ===========================================================================
-# 3) PRÉCALCUL DES CONTEXTES (v2.1 : BFS distances + péages sous-échantillonnés)
+# 3) PRÉCALCUL DES CONTEXTES
 # ===========================================================================
 print(f"\n📊 Étape 3 : Précalcul des contextes politiques...")
-P = RH.precompute_hex(W['grid_tactique'], W['pol_tactique'])
+# NOUVEAU v2.2 : passer le seed à precompute_hex
+P = RH.precompute_hex(W['grid_tactique'], W['pol_tactique'], seed=W['seed'])
 
 print(f"   ✅ Contexte précalculé")
 print(f"   - Régions : {len(P['dominant_biome'])}")
 print(f"   - Péages (sous-échantillon) : {len(P['peages_list'])}")
 print(f"   - Capitales : {len(P['caps_list'])}")
 
+# NOUVEAU v2.2 : statistiques zones de guerre
+war_stats = RH.get_war_zones_stats(P)
+print(f"   - Zones de guerre : {war_stats['total_war_cells']} hexagones ({war_stats['pourcentage']:.1f}%)")
+
+regions_guerre = RH.get_regions_en_guerre(P)
+if regions_guerre:
+    print(f"   - Conflits actifs : {len(regions_guerre)} paire(s)")
+    for r1, r2, n1, n2 in regions_guerre:
+        print(f"     ⚔️  {n1} ↔ {n2}")
+else:
+    print(f"   - Aucun conflit actif (seed={W['seed']})")
+
 # ===========================================================================
-# 4) TEST DES CONTEXTES LOCAUX (v2.1 : utilise frontier_cells, peage_cells,
-#    dist_frontiere, dist_capitale)
+# 4) TEST DES CONTEXTES LOCAUX (v2.2 : 5 contextes)
 # ===========================================================================
 print(f"\n🎯 Étape 4 : Test des contextes locaux...")
 
@@ -81,28 +92,33 @@ grid_tact = W['grid_tactique']
 h = len(grid_tact)
 w = len(grid_tact[0])
 
-# Statistiques des contextes sur toute la grille
+# CORRECTIF v2.2 : ajout de "zone_guerre" dans les contextes comptés
 contextes_count = {
     "interieur_royaume": 0,
     "frontiere": 0,
     "peage": 0,
     "capitale_proche": 0,
+    "zone_guerre": 0,
 }
 for y in range(h):
     for x in range(w):
         ctx = RH.get_contexte_hex(P, x, y)
-        contextes_count[ctx["contexte_type"]] += 1
+        ctx_type = ctx["contexte_type"]
+        if ctx_type in contextes_count:
+            contextes_count[ctx_type] += 1
 
 print(f"\n   Répartition des contextes sur la grille {w}×{h} :")
 total = w * h
 for ctx, count in contextes_count.items():
-    print(f"     {ctx:25s} : {count:3d} hexagones ({count*100/total:.1f}%)")
+    emoji = "⚔️" if ctx == "zone_guerre" else "  "
+    print(f"     {emoji} {ctx:25s} : {count:3d} hexagones ({count*100/total:.1f}%)")
 
 # Chercher des représentants de chaque contexte
 hex_capitale = None
 hex_frontiere = None
 hex_peage = None
 hex_interieur = None
+hex_guerre = None
 
 for y in range(h):
     for x in range(w):
@@ -116,68 +132,91 @@ for y in range(h):
             hex_peage = (x, y)
         elif t == "interieur_royaume" and hex_interieur is None:
             hex_interieur = (x, y)
+        elif t == "zone_guerre" and hex_guerre is None:
+            hex_guerre = (x, y)
 
 test_points = [
     ("Capitale proche", hex_capitale),
     ("Frontière", hex_frontiere),
     ("Péage", hex_peage),
     ("Intérieur royaume", hex_interieur),
+    ("⚔️ Zone de guerre", hex_guerre),
 ]
 
-print(f"\n{'Contexte':<20} {'Position':<12} {'Région':<25} {'Type contexte'}")
-print("-" * 80)
+print(f"\n{'Contexte':<22} {'Position':<12} {'Région':<25} {'Type contexte'}")
+print("-" * 85)
 
 for nom, pos in test_points:
     if pos:
         x, y = pos
         contexte = RH.get_contexte_hex(P, x, y)
         table = RH.table_locale_hex(grid_tact, P, x, y)
-        print(f"{nom:<20} ({x:2},{y:2})      {contexte['region_nom']:<25} {contexte['contexte_type']}")
-        print(f"   dist_frontiere={contexte['dist_frontiere']}, dist_capitale={contexte['dist_capitale']}")
+        print(f"{nom:<22} ({x:2},{y:2})      {contexte['region_nom']:<25} {contexte['contexte_type']}")
+        print(f"   dist_fro={contexte['dist_frontiere']}, dist_cap={contexte['dist_capitale']}")
         if table:
             top3 = table[:3]
             print(f"   → Top 3 : {', '.join(f'{n} ({p*100:.0f}%)' for n, p in top3)}")
     else:
-        print(f"{nom:<20} ❌ Non trouvé")
+        print(f"{nom:<22} ❌ Non trouvé")
 
 # ===========================================================================
-# 5) COMPARAISON DES TABLES SELON LE CONTEXTE (v2.1)
+# 5) COMPARAISON DES TABLES SELON LE CONTEXTE (v2.2)
 # ===========================================================================
 print(f"\n📈 Étape 5 : Comparaison des tables selon le contexte...")
 
-noms_int = set()
-noms_fro = set()
-
-if hex_interieur and hex_frontiere:
+if hex_interieur and hex_guerre:
     x_int, y_int = hex_interieur
-    x_fro, y_fro = hex_frontiere
-
+    x_war, y_war = hex_guerre
+    
     table_int = RH.table_locale_hex(grid_tact, P, x_int, y_int)
-    table_fro = RH.table_locale_hex(grid_tact, P, x_fro, y_fro)
-
+    table_war = RH.table_locale_hex(grid_tact, P, x_war, y_war)
+    
     print(f"\n   Intérieur de royaume ({x_int},{y_int}) - dist_fro={P['dist_frontiere'][y_int][x_int]} :")
     for nom, prob in table_int[:5]:
         print(f"     - {nom:25s} {prob*100:5.1f}%")
-
-    print(f"\n   Frontière ({x_fro},{y_fro}) - dist_fro={P['dist_frontiere'][y_fro][x_fro]} :")
-    for nom, prob in table_fro[:5]:
+    
+    print(f"\n   ⚔️  Zone de guerre ({x_war},{y_war}) - dist_fro={P['dist_frontiere'][y_war][x_war]} :")
+    for nom, prob in table_war[:5]:
         print(f"     - {nom:25s} {prob*100:5.1f}%")
-
+    
     noms_int = set(nom for nom, _ in table_int)
-    noms_fro = set(nom for nom, _ in table_fro)
-
-    if noms_int != noms_fro:
+    noms_war = set(nom for nom, _ in table_war)
+    
+    if noms_int != noms_war:
         print(f"\n   ✅ Les tables sont DIFFÉRENTES (contexte fractal actif)")
-        diff_fro = noms_fro - noms_int
-        diff_int = noms_int - noms_fro
-        if diff_fro:
-            print(f"   → Rencontres uniques aux frontières : {', '.join(diff_fro)}")
+        diff_war = noms_war - noms_int
+        diff_int = noms_int - noms_war
+        if diff_war:
+            print(f"   → Rencontres uniques aux zones de guerre : {', '.join(diff_war)}")
         if diff_int:
             print(f"   → Rencontres uniques à l'intérieur : {', '.join(diff_int)}")
     else:
         print(f"\n   ⚠️  Les tables sont IDENTIQUES")
+elif hex_interieur and hex_frontiere:
+    # Fallback si pas de zone de guerre
+    x_int, y_int = hex_interieur
+    x_fro, y_fro = hex_frontiere
+    
+    table_int = RH.table_locale_hex(grid_tact, P, x_int, y_int)
+    table_fro = RH.table_locale_hex(grid_tact, P, x_fro, y_fro)
+    
+    print(f"\n   Intérieur de royaume ({x_int},{y_int}) :")
+    for nom, prob in table_int[:5]:
+        print(f"     - {nom:25s} {prob*100:5.1f}%")
+    
+    print(f"\n   Frontière ({x_fro},{y_fro}) :")
+    for nom, prob in table_fro[:5]:
+        print(f"     - {nom:25s} {prob*100:5.1f}%")
+    
+    noms_int = set(nom for nom, _ in table_int)
+    noms_fro = set(nom for nom, _ in table_fro)
+    
+    if noms_int != noms_fro:
+        print(f"\n   ✅ Les tables sont DIFFÉRENTES (contexte fractal actif)")
+    else:
+        print(f"\n   ⚠️  Les tables sont IDENTIQUES")
 else:
-    print(f"\n   ⚠️  Impossible de comparer (hex_interieur ou hex_frontiere manquant)")
+    print(f"\n   ⚠️  Impossible de comparer (hexagones manquants)")
 
 # ===========================================================================
 # 6) VOYAGE AVEC RENCONTRES FRACTALES
@@ -190,33 +229,34 @@ chemin = []
 if len(P['caps_list']) >= 2:
     dep = P['caps_list'][0]
     arr = P['caps_list'][1]
-
+    
     print(f"\n   Départ : {dep} (Capitale 1)")
     print(f"   Arrivée : {arr} (Capitale 2)")
-
+    
     rng = random.Random(42)
     tables, fam_sit = RH.tables_regionales_dyn_hex(grid_tact, P)
     chemin, journal = RH.voyage_hex(grid_tact, P, tables, dep, arr, rng)
-
+    
     print(f"\n   Chemin : {len(chemin)} étapes")
     print(f"   Rencontres : {len(journal)} événements")
-
+    
     if journal:
         print(f"\n   {'Étape':<6} {'Position':<12} {'Rencontre':<25} {'Contexte'}")
-        print("   " + "-" * 66)
+        print("   " + "-" * 70)
         for evt in journal[:10]:
             x, y = evt['position']
             print(f"   {evt['etape']:<6} ({x:2},{y:2})      {evt['rencontre']:<25} {evt['contexte']}")
-
+        
         # Statistiques des contextes
         contextes = {}
         for evt in journal:
             ctx = evt['contexte']
             contextes[ctx] = contextes.get(ctx, 0) + 1
-
+        
         print(f"\n   Répartition des contextes :")
         for ctx, count in sorted(contextes.items(), key=lambda x: -x[1]):
-            print(f"     - {ctx:25s} {count} rencontre(s)")
+            emoji = "⚔️" if ctx == "zone_guerre" else "  "
+            print(f"     {emoji} {ctx:25s} {count} rencontre(s)")
     else:
         print(f"   ⚠️  Aucune rencontre générée")
 else:
@@ -253,9 +293,15 @@ print("=" * 70)
 
 print(f"\n✅ Monde reconstruit : {wid}")
 nb_contextes_ok = sum(1 for _, pos in test_points if pos)
-print(f"✅ Contextes politiques détectés : {nb_contextes_ok}/4")
+print(f"✅ Contextes politiques détectés : {nb_contextes_ok}/5")
 
-tables_differentes = (hex_interieur and hex_frontiere and noms_int != noms_fro)
+# Vérification des tables différentes
+tables_differentes = False
+if hex_guerre and hex_interieur:
+    tables_differentes = noms_war != noms_int
+elif hex_frontiere and hex_interieur:
+    tables_differentes = noms_fro != noms_int
+
 if tables_differentes:
     print(f"✅ Rencontres fractales : tables différentes selon contexte")
 else:
@@ -281,7 +327,7 @@ else:
 print(f"\n" + "=" * 70)
 succes = (nb_contextes_ok >= 3 and tables_differentes and len(journal) > 0 and coherence_ok)
 if succes:
-    print("🎉 TEST GLOBAL : SUCCÈS — Rencontres fractales validées")
+    print("🎉 TEST GLOBAL : SUCCÈS — Rencontres fractales v2.2 validées")
 else:
     print("⚠️  TEST GLOBAL : À AMÉLIORER")
 print("=" * 70)
