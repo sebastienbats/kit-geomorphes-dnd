@@ -1,20 +1,30 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DYNAMIQUE HEXAGONALE FRACTALE (v1.2)
+DYNAMIQUE HEXAGONALE FRACTALE (v1.3)
 =====================================
 Simule l'évolution d'un monde hexagonal année par année avec narration intégrée.
 
-CORRECTIFS v1.2 :
-  * Utilise nettoyer_titre() de chronique_hex.py pour les titres
-  * Génère des chroniques avec titres nettoyés (plus de "ROYAUME DE ROYAUME DU NORD")
-  * Syntaxe "en l'An X" propagée dans toute la chaîne
+CORRECTIFS :
+  v1.1 :
+    * Chaque événement génère automatiquement un texte narratif
+    * 4 styles disponibles : annales_royales, journal_paysan, chant_barde, lettre_marchand
+  v1.2 :
+    * Utilisation de nettoyer_titre() de chronique_hex.py
+    * Syntaxe "en l'An X" propagée dans toute la chaîne
+  v1.3 (NOUVEAU) :
+    * Délègue le nettoyage ET la construction des titres à chronique_hex.py v1.2
+    * Plus de nettoyage local dans dynamique_hex.py
+    * Titres grammaticalement corrects via construire_titre_complet() :
+      - "Royaume du Nord" → "ROYAUME DU NORD" (pas "ROYAUME DE DU NORD")
+      - "Duché des Champs" → "DUCHÉ DES CHAMPS"
+      - "Royaume de Cendrelune" → "ROYAUME DE CENDRELUNE"
 
-Intégration avec chronique_hex.py (v1.1) :
+Intégration avec chronique_hex.py (v1.2) :
   - Chaque événement génère automatiquement un texte narratif
   - 4 styles disponibles : annales_royales, journal_paysan, chant_barde, lettre_marchand
   - Les chroniques hiérarchiques utilisent les fiches héraldiques
-  - Titres nettoyés automatiquement
+  - Titres nettoyés ET construits automatiquement par chronique_hex.py
   - Seed déterministe pour reproductibilité
 """
 import random
@@ -355,10 +365,12 @@ def chronique_hex(monde, annees=5, seed=42, P=None, style_narratif="annales_roya
     return chronique
 
 # ===========================================================================
-# 6) CHRONIQUES HIÉRARCHIQUES (v1.2 : titres nettoyés)
+# 6) CHRONIQUES HIÉRARCHIQUES (v1.3 : délégation à chronique_hex.py)
 # ===========================================================================
 def generer_chronique_regionale(monde, region_id, style="annales_royales", seed=42):
-    """Génère une chronique complète pour une région donnée."""
+    """
+    Génère une chronique complète pour une région donnée.
+    """
     if region_id not in monde["regions"]:
         return ""
     
@@ -376,7 +388,12 @@ def generer_chronique_royaume(monde, royaume_nom, regions_ids,
                                style="annales_royales", seed=42):
     """
     Génère une chronique pour un royaume (plusieurs régions).
-    v1.2 : le titre est nettoyé automatiquement par chronique_hex.py
+    
+    CORRECTIF v1.3 :
+      * Passe le nom ORIGINAL à CH.generer_chronique_reyaume()
+      * chronique_hex.py v1.2 se charge du nettoyage ET de la construction
+        grammaticalement correcte du titre via construire_titre_complet()
+      * Exemple : "Royaume du Nord" → "ROYAUME DU NORD" (pas "DE DU NORD")
     """
     regions_evenements = {}
     for rid in regions_ids:
@@ -384,11 +401,9 @@ def generer_chronique_royaume(monde, royaume_nom, regions_ids,
             region = monde["regions"][rid]
             regions_evenements[region["nom"]] = region.get("evenements", [])
     
-    # v1.2 : nettoyer le titre avant de le passer
-    royaume_nom_clean = CH.nettoyer_titre(royaume_nom, "Royaume")
-    
+    # v1.3 : passer le nom ORIGINAL, chronique_hex.py s'occupe du nettoyage
     return CH.generer_chronique_reyaume(
-        royaume_nom_clean,
+        royaume_nom,
         regions_evenements,
         style=style,
         seed=seed
@@ -398,7 +413,11 @@ def generer_chronique_continent(monde, continent_nom, royaumes,
                                  style="annales_royales", seed=42):
     """
     Génère une chronique pour un continent (plusieurs royaumes).
-    v1.2 : les titres sont nettoyés automatiquement
+    
+    CORRECTIF v1.3 :
+      * Passe les noms ORIGINAUX à CH.generer_chronique_continent()
+      * chronique_hex.py v1.2 se charge du nettoyage ET de la construction
+      * Exemple : "Continent de Nordheim" → "CONTINENT DE NORDHEIM"
     """
     royaumes_evenements = {}
     for royaume_nom, regions_ids in royaumes.items():
@@ -407,15 +426,12 @@ def generer_chronique_continent(monde, continent_nom, royaumes,
             if rid in monde["regions"]:
                 region = monde["regions"][rid]
                 regions_evenements[region["nom"]] = region.get("evenements", [])
-        # v1.2 : nettoyer le titre du royaume
-        royaume_nom_clean = CH.nettoyer_titre(royaume_nom, "Royaume")
-        royaumes_evenements[royaume_nom_clean] = regions_evenements
+        # v1.3 : garder le nom original, chronique_hex.py s'occupe du nettoyage
+        royaumes_evenements[royaume_nom] = regions_evenements
     
-    # v1.2 : nettoyer le titre du continent
-    continent_nom_clean = CH.nettoyer_titre(continent_nom, "Continent")
-    
+    # v1.3 : passer le nom original
     return CH.generer_chronique_continent(
-        continent_nom_clean,
+        continent_nom,
         royaumes_evenements,
         style=style,
         seed=seed
@@ -653,13 +669,13 @@ def _get_emoji_contexte(contexte):
     return emojis.get(contexte, "📍")
 
 # ===========================================================================
-# 11) CLI DE TEST
+# 11) CLI DE TEST (v1.3)
 # ===========================================================================
 if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.2)")
+    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.3)")
     ap.add_argument("--test", action="store_true", help="Test de simulation")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     ap.add_argument("--annees", type=int, default=5, help="Nombre d'années")
@@ -669,7 +685,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     
     if a.test:
-        print("Test de dynamique hexagonale fractale (v1.2)")
+        print("Test de dynamique hexagonale fractale (v1.3)")
         print("=" * 70)
         print(f"Style narratif : {a.style}")
         print("=" * 70)
@@ -717,9 +733,9 @@ if __name__ == "__main__":
         
         print("\n" + generer_chronique_textuelle(monde))
         
-        # v1.2 : Générer une chronique de royaume avec titre nettoyé
+        # v1.3 : Générer une chronique de royaume (titre construit par chronique_hex.py)
         print("\n" + "=" * 70)
-        print("CHRONIQUE DU ROYAUME (titre nettoyé)")
+        print("CHRONIQUE DU ROYAUME (titre construit par chronique_hex.py v1.2)")
         print("=" * 70)
         chronique_royaume = generer_chronique_royaume(
             monde, "Royaume du Nord", [0, 1], 
@@ -727,9 +743,9 @@ if __name__ == "__main__":
         )
         print(chronique_royaume)
         
-        # v1.2 : Générer une chronique de continent avec titres nettoyés
+        # v1.3 : Générer une chronique de continent (titres construits par chronique_hex.py)
         print("\n" + "=" * 70)
-        print("CHRONIQUE DU CONTINENT (titres nettoyés)")
+        print("CHRONIQUE DU CONTINENT (titres construits par chronique_hex.py v1.2)")
         print("=" * 70)
         royaumes = {
             "Royaume du Nord": [0, 1],
@@ -740,6 +756,22 @@ if __name__ == "__main__":
             style=a.style, seed=a.seed
         )
         print(chronique_continent)
+        
+        # v1.3 : Vérification du nettoyage des titres
+        print("\n" + "=" * 70)
+        print("🔍 VÉRIFICATION DU NETTOYAGE DES TITRES (v1.3)")
+        print("=" * 70)
+        tests_titres = [
+            ("Royaume du Nord", "Royaume"),
+            ("Royaume du Sud", "Royaume"),
+            ("Duché des Champs", "Duché"),
+            ("Continent de Nordheim", "Continent"),
+            ("Royaume de Cendrelune", "Royaume"),
+        ]
+        for nom, territoire in tests_titres:
+            cleaned = CH.nettoyer_titre(nom, territoire)
+            titre_complet = CH.construire_titre_complet(territoire, cleaned)
+            print(f"   '{nom}' → nettoyé: '{cleaned}' → titre: '{titre_complet}'")
         
         path_save = Path("/tmp/test_monde_hex.json")
         sauvegarder_monde(monde, path_save)
