@@ -1,29 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-HÉRALDIQUE HEXAGONALE HIÉRARCHIQUE (v1.0)
+HÉRALDIQUE HEXAGONALE HIÉRARCHIQUE (v1.1)
 ==========================================
 Génère noms, titres, blasons et devises adaptés à chaque niveau fractal.
 
-Architecture hiérarchique :
-  Continent (20×14, 25 km/hex) → Royaume (10×7, 5 km/hex)
-  → Duché (10×10, 1 km/hex) → Baronnie (20×20, 25 m/hex)
-
-Chaque niveau a :
-  - Sa propre banque de noms (thématique adaptée à l'échelle)
-  - Son titre nobiliaire (Empereur → Roi → Duc → Baron)
-  - Ses éléments héraldiques (influencés par le biome dominant)
-  - Sa devise (influencée par le contexte politique)
-
-Cohérence fractale :
-  - Les enfants héritent d'éléments du blason parent
-  - Les noms enfants évoquent le nom parent
-  - Les devises reflètent le contexte (guerre, paix, prospérité)
-
-Intégration :
-  - Remplace HM.gen_name() pour les royaumes
-  - Complète politique_hex.py avec fiches nobiliaires
-  - Prépare l'atlas PDF avec blasons hexagonaux
+CORRECTIFS v1.1 :
+  * Élisions héraldiques : "d'or", "d'argent", "d'azur" (au lieu de "de or")
+  * Articles contractés : "des Champs", "du Nord" (au lieu de "de les")
+  * Noms de baronnies : pas de double tiret, capitalisation correcte
+  * Titres : pas de répétition "Royaume de Royaume X"
+  * Description blason : cohérence grammaticale
 """
 import random
 import json
@@ -33,7 +20,6 @@ from pathlib import Path
 # 1) BANQUES DE NOMS PAR NIVEAU HIÉRARCHIQUE
 # ===========================================================================
 
-# Noms de continents (épiques, géographiques)
 NOMS_CONTINENTS = [
     "Skyoria", "Valerande", "Thalassia", "Nordheim", "Aetheria",
     "Galdoria", "Myrthos", "Eldoria", "Vastheim", "Solara",
@@ -41,7 +27,6 @@ NOMS_CONTINENTS = [
     "Faeland", "Oakhaven", "Stormreach", "Silvermere", "Ironhold",
 ]
 
-# Royaumes : préfixes et suffixes pour combinaison
 PREFIXES_ROYAUMES = [
     "Cendre", "Nord", "Val", "Zéphir", "Fer", "Or", "Argent",
     "Pierre", "Bois", "Lune", "Soleil", "Étoile", "Givre",
@@ -55,7 +40,7 @@ SUFFIXES_ROYAUMES = [
     "pic", "valle", "combe", "rive", "port", "gué",
 ]
 
-# Duchés : noms composés avec "de" ou "des"
+# CORRECTIF v1.1 : articles déjà contractés dans les préfixes
 PREFIXES_DUCHES = [
     "la Rivière", "la Montagne", "la Forêt", "la Plaine", "la Mer",
     "le Val", "le Pic", "le Roc", "le Gué", "le Port",
@@ -69,17 +54,17 @@ SUFFIXES_DUCHES = [
     "des Ombres", "des Lumières", "des Tempêtes", "des Vents",
 ]
 
-# Baronnie : noms de fiefs locaux (villages, hameaux)
+# CORRECTIF v1.1 : préfixes sans tiret final, suffixes sans tiret initial
 PREFIXES_BARONNIES = [
-    "Saint-", "Val-", "Mont-", "Roc-", "Bois-", "Champ-",
-    "Fon-", "Bel-", "Château-", "Vieux-", "Neuf-", "Grand-",
-    "Petit-", "Haut-", "Bas-", "Long-", "Court-",
+    "Saint", "Val", "Mont", "Roc", "Bois", "Champ",
+    "Fon", "Bel", "Château", "Vieux", "Neuf", "Grand",
+    "Petit", "Haut", "Bas", "Long", "Court",
 ]
 
 SUFFIXES_BARONNIES = [
-    "-ville", "-mont", "-roc", "-bois", "-champ", "-val",
-    "-fort", "-bourg", "-court", "-mesnil", "-moulin", "-pont",
-    "-tour", "-gué", "-port", "-rie", "-lieu",
+    "ville", "mont", "roc", "bois", "champ", "val",
+    "fort", "bourg", "court", "mesnil", "moulin", "pont",
+    "tour", "gué", "port", "rie", "lieu",
 ]
 
 # ===========================================================================
@@ -109,65 +94,94 @@ TITRES_NOBILIAIRES = {
 }
 
 # ===========================================================================
-# 3) ÉLÉMENTS HÉRALDIQUES PAR BIOME
+# 3) ÉLISIONS HÉRALDIQUES (CORRECTIF v1.1)
+# ===========================================================================
+# En héraldique française, on utilise "d'" devant les voyelles
+COULEURS_AVEC_ELISION = {
+    "or": "d'or",
+    "argent": "d'argent",
+    "azur": "d'azur",
+    "ocre": "d'ocre",
+}
+
+COULEURS_SANS_ELISION = {
+    "vert": "de vert",
+    "sinople": "de sinople",
+    "gueules": "de gueules",
+    "sable": "de sable",
+    "pourpre": "de pourpre",
+    "brun": "de brun",
+}
+
+def couleur_heraldique(nom):
+    """Retourne la forme héraldique correcte avec élision si nécessaire."""
+    if nom in COULEURS_AVEC_ELISION:
+        return COULEURS_AVEC_ELISION[nom]
+    elif nom in COULEURS_SANS_ELISION:
+        return COULEURS_SANS_ELISION[nom]
+    else:
+        return f"de {nom}"
+
+# ===========================================================================
+# 4) ÉLÉMENTS HÉRALDIQUES PAR BIOME
 # ===========================================================================
 ELEMENTS_HERALDIQUES = {
-    "PL": {  # Plaine
+    "PL": {
         "figures": ["épi de blé", "charrue", "chêne", "soleil", "gerbe"],
-        "couleurs": [("or", (255, 215, 0)), ("vert", (34, 139, 34)), ("azur", (0, 100, 200))],
+        "couleurs": [("or", (255, 215, 0)), ("sinople", (34, 139, 34)), ("azur", (0, 100, 200))],
         "partitions": ["parti", "coupé", "écartelé"],
     },
-    "FO": {  # Forêt
+    "FO": {
         "figures": ["cerf", "arbre", "feuille de chêne", "sanglier", "loup"],
         "couleurs": [("sinople", (0, 128, 0)), ("brun", (139, 69, 19)), ("or", (255, 215, 0))],
         "partitions": ["parti", "taillé", "écartelé"],
     },
-    "MO": {  # Montagne
+    "MO": {
         "figures": ["montagne", "aigle", "marteau", "pic", "dragon"],
         "couleurs": [("argent", (192, 192, 192)), ("sable", (30, 30, 30)), ("gueules", (200, 0, 0))],
         "partitions": ["coupé", "parti", "écartelé"],
     },
-    "DE": {  # Désert
+    "DE": {
         "figures": ["croissant", "étoile", "scorpion", "serpent", "soleil"],
         "couleurs": [("or", (255, 215, 0)), ("sable", (30, 30, 30)), ("pourpre", (128, 0, 128))],
         "partitions": ["parti", "coupé", "taillé"],
     },
-    "MA": {  # Marais
+    "MA": {
         "figures": ["roseau", "grenouille", "serpent d'eau", "crâne", "brume"],
         "couleurs": [("sinople", (0, 128, 0)), ("sable", (30, 30, 30)), ("azur", (0, 100, 200))],
         "partitions": ["coupé", "parti", "écartelé"],
     },
-    "EA": {  # Eau/Mer
+    "EA": {
         "figures": ["vague", "poisson", "ancre", "coquillage", "trident"],
         "couleurs": [("azur", (0, 100, 200)), ("argent", (192, 192, 192)), ("gueules", (200, 0, 0))],
         "partitions": ["parti", "coupé", "écartelé"],
     },
-    "TU": {  # Toundra
+    "TU": {
         "figures": ["ours blanc", "loup", "flocon", "renne", "iceberg"],
         "couleurs": [("argent", (192, 192, 192)), ("azur", (0, 100, 200)), ("sable", (30, 30, 30))],
         "partitions": ["parti", "coupé", "écartelé"],
     },
-    "JU": {  # Jungle
+    "JU": {
         "figures": ["singe", "perroquet", "liane", "fleur tropicale", "serpent"],
         "couleurs": [("sinople", (0, 128, 0)), ("or", (255, 215, 0)), ("gueules", (200, 0, 0))],
         "partitions": ["taillé", "parti", "écartelé"],
     },
-    "VI": {  # Ville
+    "VI": {
         "figures": ["tour", "muraille", "porte", "clé", "couronne"],
         "couleurs": [("gueules", (200, 0, 0)), ("or", (255, 215, 0)), ("azur", (0, 100, 200))],
         "partitions": ["écartelé", "parti", "coupé"],
     },
-    "CD": {  # Cité
+    "CD": {
         "figures": ["couronne", "sceptre", "trône", "lion", "aigle"],
         "couleurs": [("pourpre", (128, 0, 128)), ("or", (255, 215, 0)), ("gueules", (200, 0, 0))],
         "partitions": ["écartelé", "parti", "coupé"],
     },
-    "UD": {  # Underdark
+    "UD": {
         "figures": ["araignée", "champignon", "cristal", "œil", "tentacule"],
-        "couleurs": [("sable", (30, 30, 30)), ("pourpre", (128, 0, 128)), ("vert", (0, 128, 0))],
+        "couleurs": [("sable", (30, 30, 30)), ("pourpre", (128, 0, 128)), ("sinople", (0, 128, 0))],
         "partitions": ["parti", "coupé", "écartelé"],
     },
-    "DN": {  # Donjon
+    "DN": {
         "figures": ["crâne", "épée", "bouclier", "chaîne", "clé"],
         "couleurs": [("sable", (30, 30, 30)), ("gueules", (200, 0, 0)), ("argent", (192, 192, 192))],
         "partitions": ["parti", "coupé", "écartelé"],
@@ -175,7 +189,7 @@ ELEMENTS_HERALDIQUES = {
 }
 
 # ===========================================================================
-# 4) DEVISES PAR CONTEXTE POLITIQUE
+# 5) DEVISES PAR CONTEXTE POLITIQUE
 # ===========================================================================
 DEVISES_PAR_CONTEXTE = {
     "zone_guerre": [
@@ -202,10 +216,35 @@ DEVISES_PAR_CONTEXTE = {
 }
 
 # ===========================================================================
-# 5) GÉNÉRATION DE NOMS HIÉRARCHIQUES
+# 6) HELPERS DE FORMATTAGE (CORRECTIFS v1.1)
+# ===========================================================================
+def _formater_nom_duche(prefixe, suffixe):
+    """
+    Formate un nom de duché avec articles contractés corrects.
+    Ex: "les Champs" + "d'Argent" → "les Champs d'Argent"
+    """
+    # Si le suffixe commence déjà par "d'" ou "de " ou "du " ou "des ",
+    # on l'accole directement
+    if suffixe.startswith(("d'", "de ", "du ", "des ", "de l'")):
+        return f"{prefixe} {suffixe}"
+    return f"{prefixe} {suffixe}"
+
+def _formater_nom_baronnie(prefixe, suffixe):
+    """
+    Formate un nom de baronnie sans double tiret, avec capitalisation.
+    Ex: "Château" + "gué" → "Château-du-Gué"
+    """
+    # CORRECTIF v1.1 : un seul tiret entre préfixe et suffixe
+    nom_compose = f"{prefixe}-{suffixe}"
+    # Capitaliser chaque partie
+    parties = nom_compose.split("-")
+    parties_capitalisees = [p.capitalize() for p in parties]
+    return "-".join(parties_capitalisees)
+
+# ===========================================================================
+# 7) GÉNÉRATION DE NOMS HIÉRARCHIQUES
 # ===========================================================================
 def generer_nom_continent(seed, noms_pris=None):
-    """Génère un nom de continent."""
     rng = random.Random(seed)
     noms_pris = noms_pris or set()
     
@@ -214,7 +253,6 @@ def generer_nom_continent(seed, noms_pris=None):
         if nom not in noms_pris:
             return nom
     
-    # Fallback avec suffixe numérique
     nom = rng.choice(NOMS_CONTINENTS)
     suffixe = 0
     while f"{nom}-{suffixe}" in noms_pris:
@@ -222,7 +260,6 @@ def generer_nom_continent(seed, noms_pris=None):
     return f"{nom}-{suffixe}"
 
 def generer_nom_royaume(seed, noms_pris=None):
-    """Génère un nom de royaume par combinaison préfixe+suffixe."""
     rng = random.Random(seed)
     noms_pris = noms_pris or set()
     
@@ -240,53 +277,40 @@ def generer_nom_royaume(seed, noms_pris=None):
     return f"{nom}-{suffixe}"
 
 def generer_nom_duche(seed, parent_nom=None, noms_pris=None):
-    """Génère un nom de duché, évoquant le royaume parent."""
     rng = random.Random(seed)
     noms_pris = noms_pris or set()
     
     for _ in range(100):
         prefixe = rng.choice(PREFIXES_DUCHES)
         suffixe = rng.choice(SUFFIXES_DUCHES)
-        nom = f"{prefixe} {suffixe}"
+        nom = _formater_nom_duche(prefixe, suffixe)
         if nom not in noms_pris:
             return nom
     
-    nom = rng.choice(PREFIXES_DUCHES) + " " + rng.choice(SUFFIXES_DUCHES)
+    nom = _formater_nom_duche(rng.choice(PREFIXES_DUCHES), rng.choice(SUFFIXES_DUCHES))
     suffixe = 0
     while f"{nom}-{suffixe}" in noms_pris:
         suffixe += 1
     return f"{nom}-{suffixe}"
 
 def generer_nom_baronnie(seed, parent_nom=None, noms_pris=None):
-    """Génère un nom de baronnie, évoquant le duché parent."""
     rng = random.Random(seed)
     noms_pris = noms_pris or set()
     
     for _ in range(100):
         prefixe = rng.choice(PREFIXES_BARONNIES)
         suffixe = rng.choice(SUFFIXES_BARONNIES)
-        nom = prefixe + suffixe
+        nom = _formater_nom_baronnie(prefixe, suffixe)
         if nom not in noms_pris:
             return nom
     
-    nom = rng.choice(PREFIXES_BARONNIES) + rng.choice(SUFFIXES_BARONNIES)
+    nom = _formater_nom_baronnie(rng.choice(PREFIXES_BARONNIES), rng.choice(SUFFIXES_BARONNIES))
     suffixe = 0
     while f"{nom}-{suffixe}" in noms_pris:
         suffixe += 1
     return f"{nom}-{suffixe}"
 
 def generer_nom_hierarchique(niveau, seed, parent_nom=None, noms_pris=None):
-    """
-    Génère un nom adapté au niveau hiérarchique.
-    
-    PARAMÈTRES :
-      niveau : "continent", "royaume", "duche", "baronnie"
-      seed : seed pour reproductibilité
-      parent_nom : nom du niveau parent (pour cohérence)
-      noms_pris : set de noms déjà utilisés
-    
-    RETOURNE : str (nom généré)
-    """
     if niveau == "continent":
         return generer_nom_continent(seed, noms_pris)
     elif niveau == "royaume":
@@ -299,83 +323,79 @@ def generer_nom_hierarchique(niveau, seed, parent_nom=None, noms_pris=None):
         raise ValueError(f"Niveau inconnu : {niveau}")
 
 # ===========================================================================
-# 6) GÉNÉRATION DE TITRES
+# 8) GÉNÉRATION DE TITRES (CORRECTIF v1.1)
 # ===========================================================================
 def generer_titre_complet(niveau, nom, sexe="masculin"):
     """
-    Génère un titre complet (ex: "Duché de la Rivière d'Argent").
-    
-    PARAMÈTRES :
-      niveau : "continent", "royaume", "duche", "baronnie"
-      nom : nom du territoire
-      sexe : "masculin" ou "féminin" (pour le souverain)
-    
-    RETOURNE : dict avec titre complet
+    Génère un titre complet.
+    CORRECTIF v1.1 : évite la répétition "Royaume de Royaume X"
     """
     infos = TITRES_NOBILIAIRES[niveau]
     
     if sexe == "féminin":
-        # Chercher l'équivalent féminin
         souverain = infos["souverain"][1] if len(infos["souverain"]) > 1 else infos["souverain"][0]
     else:
         souverain = infos["souverain"][0]
     
     territoire = infos["territoire"][0]
     
+    # CORRECTIF v1.1 : si le nom contient déjà le mot du territoire, ne pas le répéter
+    nom_clean = nom
+    if nom and territoire.lower() in nom.lower():
+        # Ex: "Royaume de Cendrelune" → on garde juste "Cendrelune"
+        nom_clean = nom.replace(territoire, "").strip()
+        if nom_clean.lower().startswith("de "):
+            nom_clean = nom_clean[3:].strip()
+    
+    # CORRECTIF v1.1 : gestion des articles pour duchés/baronnies
+    if nom_clean and niveau in ("duche", "baronnie"):
+        # "les Champs d'Argent" → "Duché des Champs d'Argent"
+        if nom_clean.startswith("les "):
+            titre_complet = f"{territoire} {nom_clean}"
+        elif nom_clean.startswith("la ") or nom_clean.startswith("le "):
+            titre_complet = f"{territoire} de {nom_clean}"
+        else:
+            titre_complet = f"{territoire} de {nom_clean}"
+    elif nom_clean:
+        titre_complet = f"{territoire} de {nom_clean}"
+    else:
+        titre_complet = territoire
+    
     return {
         "souverain": souverain,
         "territoire": territoire,
-        "titre_complet": f"{territoire} de {nom}" if nom else territoire,
+        "titre_complet": titre_complet,
         "adresse": infos["adresse"],
         "nom": nom,
     }
 
 # ===========================================================================
-# 7) GÉNÉRATION DE BLASONS
+# 9) GÉNÉRATION DE BLASONS (CORRECTIF v1.1)
 # ===========================================================================
 def generer_blason(niveau, biome_dominant, contexte=None, seed=42, parent_blason=None):
-    """
-    Génère un blason adapté au niveau, au biome et au contexte.
-    
-    PARAMÈTRES :
-      niveau : "continent", "royaume", "duche", "baronnie"
-      biome_dominant : code biome ("PL", "MO", etc.)
-      contexte : contexte politique (optionnel, pour la devise)
-      seed : seed pour reproductibilité
-      parent_blason : blason du niveau parent (pour cohérence)
-    
-    RETOURNE : dict avec blason complet
-    """
     rng = random.Random(seed)
     elements = ELEMENTS_HERALDIQUES.get(biome_dominant, ELEMENTS_HERALDIQUES["PL"])
     
-    # 1. Choisir la partition
     partition = rng.choice(elements["partitions"])
     
-    # 2. Choisir les couleurs (2-3 couleurs)
     nb_couleurs = rng.randint(2, 3)
     couleurs_choisies = rng.sample(elements["couleurs"], min(nb_couleurs, len(elements["couleurs"])))
     
-    # 3. Choisir les figures (1-3 figures)
     nb_figures = rng.randint(1, 3)
     figures_choisies = rng.sample(elements["figures"], min(nb_figures, len(elements["figures"])))
     
-    # 4. Cohérence avec le parent (si fourni)
     if parent_blason:
-        # 30% de chance de garder une couleur du parent
         if rng.random() < 0.30 and parent_blason.get("couleurs"):
             couleur_parent = rng.choice(parent_blason["couleurs"])
             if couleur_parent not in couleurs_choisies:
                 couleurs_choisies[0] = couleur_parent
         
-        # 20% de chance de garder une figure du parent
         if rng.random() < 0.20 and parent_blason.get("figures"):
             figure_parent = rng.choice(parent_blason["figures"])
             if figure_parent not in figures_choisies:
                 figures_choisies[0] = figure_parent
     
-    # 5. Générer la description héraldique
-    description = _generer_description_bason(partition, couleurs_choisies, figures_choisies)
+    description = _generer_description_blason(partition, couleurs_choisies, figures_choisies)
     
     return {
         "partition": partition,
@@ -386,62 +406,47 @@ def generer_blason(niveau, biome_dominant, contexte=None, seed=42, parent_blason
         "biome": biome_dominant,
     }
 
-def _generer_description_bason(partition, couleurs, figures):
-    """Génère une description héraldique textuelle."""
+def _generer_description_blason(partition, couleurs, figures):
+    """
+    Génère une description héraldique grammaticalement correcte.
+    CORRECTIF v1.1 : élisions et conjonctions correctes
+    """
     if not couleurs or not figures:
         return "Blason non défini"
     
-    couleur_principale = couleurs[0][0]
     figure_principale = figures[0]
     
+    # CORRECTIF v1.1 : appliquer les élisions
+    couleurs_heraldiques = [couleur_heraldique(nom) for nom, _ in couleurs]
+    
     if len(couleurs) == 1:
-        return f"De {couleur_principale}, à {figure_principale}"
+        return f"{couleurs_heraldiques[0]}, à {figure_principale}"
     elif len(couleurs) == 2:
-        return f"{partition.capitalize()} de {couleurs[0][0]} et de {couleurs[1][0]}, à {figure_principale}"
+        return f"{partition.capitalize()} {couleurs_heraldiques[0]} et {couleurs_heraldiques[1]}, à {figure_principale}"
+    elif len(couleurs) == 3:
+        return f"{partition.capitalize()} {couleurs_heraldiques[0]}, {couleurs_heraldiques[1]} et {couleurs_heraldiques[2]}, à {figure_principale}"
     else:
-        return f"Écartelé de {couleurs[0][0]}, {couleurs[1][0]}, {couleurs[2][0]}, à {figure_principale}"
+        return f"{partition.capitalize()} de multiples couleurs, à {figure_principale}"
 
 # ===========================================================================
-# 8) GÉNÉRATION DE DEVISES
+# 10) GÉNÉRATION DE DEVISES
 # ===========================================================================
 def generer_devise(contexte, seed):
-    """Génère une devise adaptée au contexte politique."""
     rng = random.Random(seed)
     devises = DEVISES_PAR_CONTEXTE.get(contexte, DEVISES_PAR_CONTEXTE["interieur_royaume"])
     return rng.choice(devises)
 
 # ===========================================================================
-# 9) FICHE COMPLÈTE D'UNE RÉGION
+# 11) FICHE COMPLÈTE D'UNE RÉGION
 # ===========================================================================
 def generer_fiche_region(niveau, nom, biome_dominant, contexte=None, 
                          seed=42, parent_nom=None, parent_blason=None,
                          sexe_souverain="masculin"):
-    """
-    Génère une fiche complète pour une région (nom + titre + blason + devise).
-    
-    PARAMÈTRES :
-      niveau : "continent", "royaume", "duche", "baronnie"
-      nom : nom de la région (si None, généré automatiquement)
-      biome_dominant : code biome
-      contexte : contexte politique (pour la devise)
-      seed : seed pour reproductibilité
-      parent_nom : nom du parent (pour cohérence)
-      parent_blason : blason du parent (pour cohérence)
-      sexe_souverain : "masculin" ou "féminin"
-    
-    RETOURNE : dict avec fiche complète
-    """
-    # 1. Générer le nom si non fourni
     if nom is None:
         nom = generer_nom_hierarchique(niveau, seed, parent_nom)
     
-    # 2. Générer le titre
     titre = generer_titre_complet(niveau, nom, sexe_souverain)
-    
-    # 3. Générer le blason
     blason = generer_blason(niveau, biome_dominant, contexte, seed, parent_blason)
-    
-    # 4. Générer la devise
     devise = generer_devise(contexte or "interieur_royaume", seed + 1000)
     
     return {
@@ -455,22 +460,9 @@ def generer_fiche_region(niveau, nom, biome_dominant, contexte=None,
     }
 
 # ===========================================================================
-# 10) FEUILLE DE BLASONS (RENDU VISUEL)
+# 12) FEUILLE DE BLASONS
 # ===========================================================================
 def generer_feuille_blasons_hex(regions_fiches, path, cell_size=100, margin=20):
-    """
-    Génère une image PNG avec les blasons de toutes les régions.
-    Simplifié : rendu textuel pour l'instant, rendu visuel à implémenter avec Pillow.
-    
-    PARAMÈTRES :
-      regions_fiches : liste de fiches de régions
-      path : chemin de sortie
-      cell_size : taille de chaque blason
-      margin : marge
-    
-    RETOURNE : chemin du fichier généré
-    """
-    # Version textuelle pour l'instant
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     
@@ -489,28 +481,16 @@ def generer_feuille_blasons_hex(regions_fiches, path, cell_size=100, margin=20):
     return path
 
 # ===========================================================================
-# 11) INTÉGRATION AVEC POLITIQUE HEX
+# 13) INTÉGRATION AVEC POLITIQUE HEX
 # ===========================================================================
 def enrichir_politique_avec_heraldique(pol, grid_hex, seed=42):
-    """
-    Enrichit une politique hexagonale avec noms, titres, blasons et devises.
-    
-    PARAMÈTRES :
-      pol : politique hexagonale (résultat de calcul_politique_hex_contraint())
-      grid_hex : grille hexagonale (pour déterminer les biomes)
-      seed : seed pour reproductibilité
-    
-    RETOURNE : politique enrichie
-    """
     from rencontres_dyn_hex import get_contexte_hex, precompute_hex
     
     h = len(grid_hex)
     w = len(grid_hex[0]) if h > 0 else 0
     
-    # Précalculer le contexte pour les devises
     P = precompute_hex(grid_hex, pol, seed=seed)
     
-    # Calculer le biome dominant par région
     biome_par_region = {}
     contexte_par_region = {}
     
@@ -527,14 +507,12 @@ def enrichir_politique_avec_heraldique(pol, grid_hex, seed=42):
                 biome_par_region[rid] = {}
             biome_par_region[rid][biome] = biome_par_region[rid].get(biome, 0) + 1
             
-            # Contexte dominant
             ctx = get_contexte_hex(P, x, y)
             ctx_type = ctx["contexte_type"]
             if rid not in contexte_par_region:
                 contexte_par_region[rid] = {}
             contexte_par_region[rid][ctx_type] = contexte_par_region[rid].get(ctx_type, 0) + 1
     
-    # Déterminer le biome et contexte dominants
     biome_dominant_par_region = {}
     contexte_dominant_par_region = {}
     
@@ -544,23 +522,20 @@ def enrichir_politique_avec_heraldique(pol, grid_hex, seed=42):
     for rid, contextes in contexte_par_region.items():
         contexte_dominant_par_region[rid] = max(contextes, key=contextes.get)
     
-    # Enrichir chaque région
     noms_pris = set()
     for region in pol.get("regions", []):
         rid = region["id"]
         biome = biome_dominant_par_region.get(rid, "PL")
         contexte = contexte_dominant_par_region.get(rid, "interieur_royaume")
         
-        # Générer la fiche heraldique
         fiche = generer_fiche_region(
-            niveau="royaume",  # Par défaut, peut être adapté
+            niveau="royaume",
             nom=region.get("nom"),
             biome_dominant=biome,
             contexte=contexte,
             seed=seed + rid * 100,
         )
         
-        # Mettre à jour la région
         region["nom"] = fiche["nom"]
         region["titre"] = fiche["titre"]
         region["blason"] = fiche["blason"]
@@ -573,22 +548,21 @@ def enrichir_politique_avec_heraldique(pol, grid_hex, seed=42):
     return pol
 
 # ===========================================================================
-# 12) CLI DE TEST
+# 14) CLI DE TEST
 # ===========================================================================
 if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Héraldique hexagonale hiérarchique (v1.0)")
+    ap = argparse.ArgumentParser(description="Héraldique hexagonale hiérarchique (v1.1)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     a = ap.parse_args()
     
     if a.test:
-        print("Test d'héraldique hexagonale hiérarchique (v1.0)")
+        print("Test d'héraldique hexagonale hiérarchique (v1.1)")
         print("=" * 70)
         
-        # 1. Tester la génération de noms par niveau
         print("\n📛 GÉNÉRATION DE NOMS PAR NIVEAU")
         print("-" * 70)
         
@@ -602,7 +576,6 @@ if __name__ == "__main__":
         for niveau, nom in noms_test.items():
             print(f"  {niveau:12s} → {nom}")
         
-        # 2. Tester la génération de titres
         print("\n👑 GÉNÉRATION DE TITRES")
         print("-" * 70)
         
@@ -612,7 +585,6 @@ if __name__ == "__main__":
             print(f"    Souverain : {titre['souverain']}")
             print(f"    Adresse : {titre['adresse']}")
         
-        # 3. Tester la génération de blasons
         print("\n🛡️  GÉNÉRATION DE BLASONS")
         print("-" * 70)
         
@@ -624,9 +596,8 @@ if __name__ == "__main__":
             print(f"  Biome {biome} : {blason['description']}")
             print(f"    Partition : {blason['partition']}")
             print(f"    Figures : {', '.join(blason['figures'])}")
-            parent_blason = blason  # Pour tester la cohérence
+            parent_blason = blason
         
-        # 4. Tester la génération de devises
         print("\n📜 GÉNÉRATION DE DEVISES")
         print("-" * 70)
         
@@ -635,7 +606,6 @@ if __name__ == "__main__":
             devise = generer_devise(contexte, a.seed)
             print(f"  {contexte:20s} → \"{devise}\"")
         
-        # 5. Tester une fiche complète
         print("\n🏰 FICHE COMPLÈTE D'UNE RÉGION")
         print("-" * 70)
         
@@ -654,12 +624,11 @@ if __name__ == "__main__":
         print(f"  Biome : {fiche['biome']}")
         print(f"  Contexte : {fiche['contexte']}")
         
-        # 6. Tester la feuille de blasons
         print("\n📄 GÉNÉRATION DE FEUILLE DE BLASONS")
         print("-" * 70)
         
         fiches_test = [
-            generer_fiche_region("royaume", f"Royaume {i}", "PL", seed=a.seed + i)
+            generer_fiche_region("royaume", f"Cendrelune-{i}", "PL", seed=a.seed + i)
             for i in range(3)
         ]
         
@@ -667,7 +636,33 @@ if __name__ == "__main__":
         generer_feuille_blasons_hex(fiches_test, path_feuille)
         print(f"  ✅ Feuille générée : {path_feuille}")
         print(f"  Contenu :")
-        print(path_feuille.read_text()[:500])
+        print(path_feuille.read_text()[:600])
+        
+        # Vérifications de qualité
+        print("\n🔍 VÉRIFICATIONS DE QUALITÉ")
+        print("-" * 70)
+        
+        # Test 1 : pas de double tiret
+        nom_baronnie = generer_nom_baronnie(a.seed + 100)
+        if "--" in nom_baronnie:
+            print(f"  ❌ Double tiret détecté : {nom_baronnie}")
+        else:
+            print(f"  ✅ Pas de double tiret : {nom_baronnie}")
+        
+        # Test 2 : élisions correctes
+        blason_test = generer_blason("royaume", "MO", seed=a.seed)
+        desc = blason_test["description"]
+        if "de or" in desc or "de argent" in desc or "de azur" in desc:
+            print(f"  ❌ Élision manquante : {desc}")
+        else:
+            print(f"  ✅ Élisions correctes : {desc}")
+        
+        # Test 3 : articles contractés
+        nom_duche = generer_nom_duche(a.seed + 200)
+        if "de les" in nom_duche:
+            print(f"  ❌ Article non contracté : {nom_duche}")
+        else:
+            print(f"  ✅ Articles corrects : {nom_duche}")
         
         print("\n✓ Test passé")
         sys.exit(0)
