@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DYNAMIQUE HEXAGONALE FRACTALE (v1.5)
+DYNAMIQUE HEXAGONALE FRACTALE (v1.6)
 =====================================
 Simule l'évolution d'un monde hexagonal année par année avec narration intégrée.
 
@@ -10,12 +10,14 @@ CORRECTIFS :
   v1.2 : Syntaxe "en l'An X" + nettoyage des titres
   v1.3 : Délégation du nettoyage à chronique_hex.py v1.2
   v1.4 : Noms héraldiques + seuils de guerre + événements de paix
-  v1.5 (NOUVEAU - Équilibre réaliste) :
-    * Dérive naturelle : tension +0.02/an, moral -0.01/an (usure du temps)
-    * Impacts positifs modérés (mariage +0.05, récolte +0.03)
-    * Événements de paix convertissent les guerres en paix
-    * Fatigue de guerre : régions en guerre perdent plus de moral
-    * Fréquence événements : 30% → 40% par région/an
+  v1.5 : Dérive naturelle + fatigue de guerre
+  v1.6 (NOUVEAU - Équilibre dramatique) :
+    * Crises globales (15%/an) : famine, peste, tremblement de terre
+    * Rivalités structurelles : certaines paires commencent en tension élevée
+    * Dérive renforcée : tension +0.05/an, moral -0.04/an
+    * Seuil de guerre abaissé : 0.55 (au lieu de 0.75)
+    * Fréquence événements régionaux : 50% (au lieu de 40%)
+    * Événements de crise régionaux (catastrophes locales)
     * Cible : 5-15% guerres, moral 55-75%, tension 15-35%
 """
 import random
@@ -26,22 +28,24 @@ from collections import defaultdict
 import chronique_hex as CH
 
 # ===========================================================================
-# 1) PARAMÈTRES D'ÉQUILIBRE (v1.5)
+# 1) PARAMÈTRES D'ÉQUILIBRE (v1.6 - plus dramatique)
 # ===========================================================================
 PARAMS_EQUILIBRE = {
-    "prob_evenement_region": 0.40,      # 40% de chance d'événement par région/an
-    "prob_evenement_paix": 0.12,        # 12% de chance d'événement de paix global
-    "prob_evenement_guerre_global": 0.35, # 35% de chance de guerre globale si zones de guerre
-    "derive_tension_par_an": +0.02,     # Tension remonte naturellement
-    "derive_moral_par_an": -0.01,       # Moral baisse naturellement (usure)
-    "seuil_guerre": 0.75,               # Au-dessus → guerre
-    "seuil_paix": 0.30,                 # En-dessous → paix
-    "fatigue_guerre_moral": -0.03,      # Perte de moral supplémentaire en guerre
-    "fatigue_guerre_tension": +0.03,    # Tension supplémentaire en guerre
+    "prob_evenement_region": 0.50,          # ↑ 50% (était 40%)
+    "prob_evenement_paix": 0.10,            # ↓ 10% (était 12%)
+    "prob_evenement_guerre_global": 0.40,   # ↑ 40% (était 35%)
+    "prob_crise_globale": 0.15,             # NOUVEAU : 15% de chance d'une crise
+    "derive_tension_par_an": +0.05,         # ↑ +0.05 (était +0.02)
+    "derive_moral_par_an": -0.04,           # ↑ -0.04 (était -0.01)
+    "seuil_guerre": 0.55,                   # ↓ 0.55 (était 0.75)
+    "seuil_paix": 0.35,                     # ↑ 0.35 (était 0.30)
+    "fatigue_guerre_moral": -0.05,          # ↑ -0.05 (était -0.03)
+    "fatigue_guerre_tension": +0.05,        # ↑ +0.05 (était +0.03)
+    "tension_initiale_rivalite": +0.20,     # NOUVEAU : rivalités structurelles
 }
 
 # ===========================================================================
-# 2) ÉVÉNEMENTS PAR CONTEXTE POLITIQUE (impacts modérés v1.5)
+# 2) ÉVÉNEMENTS PAR CONTEXTE POLITIQUE (impacts plus marqués v1.6)
 # ===========================================================================
 EVENEMENTS_PAR_CONTEXTE = {
     "zone_guerre": {
@@ -51,10 +55,10 @@ EVENEMENTS_PAR_CONTEXTE = {
             "Trahison sur le champ de bataille", "Victoire éclatante", "Défaite humiliante"
         ],
         "impacts": {
-            "population": -0.08,   # Modéré (était -0.15)
-            "moral": -0.10,        # Modéré (était -0.20)
-            "richesse": -0.05,     # Modéré (était -0.10)
-            "tension": +0.12,      # Modéré (était +0.25)
+            "population": -0.10,
+            "moral": -0.12,
+            "richesse": -0.08,
+            "tension": +0.15,
         },
         "narration": [
             "Les armées s'affrontent dans un bain de sang",
@@ -67,13 +71,14 @@ EVENEMENTS_PAR_CONTEXTE = {
         "noms": [
             "Incursion de bandits", "Contrebande découverte", "Espion capturé",
             "Désertion massive", "Patrouille disparue", "Tension diplomatique",
-            "Réfugiés affluant", "Fortification renforcée", "Raid nocturne"
+            "Réfugiés affluant", "Fortification renforcée", "Raid nocturne",
+            "Massacre de colons", "Provocation frontalière"
         ],
         "impacts": {
-            "population": -0.03,
-            "moral": -0.05,
-            "richesse": -0.03,
-            "tension": +0.08,
+            "population": -0.05,
+            "moral": -0.08,
+            "richesse": -0.05,
+            "tension": +0.12,
         },
         "narration": [
             "Les gardes-frontières signalent une activité suspecte",
@@ -86,13 +91,14 @@ EVENEMENTS_PAR_CONTEXTE = {
         "noms": [
             "Taxe augmentée", "Corruption révélée", "Attaque de brigands",
             "Marchand assassiné", "Document volé", "Révolte des péagers",
-            "Nouveau collecteur nommé", "Contrebande de luxe"
+            "Nouveau collecteur nommé", "Contrebande de luxe",
+            "Conflit commercial", "Blocus routier"
         ],
         "impacts": {
-            "population": 0.00,
-            "moral": -0.03,
+            "population": -0.02,
+            "moral": -0.05,
             "richesse": +0.03,
-            "tension": +0.05,
+            "tension": +0.08,
         },
         "narration": [
             "Les voyageurs se plaignent des taxes exorbitantes",
@@ -105,13 +111,14 @@ EVENEMENTS_PAR_CONTEXTE = {
         "noms": [
             "Tournoi royal", "Complot découvert", "Ambassade reçue",
             "Fête nationale", "Assassinat politique", "Mariage royal",
-            "Réforme fiscale", "Construction monumentale", "Procès retentissant"
+            "Réforme fiscale", "Construction monumentale", "Procès retentissant",
+            "Rébellion urbaine", "Scandale de cour", "Impôt exceptionnel"
         ],
         "impacts": {
-            "population": +0.02,   # Modéré (était +0.05)
-            "moral": +0.05,        # Modéré (était +0.10)
-            "richesse": +0.05,     # Modéré (était +0.10)
-            "tension": -0.02,      # Modéré (était -0.05)
+            "population": +0.01,   # ↓ (était +0.02)
+            "moral": +0.02,        # ↓ (était +0.05)
+            "richesse": +0.03,     # ↓ (était +0.05)
+            "tension": -0.01,      # ↓ (était -0.02)
         },
         "narration": [
             "La cour est en émoi suite à cette nouvelle",
@@ -125,13 +132,14 @@ EVENEMENTS_PAR_CONTEXTE = {
             "Récolte abondante", "Épidémie locale", "Découverte minière",
             "Festival paysan", "Disparition mystérieuse", "Nouveau village fondé",
             "Chasse au monstre", "Pèlerinage religieux", "Sécheresse",
-            "Inondation", "Naissance princière"
+            "Inondation", "Naissance princière", "Révolte paysanne",
+            "Incendie de forêt", "Banditisme rural"
         ],
         "impacts": {
-            "population": +0.02,
-            "moral": +0.03,        # Modéré (était +0.05)
-            "richesse": +0.03,     # Modéré (était +0.05)
-            "tension": -0.01,      # Modéré (était -0.02)
+            "population": +0.01,   # ↓ (était +0.02)
+            "moral": +0.02,        # ↓ (était +0.03)
+            "richesse": +0.02,     # ↓ (était +0.03)
+            "tension": -0.01,
         },
         "narration": [
             "Les paysans célèbrent une récolte exceptionnelle",
@@ -143,7 +151,7 @@ EVENEMENTS_PAR_CONTEXTE = {
 }
 
 # ===========================================================================
-# 3) ÉVÉNEMENTS DE DÉTENTE (impacts modérés v1.5)
+# 3) ÉVÉNEMENTS DE DÉTENTE (impacts modérés)
 # ===========================================================================
 EVENEMENTS_DETENTE = {
     "noms": [
@@ -152,10 +160,10 @@ EVENEMENTS_DETENTE = {
         "Tournoi de la paix", "Pèlerinage de réconciliation"
     ],
     "impacts": {
-        "population": +0.02,   # Modéré (était +0.03)
-        "moral": +0.08,        # Modéré (était +0.15)
-        "richesse": +0.05,     # Modéré (était +0.08)
-        "tension": -0.10,      # Modéré (était -0.20)
+        "population": +0.02,
+        "moral": +0.08,
+        "richesse": +0.05,
+        "tension": -0.10,
     },
     "narration": [
         "Les peuples célèbrent la fin des hostilités",
@@ -166,7 +174,31 @@ EVENEMENTS_DETENTE = {
 }
 
 # ===========================================================================
-# 4) CONSTRUCTION DU MONDE HEX (v1.4 : noms héraldiques)
+# 4) CRISES GLOBALES (NOUVEAU v1.6)
+# ===========================================================================
+CRISES_GLOBALES = {
+    "noms": [
+        "Grande famine", "Épidémie de peste", "Tremblement de terre",
+        "Invasion barbare", "Hiver rigoureux", "Sécheresse prolongée",
+        "Inondation dévastatrice", "Éruption volcanique", "Marée noire"
+    ],
+    "impacts": {
+        "population": -0.12,
+        "moral": -0.15,
+        "richesse": -0.10,
+        "tension": +0.18,
+    },
+    "narration": [
+        "Le fléau s'abat sur le royaume sans distinction",
+        "Les greniers sont vides, le peuple affamé",
+        "La mort rôde dans chaque chaumière",
+        "Les survivants errent, cherchant un refuge",
+        "Les prêtres implorent la clémence divine",
+    ],
+}
+
+# ===========================================================================
+# 5) CONSTRUCTION DU MONDE HEX (v1.6 : rivalités structurelles)
 # ===========================================================================
 def _generer_nom_region_derive(nom_base, suffixe_num, rng):
     """Génère un nom de région dérivé d'un nom de base."""
@@ -177,8 +209,14 @@ def _generer_nom_region_derive(nom_base, suffixe_num, rng):
     return f"{nom_base}-{suffixe}"
 
 def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42):
-    """Construit la structure monde avec noms héraldiques hiérarchiques."""
+    """
+    Construit la structure monde avec :
+      - Noms héraldiques hiérarchiques (v1.4)
+      - Rivalités structurelles entre certaines régions (v1.6)
+      - Tension initiale plus élevée (v1.6)
+    """
     rng = random.Random(seed)
+    params = PARAMS_EQUILIBRE
     
     regions = {}
     fiches_royaumes = fiches_heraldique.get("royaumes", [])
@@ -218,32 +256,59 @@ def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42):
         else:
             fiche = fiches_royaumes[i % len(fiches_royaumes)] if fiches_royaumes else None
         
+        # v1.6 : tension initiale plus élevée (0.20 au lieu de 0.10)
         regions[rid] = {
             "id": rid,
             "nom": nom,
             "capital": region.get("capital"),
             "parent_id": region.get("parent_id"),
             "population": rng.randint(1000, 10000),
-            "moral": 0.70 + rng.uniform(-0.10, 0.10),
+            "moral": 0.65 + rng.uniform(-0.10, 0.10),  # v1.6 : moral initial plus bas
             "richesse": rng.randint(100, 1000),
-            "tension": 0.15 + rng.uniform(-0.05, 0.05),  # v1.5 : tension initiale plus haute
+            "tension": 0.20 + rng.uniform(-0.05, 0.10),  # v1.6 : tension initiale plus haute
             "evenements": [],
             "blason": fiche.get("blason", {}) if fiche else {},
             "devise": fiche.get("devise", "") if fiche else "",
         }
     
+    # Relations avec rivalités structurelles (v1.6)
     relations = {}
+    nb_regions = len(regions)
+    region_ids = list(regions.keys())
+    
+    # v1.6 : créer des rivalités structurelles entre ~20% des paires
+    rivalites = set()
+    nb_rivalites_ciblees = max(1, (nb_regions * (nb_regions - 1) // 2) // 5)
+    tentatives = 0
+    while len(rivalites) < nb_rivalites_ciblees and tentatives < 100:
+        r1 = rng.choice(region_ids)
+        r2 = rng.choice(region_ids)
+        if r1 != r2:
+            rivalites.add((min(r1, r2), max(r1, r2)))
+        tentatives += 1
+    
     for r1 in regions:
         for r2 in regions:
             if r1 < r2:
-                if regions[r1]["parent_id"] == regions[r2]["parent_id"]:
-                    relations[(r1, r2)] = {"type": "alliance", "force": 0.80}
+                pair = (r1, r2)
+                if pair in rivalites:
+                    # Rivalité structurelle : tension initiale élevée
+                    relations[pair] = {
+                        "type": "rivalite",
+                        "force": 0.60,
+                    }
+                    # Augmenter la tension des deux régions
+                    regions[r1]["tension"] = min(1.0, regions[r1]["tension"] + params["tension_initiale_rivalite"])
+                    regions[r2]["tension"] = min(1.0, regions[r2]["tension"] + params["tension_initiale_rivalite"])
+                elif regions[r1]["parent_id"] == regions[r2]["parent_id"]:
+                    relations[pair] = {"type": "alliance", "force": 0.80}
                 else:
-                    relations[(r1, r2)] = {"type": "neutre", "force": 0.50}
+                    relations[pair] = {"type": "neutre", "force": 0.50}
     
     return {
         "regions": regions,
         "relations": relations,
+        "rivalites": list(rivalites),  # v1.6 : sauvegarder les rivalités
         "annee": 0,
         "evenements_globaux": [],
         "chronique": [],
@@ -251,10 +316,10 @@ def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42):
     }
 
 # ===========================================================================
-# 5) GÉNÉRATION D'ÉVÉNEMENTS (v1.5 : fréquence augmentée)
+# 6) GÉNÉRATION D'ÉVÉNEMENTS (v1.6 : plus fréquents)
 # ===========================================================================
 def generer_evenements_hex(monde, P, annee, seed, style_narratif="annales_royales"):
-    """Génère les événements avec fréquence augmentée (40%)."""
+    """Génère les événements avec fréquence augmentée (50%)."""
     rng = random.Random(seed + annee * 1000)
     evenements = []
     params = PARAMS_EQUILIBRE
@@ -262,7 +327,7 @@ def generer_evenements_hex(monde, P, annee, seed, style_narratif="annales_royale
     for rid, region in monde["regions"].items():
         contexte_dominant = _get_contexte_dominant(P, rid)
         
-        # v1.5 : fréquence augmentée à 40%
+        # v1.6 : fréquence augmentée à 50%
         if rng.random() < params["prob_evenement_region"]:
             catalogue = EVENEMENTS_PAR_CONTEXTE.get(contexte_dominant, 
                                                      EVENEMENTS_PAR_CONTEXTE["interieur_royaume"])
@@ -345,25 +410,49 @@ def _get_contexte_dominant(P, region_id):
     return "interieur_royaume"
 
 # ===========================================================================
-# 6) PAS D'ANNÉE (v1.5 : équilibre réaliste)
+# 7) PAS D'ANNÉE (v1.6 : équilibre dramatique)
 # ===========================================================================
 def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
     """
-    Simule une année d'évolution avec équilibre réaliste.
+    Simule une année d'évolution avec équilibre dramatique.
     
-    CORRECTIFS v1.5 :
-      - Dérive naturelle (tension +0.02, moral -0.01)
-      - Fatigue de guerre pour les régions en conflit
-      - Événements de paix convertissent les guerres
-      - Seuils ajustés (guerre: 0.75, paix: 0.30)
+    CORRECTIFS v1.6 :
+      - Crises globales (15% de chance) : famine, peste, etc.
+      - Dérive renforcée : tension +0.05/an, moral -0.04/an
+      - Seuil de guerre abaissé : 0.55
+      - Fatigue de guerre accrue
     """
     rng = random.Random(seed + annee * 7777)
     params = PARAMS_EQUILIBRE
     
-    # 1. Événements normaux
-    evenements = generer_evenements_hex(monde, P, annee, seed, style_narratif)
+    # 1. v1.6 : Crise globale (15% de chance)
+    crise_globale = None
+    if rng.random() < params["prob_crise_globale"]:
+        nom_crise = rng.choice(CRISES_GLOBALES["noms"])
+        narration_crise = rng.choice(CRISES_GLOBALES["narration"])
+        impacts_crise = CRISES_GLOBALES["impacts"]
+        
+        for rid, region in monde["regions"].items():
+            region["population"] = max(100, int(region["population"] * (1 + impacts_crise["population"])))
+            region["moral"] = max(0.0, region["moral"] + impacts_crise["moral"])
+            region["richesse"] = max(0, int(region["richesse"] * (1 + impacts_crise["richesse"])))
+            region["tension"] = min(1.0, region["tension"] + impacts_crise["tension"])
+        
+        crise_globale = {
+            "annee": annee,
+            "type": "global_crise",
+            "nom": nom_crise,
+            "narration": narration_crise,
+            "texte_narratif": f"En l'An {annee}, une {nom_crise} s'abattit sur le royaume. {narration_crise}",
+        }
+        monde["evenements_globaux"].append(crise_globale)
     
-    # 2. v1.5 : Événement de paix global (12% de chance)
+    # 2. Événements normaux
+    evenements = generer_evenements_hex(monde, P, annee, seed, style_narratif)
+    if crise_globale:
+        evenements.append(crise_globale)
+    
+    # 3. Événement de paix global (10% de chance)
     if rng.random() < params["prob_evenement_paix"]:
         nom_detente = rng.choice(EVENEMENTS_DETENTE["noms"])
         narration_detente = rng.choice(EVENEMENTS_DETENTE["narration"])
@@ -375,10 +464,9 @@ def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
             region["richesse"] = max(0, int(region["richesse"] * (1 + impacts_detente["richesse"])))
             region["tension"] = max(0.0, region["tension"] + impacts_detente["tension"])
         
-        # v1.5 : l'événement de paix convertit quelques guerres en paix
         guerres_converties = 0
         for (r1, r2), relation in list(monde["relations"].items()):
-            if relation["type"] == "guerre" and rng.random() < 0.30:  # 30% de chance de conversion
+            if relation["type"] == "guerre" and rng.random() < 0.30:
                 relation["type"] = "paix"
                 relation["force"] = 0.70
                 guerres_converties += 1
@@ -394,12 +482,12 @@ def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
         evenements.append(evenement_paix)
         monde["evenements_globaux"].append(evenement_paix)
     
-    # 3. v1.5 : Dérive naturelle (usure du temps)
+    # 4. Dérive naturelle renforcée (v1.6)
     for rid, region in monde["regions"].items():
         region["tension"] = min(1.0, region["tension"] + params["derive_tension_par_an"])
         region["moral"] = max(0.0, region["moral"] + params["derive_moral_par_an"])
     
-    # 4. v1.5 : Fatigue de guerre
+    # 5. Fatigue de guerre accrue (v1.6)
     for (r1, r2), relation in monde["relations"].items():
         if relation["type"] == "guerre":
             if r1 in monde["regions"]:
@@ -413,20 +501,21 @@ def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
                 monde["regions"][r2]["tension"] = min(1.0, 
                     monde["regions"][r2]["tension"] + params["fatigue_guerre_tension"])
     
-    # 5. Mise à jour des relations (seuils v1.5)
+    # 6. Mise à jour des relations (seuils v1.6)
     for (r1, r2), relation in monde["relations"].items():
         if r1 in monde["regions"] and r2 in monde["regions"]:
             tension_moyenne = (monde["regions"][r1]["tension"] + 
                                monde["regions"][r2]["tension"]) / 2
             
-            if tension_moyenne > params["seuil_guerre"] and relation["type"] != "guerre":
+            # v1.6 : seuil abaissé à 0.55
+            if tension_moyenne > params["seuil_guerre"] and relation["type"] not in ("guerre",):
                 relation["type"] = "guerre"
                 relation["force"] = tension_moyenne
             elif tension_moyenne < params["seuil_paix"] and relation["type"] == "guerre":
                 relation["type"] = "paix"
                 relation["force"] = 1.0 - tension_moyenne
     
-    # 6. Ajouter à la chronique
+    # 7. Ajouter à la chronique
     if evenements:
         chronique_entree = {
             "annee": annee,
@@ -450,8 +539,11 @@ def _generer_resume_annee(evenements):
     nb_peage = sum(1 for e in evenements if e.get("contexte") == "peage")
     nb_capitale = sum(1 for e in evenements if e.get("contexte") == "capitale_proche")
     nb_paix = sum(1 for e in evenements if e.get("type") == "global_paix")
+    nb_crise = sum(1 for e in evenements if e.get("type") == "global_crise")
     
     phrases = []
+    if nb_crise > 0:
+        phrases.append(f"{nb_crise} crise(s) majeure(s) ont frappé le royaume")
     if nb_paix > 0:
         phrases.append(f"{nb_paix} événement(s) de paix ont apaisé le royaume")
     if nb_guerre > 0:
@@ -468,7 +560,7 @@ def _generer_resume_annee(evenements):
     return ". ".join(phrases) + "." if phrases else "Année calme."
 
 # ===========================================================================
-# 7) CHRONIQUE NARRATIVE
+# 8) CHRONIQUE NARRATIVE
 # ===========================================================================
 def chronique_hex(monde, annees=5, seed=42, P=None, style_narratif="annales_royales"):
     """Génère une chronique narrative sur plusieurs années."""
@@ -490,13 +582,12 @@ def chronique_hex(monde, annees=5, seed=42, P=None, style_narratif="annales_roya
     return chronique
 
 # ===========================================================================
-# 8) CHRONIQUES HIÉRARCHIQUES
+# 9) CHRONIQUES HIÉRARCHIQUES
 # ===========================================================================
 def generer_chronique_regionale(monde, region_id, style="annales_royales", seed=42):
     """Génère une chronique complète pour une région donnée."""
     if region_id not in monde["regions"]:
         return ""
-    
     region = monde["regions"][region_id]
     return CH.generer_chronique_region(
         region["nom"], region.get("evenements", []), 
@@ -511,7 +602,6 @@ def generer_chronique_royaume(monde, royaume_nom, regions_ids,
         if rid in monde["regions"]:
             region = monde["regions"][rid]
             regions_evenements[region["nom"]] = region.get("evenements", [])
-    
     return CH.generer_chronique_reyaume(
         royaume_nom, regions_evenements, style=style, seed=seed
     )
@@ -527,13 +617,12 @@ def generer_chronique_continent(monde, continent_nom, royaumes,
                 region = monde["regions"][rid]
                 regions_evenements[region["nom"]] = region.get("evenements", [])
         royaumes_evenements[royaume_nom] = regions_evenements
-    
     return CH.generer_chronique_continent(
         continent_nom, royaumes_evenements, style=style, seed=seed
     )
 
 # ===========================================================================
-# 9) RELATIONS ET STATISTIQUES
+# 10) RELATIONS ET STATISTIQUES
 # ===========================================================================
 def get_relations_region(monde, region_id):
     """Retourne toutes les relations d'une région donnée."""
@@ -559,6 +648,16 @@ def get_regions_en_guerre(monde):
                            monde["regions"][r2]["nom"]))
     return guerres
 
+def get_rivalites(monde):
+    """Retourne la liste des rivalités structurelles."""
+    rivalites = []
+    for (r1, r2), rel in monde["relations"].items():
+        if rel["type"] == "rivalite":
+            rivalites.append((r1, r2, 
+                             monde["regions"][r1]["nom"], 
+                             monde["regions"][r2]["nom"]))
+    return rivalites
+
 def get_alliances(monde):
     """Retourne la liste des alliances."""
     alliances = []
@@ -581,6 +680,8 @@ def get_statistiques_monde(monde):
     nb_guerres = sum(1 for rel in monde["relations"].values() if rel["type"] == "guerre")
     nb_alliances = sum(1 for rel in monde["relations"].values() if rel["type"] == "alliance")
     nb_paix = sum(1 for rel in monde["relations"].values() if rel["type"] == "paix")
+    nb_rivalites = sum(1 for rel in monde["relations"].values() if rel["type"] == "rivalite")
+    nb_neutres = sum(1 for rel in monde["relations"].values() if rel["type"] == "neutre")
     
     return {
         "annee": monde["annee"],
@@ -592,11 +693,13 @@ def get_statistiques_monde(monde):
         "nb_guerres": nb_guerres,
         "nb_alliances": nb_alliances,
         "nb_paix": nb_paix,
+        "nb_rivalites": nb_rivalites,
+        "nb_neutres": nb_neutres,
         "nb_evenements": sum(len(r["evenements"]) for r in regions.values()),
     }
 
 # ===========================================================================
-# 10) SÉRIALISATION
+# 11) SÉRIALISATION
 # ===========================================================================
 def monde_to_dict(monde):
     """Convertit un monde en dict sérialisable."""
@@ -631,6 +734,7 @@ def monde_to_dict(monde):
             f"{r1},{r2}": {"type": rel["type"], "force": rel["force"]}
             for (r1, r2), rel in monde["relations"].items()
         },
+        "rivalites": monde.get("rivalites", []),
         "annee": monde["annee"],
         "evenements_globaux": [
             {
@@ -683,6 +787,7 @@ def charger_monde(path):
     return {
         "regions": regions,
         "relations": relations,
+        "rivalites": [tuple(r) for r in data.get("rivalites", [])],
         "annee": data["annee"],
         "evenements_globaux": evenements_globaux,
         "chronique": data["chronique"],
@@ -690,7 +795,7 @@ def charger_monde(path):
     }
 
 # ===========================================================================
-# 11) GÉNÉRATION DE CHRONIQUE TEXTUELLE
+# 12) GÉNÉRATION DE CHRONIQUE TEXTUELLE
 # ===========================================================================
 def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
     """Génère une chronique textuelle lisible du monde."""
@@ -708,13 +813,19 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
         lignes.append("")
         
         evenements_locaux = [e for e in entree["evenements"] 
-                            if e.get("type") not in ("global", "global_paix")]
+                            if e.get("type") not in ("global", "global_paix", "global_crise")]
         evenements_globaux = [e for e in entree["evenements"] 
-                             if e.get("type") in ("global", "global_paix")]
+                             if e.get("type") in ("global", "global_paix", "global_crise")]
         
         if evenements_globaux:
             for evt in evenements_globaux[:3]:
-                emoji = "🕊️" if evt.get("type") == "global_paix" else "⚔️"
+                type_evt = evt.get("type")
+                if type_evt == "global_paix":
+                    emoji = "🕊️"
+                elif type_evt == "global_crise":
+                    emoji = "💀"
+                else:
+                    emoji = "⚔️"
                 texte = evt.get("texte_narratif")
                 if texte:
                     lignes.append(f"   {emoji} {texte}")
@@ -747,6 +858,7 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
     lignes.append(f"   Tension moyenne : {stats['tension_moyenne']*100:.0f}%")
     lignes.append(f"   Guerres actives : {stats['nb_guerres']}")
     lignes.append(f"   Paix établies : {stats['nb_paix']}")
+    lignes.append(f"   Rivalités : {stats['nb_rivalites']}")
     lignes.append(f"   Alliances : {stats['nb_alliances']}")
     lignes.append("=" * 70)
     
@@ -764,13 +876,13 @@ def _get_emoji_contexte(contexte):
     return emojis.get(contexte, "📍")
 
 # ===========================================================================
-# 12) CLI DE TEST
+# 13) CLI DE TEST
 # ===========================================================================
 if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.5)")
+    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.6)")
     ap.add_argument("--test", action="store_true", help="Test de simulation")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     ap.add_argument("--annees", type=int, default=10, help="Nombre d'années")
@@ -780,7 +892,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     
     if a.test:
-        print("Test de dynamique hexagonale fractale (v1.5 — Équilibre réaliste)")
+        print("Test de dynamique hexagonale fractale (v1.6 — Équilibre dramatique)")
         print("=" * 70)
         print(f"Style narratif : {a.style}")
         print(f"Années simulées : {a.annees}")
@@ -838,9 +950,15 @@ if __name__ == "__main__":
         monde = construire_monde_hex(pol_tactique, fiches_heraldique, seed=a.seed)
         print(f"\n✅ Monde construit : {len(monde['regions'])} régions")
         
-        print("\n🏷️  Noms des régions (v1.4) :")
+        # v1.6 : Afficher les rivalités
+        rivalites = get_rivalites(monde)
+        print(f"\n⚔️  Rivalités structurelles (v1.6) : {len(rivalites)}")
+        for r1, r2, n1, n2 in rivalites:
+            print(f"   🔥 {n1} ↔ {n2}")
+        
+        print("\n🏷️  Noms des régions :")
         for rid, region in list(monde["regions"].items())[:8]:
-            print(f"   Région {rid:2d} : {region['nom']}")
+            print(f"   Région {rid:2d} : {region['nom']} (tension initiale: {region['tension']:.2f}, moral: {region['moral']:.2f})")
         
         print(f"\n📅 Simulation de {a.annees} années (style: {a.style})...")
         chronique = chronique_hex(monde, annees=a.annees, seed=a.seed, P=P, 
@@ -849,11 +967,13 @@ if __name__ == "__main__":
         print("\n" + generer_chronique_textuelle(monde))
         
         stats = get_statistiques_monde(monde)
-        print(f"\n📊 ÉQUILIBRE NARRATIF (v1.5)")
+        print(f"\n📊 ÉQUILIBRE NARRATIF (v1.6)")
         print("-" * 70)
         print(f"   Guerres actives : {stats['nb_guerres']}")
         print(f"   Paix établies : {stats['nb_paix']}")
+        print(f"   Rivalités : {stats['nb_rivalites']}")
         print(f"   Alliances : {stats['nb_alliances']}")
+        print(f"   Relations neutres : {stats['nb_neutres']}")
         print(f"   Moral moyen : {stats['moral_moyen']*100:.0f}%")
         print(f"   Tension moyenne : {stats['tension_moyenne']*100:.0f}%")
         
@@ -865,7 +985,7 @@ if __name__ == "__main__":
         if 5 <= pct_guerres <= 15:
             print(f"   ✅ % de guerres équilibré : {pct_guerres:.1f}% (cible : 5-15%)")
         elif pct_guerres < 5:
-            print(f"   ℹ️  Peu de guerres : {pct_guerres:.1f}% (cible : 5-15%)")
+            print(f"   ⚠️  Peu de guerres : {pct_guerres:.1f}% (cible : 5-15%)")
         else:
             print(f"   ⚠️  Trop de guerres : {pct_guerres:.1f}% (cible : 5-15%)")
         
@@ -874,14 +994,14 @@ if __name__ == "__main__":
         elif stats['moral_moyen']*100 < 55:
             print(f"   ⚠️  Moral trop bas : {stats['moral_moyen']*100:.0f}% (cible : 55-75%)")
         else:
-            print(f"   ℹ️  Moral élevé : {stats['moral_moyen']*100:.0f}% (cible : 55-75%)")
+            print(f"   ⚠️  Moral trop élevé : {stats['moral_moyen']*100:.0f}% (cible : 55-75%)")
         
         if 15 <= stats['tension_moyenne']*100 <= 35:
             print(f"   ✅ Tension équilibrée : {stats['tension_moyenne']*100:.0f}% (cible : 15-35%)")
         elif stats['tension_moyenne']*100 < 15:
             print(f"   ⚠️  Tension trop faible : {stats['tension_moyenne']*100:.0f}% (cible : 15-35%)")
         else:
-            print(f"   ℹ️  Tension élevée : {stats['tension_moyenne']*100:.0f}% (cible : 15-35%)")
+            print(f"   ⚠️  Tension trop élevée : {stats['tension_moyenne']*100:.0f}% (cible : 15-35%)")
         
         path_save = Path("/tmp/test_monde_hex.json")
         sauvegarder_monde(monde, path_save)
