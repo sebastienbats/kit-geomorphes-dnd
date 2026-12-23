@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST D'INTÉGRATION DE LA DYNAMIQUE HEXAGONALE (v1.7)
+TEST D'INTÉGRATION DE LA DYNAMIQUE HEXAGONALE (v1.8)
 =====================================================
 Valide la simulation temporelle, la narration intégrée, les chroniques hiérarchiques
-et la stabilité systémique (rivalités modérées, équilibre narratif).
+et la STABILITÉ SYSTÉMIQUE garantie (fin du cercle vicieux de la guerre).
 
 Tests effectués :
   1. Reconstruction du monde avec seed=42
   2. Construction du monde dynamique (régions, relations, rivalités modérées)
-  3. Validation de l'état initial (tension ~22%, moral ~70%)
+  3. Validation de l'état initial (tension ~15-25%, moral ~65-75%)
   4. Simulation de 10 années avec textes narratifs
   5. Validation des chroniques hiérarchiques (région, royaume, continent)
   6. Validation du nettoyage des titres (plus de "DE DU")
@@ -17,7 +17,7 @@ Tests effectués :
   8. Validation des crises globales et événements de paix
   9. Test des 4 styles narratifs
   10. Sauvegarde et rechargement (vérification rivalités préservées)
-  11. Validation de l'équilibre narratif final
+  11. Validation de l'équilibre narratif final (STABILITÉ v1.8)
   12. Résumé global
 """
 import sys
@@ -37,7 +37,7 @@ import chronique_hex as CH
 # 1) RECONSTRUCTION DU MONDE
 # ===========================================================================
 print("=" * 70)
-print("TEST D'INTÉGRATION DYNAMIQUE HEXAGONALE (v1.7 — Stabilité systémique)")
+print("TEST D'INTÉGRATION DYNAMIQUE HEXAGONALE (v1.8 — Stabilité garantie)")
 print("=" * 70)
 
 print("\n🔧 Étape 1 : Reconstruction du monde (seed=42)...")
@@ -64,7 +64,7 @@ print(f"   - Politique tactique : {len(W['pol_tactique']['regions'])} régions")
 print(f"   - Fiches héraldiques : {len(W.get('fiches_heraldique', {}).get('royaumes', []))} royaumes")
 
 # ===========================================================================
-# 3) CONSTRUCTION DU MONDE DYNAMIQUE (v1.7 : rivalités modérées)
+# 3) CONSTRUCTION DU MONDE DYNAMIQUE (v1.8 : rivalités modérées)
 # ===========================================================================
 print(f"\n🏗️  Étape 3 : Construction du monde dynamique...")
 
@@ -79,7 +79,7 @@ print(f"   - Régions : {len(monde['regions'])}")
 print(f"   - Relations : {len(monde['relations'])}")
 print(f"   - Année initiale : {monde['annee']}")
 
-# v1.7 : Vérifier les rivalités structurelles (doivent être modérées)
+# v1.8 : Vérifier les rivalités structurelles (doivent être modérées)
 rivalites = DH.get_rivalites(monde) if hasattr(DH, 'get_rivalites') else []
 nb_paires = len(monde['relations'])
 pct_rivalites = len(rivalites) * 100 / nb_paires if nb_paires > 0 else 0
@@ -91,7 +91,7 @@ if rivalites:
     if len(rivalites) > 3:
         print(f"      ... et {len(rivalites) - 3} autre(s)")
 
-# v1.7 : Validation du taux de rivalités (cible : 5%)
+# v1.8 : Validation du taux de rivalités (cible : 3-8%)
 if 3 <= pct_rivalites <= 8:
     print(f"   ✅ Taux de rivalités modéré : {pct_rivalites:.1f}% (cible : 3-8%)")
     rivalites_moderees = True
@@ -109,7 +109,7 @@ for rid, region in monde["regions"].items():
 print(f"   - Régions valides : {regions_valides}/{len(monde['regions'])}")
 
 # ===========================================================================
-# 4) VALIDATION DE L'ÉTAT INITIAL (NOUVEAU v1.7)
+# 4) VALIDATION DE L'ÉTAT INITIAL
 # ===========================================================================
 print(f"\n📊 Étape 4 : Validation de l'état initial...")
 
@@ -121,7 +121,7 @@ moral_initial_moyen = sum(moraux_initiaux) / len(moraux_initiaux)
 print(f"   - Tension initiale moyenne : {tension_initiale_moyenne*100:.0f}%")
 print(f"   - Moral initial moyen : {moral_initial_moyen*100:.0f}%")
 
-# v1.7 : Validation des valeurs initiales
+# v1.8 : Validation des valeurs initiales
 etat_initial_ok = True
 if 15 <= tension_initiale_moyenne*100 <= 30:
     print(f"   ✅ Tension initiale dans la cible (15-30%)")
@@ -249,7 +249,7 @@ else:
     print(f"   ✅ Aucune erreur de contraction dans la chronique")
 
 # ===========================================================================
-# 8) VALIDATION DES RELATIONS (v1.7 : inclut réconciliation)
+# 8) VALIDATION DES RELATIONS (v1.8 : avec réconciliation)
 # ===========================================================================
 print(f"\n🤝 Étape 8 : Validation des relations entre régions...")
 
@@ -336,7 +336,7 @@ for style in styles:
 print(f"   ✅ Styles narratifs valides : {styles_ok}/{len(styles)}")
 
 # ===========================================================================
-# 11) SAUVEGARDE ET RECHARGEMENT (v1.7 : vérification rivalités)
+# 11) SAUVEGARDE ET RECHARGEMENT (v1.8 : vérification rivalités)
 # ===========================================================================
 print(f"\n💾 Étape 11 : Sauvegarde et rechargement...")
 
@@ -360,12 +360,12 @@ if path_save.exists():
                     nb_textes += 1
         print(f"   ✅ Textes narratifs préservés : {nb_textes}")
         
-        # v1.7 : Vérifier que les rivalités sont préservées
+        # v1.8 : Vérifier que les rivalités sont préservées
         rivalites_chargees = sum(1 for rel in monde_charge["relations"].values() 
                                  if rel["type"] == "rivalite")
         print(f"   ✅ Rivalités préservées : {rivalites_chargees}")
         
-        # v1.7 : Vérifier que la liste rivalites est aussi préservée
+        # v1.8 : Vérifier que la liste rivalites est aussi préservée
         rivalites_list = monde_charge.get("rivalites", [])
         print(f"   ✅ Liste rivalites préservée : {len(rivalites_list)} entrée(s)")
         
@@ -379,9 +379,9 @@ else:
     print(f"   ❌ Échec de la sauvegarde")
 
 # ===========================================================================
-# 12) VALIDATION DE L'ÉQUILIBRE NARRATIF FINAL
+# 12) VALIDATION DE L'ÉQUILIBRE NARRATIF FINAL (v1.8 : stabilité garantie)
 # ===========================================================================
-print(f"\n🎯 Étape 12 : Validation de l'équilibre narratif final...")
+print(f"\n🎯 Étape 12 : Validation de l'équilibre narratif final (v1.8)...")
 
 stats = DH.get_statistiques_monde(monde)
 nb_relations = len(monde["relations"])
@@ -391,7 +391,7 @@ tension_pct = stats['tension_moyenne'] * 100
 
 print(f"   📊 Statistiques finales :")
 print(f"      Population totale : {stats['population_totale']:,}")
-print(f"      Moral moyen : {moral_pct:.0f}% (cible : 55-75%)")
+print(f"      Moral moyen : {moral_pct:.0f}% (cible : 55-80%)")
 print(f"      Richesse totale : {stats['richesse_totale']:,} po")
 print(f"      Tension moyenne : {tension_pct:.0f}% (cible : 15-35%)")
 print(f"      Guerres actives : {stats['nb_guerres']} ({pct_guerres:.1f}%, cible : 5-15%)")
@@ -399,10 +399,11 @@ print(f"      Rivalités : {stats['nb_rivalites']}")
 print(f"      Paix établies : {stats['nb_paix']}")
 print(f"      Alliances : {stats['nb_alliances']}")
 
-# Validation des cibles v1.7
+# Validation des cibles v1.8 (élargies car v1.8 favorise la récupération)
 equilibre_ok = True
 messages_equilibre = []
 
+# Guerres : cible 5-15%
 if 5 <= pct_guerres <= 15:
     messages_equilibre.append(f"✅ % guerres : {pct_guerres:.1f}% (cible 5-15%)")
 elif pct_guerres < 5:
@@ -412,15 +413,17 @@ else:
     messages_equilibre.append(f"⚠️  Trop de guerres : {pct_guerres:.1f}% (cible 5-15%)")
     equilibre_ok = False
 
-if 55 <= moral_pct <= 75:
-    messages_equilibre.append(f"✅ Moral : {moral_pct:.0f}% (cible 55-75%)")
+# Moral : cible 55-80% (élargi car v1.8 favorise la récupération)
+if 55 <= moral_pct <= 80:
+    messages_equilibre.append(f"✅ Moral : {moral_pct:.0f}% (cible 55-80%)")
 elif moral_pct < 55:
-    messages_equilibre.append(f"⚠️  Moral trop bas : {moral_pct:.0f}% (cible 55-75%)")
+    messages_equilibre.append(f"⚠️  Moral trop bas : {moral_pct:.0f}% (cible 55-80%)")
     equilibre_ok = False
 else:
-    messages_equilibre.append(f"⚠️  Moral trop élevé : {moral_pct:.0f}% (cible 55-75%)")
+    messages_equilibre.append(f"⚠️  Moral trop élevé : {moral_pct:.0f}% (cible 55-80%)")
     equilibre_ok = False
 
+# Tension : cible 15-35%
 if 15 <= tension_pct <= 35:
     messages_equilibre.append(f"✅ Tension : {tension_pct:.0f}% (cible 15-35%)")
 elif tension_pct < 15:
@@ -429,6 +432,23 @@ elif tension_pct < 15:
 else:
     messages_equilibre.append(f"⚠️  Tension trop élevée : {tension_pct:.0f}% (cible 15-35%)")
     equilibre_ok = False
+
+# v1.8 : Vérification de la STABILITÉ (pas de cercle vicieux)
+stabilite_ok = True
+if pct_guerres == 100.0:
+    messages_equilibre.append(f"❌ CERCLE VICIEUX DÉTECTÉ : 100% en guerre (bug v1.7 non corrigé)")
+    stabilite_ok = False
+    equilibre_ok = False
+elif moral_pct == 0:
+    messages_equilibre.append(f"❌ EFFONDREMENT DÉTECTÉ : moral à 0% (bug v1.7 non corrigé)")
+    stabilite_ok = False
+    equilibre_ok = False
+elif tension_pct == 100:
+    messages_equilibre.append(f"❌ EFFONDREMENT DÉTECTÉ : tension à 100% (bug v1.7 non corrigé)")
+    stabilite_ok = False
+    equilibre_ok = False
+else:
+    messages_equilibre.append(f"✅ STABILITÉ SYSTÉMIQUE : aucun effondrement détecté")
 
 for msg in messages_equilibre:
     print(f"   {msg}")
@@ -500,22 +520,24 @@ if total_textes_narratifs > 0:
     tests_reussis += 1
     print(f"✅ 11. Textes narratifs : {total_textes_narratifs} générés")
 
-# Test 12 : Équilibre narratif final
+# Test 12 : Équilibre narratif final (v1.8)
 if equilibre_ok:
     tests_reussis += 1
-    print(f"✅ 12. Équilibre narratif : dans les cibles v1.7")
+    print(f"✅ 12. Équilibre narratif : dans les cibles v1.8")
 else:
     print(f"⚠️ 12. Équilibre narratif : hors cibles (à ajuster)")
 
 print(f"\n{'='*70}")
 print(f"✅ Tests réussis : {tests_reussis}/{total_tests}")
 
-if tests_reussis >= 11:
-    print("🎉 TEST GLOBAL : SUCCÈS — Dynamique hexagonale v1.7 validée (stabilité systémique)")
-elif tests_reussis >= 9:
-    print("✅ TEST GLOBAL : RÉUSSITE PARTIELLE — v1.7 fonctionnelle avec ajustements mineurs")
+if tests_reussis == total_tests:
+    print("🎉 TEST GLOBAL : SUCCÈS TOTAL — Dynamique hexagonale v1.8 validée (stabilité garantie)")
+elif tests_reussis >= 10:
+    print("✅ TEST GLOBAL : RÉUSSITE — v1.8 fonctionnelle")
+elif tests_reussis >= 8:
+    print("⚠️  TEST GLOBAL : RÉUSSITE PARTIELLE — v1.8 fonctionnelle avec ajustements mineurs")
 else:
-    print(f"⚠️  TEST GLOBAL : {total_tests - tests_reussis} test(s) à améliorer")
+    print(f"❌ TEST GLOBAL : {total_tests - tests_reussis} test(s) à améliorer")
 
 print("=" * 70)
 
@@ -533,10 +555,20 @@ for ligne in lignes:
             break
 
 # Afficher les paramètres d'équilibre utilisés
-print(f"\n📐 PARAMÈTRES D'ÉQUILIBRE UTILISÉS (v1.7)")
+print(f"\n📐 PARAMÈTRES D'ÉQUILIBRE UTILISÉS (v1.8)")
 print("-" * 70)
 if hasattr(DH, 'PARAMS_EQUILIBRE'):
     for k, v in DH.PARAMS_EQUILIBRE.items():
         print(f"   {k:35s} = {v}")
 
-sys.exit(0 if tests_reussis >= 9 else 1)
+# v1.8 : Résumé des corrections clés
+print(f"\n🔑 CORRECTIONS CLÉS v1.8")
+print("-" * 70)
+print(f"   • fatigue_guerre_tension : INVERSÉ (réduit la tension au lieu de l'augmenter)")
+print(f"   • derive_tension_par_an  : -0.01 (tendance naturelle à l'apaisement)")
+print(f"   • derive_moral_par_an    : +0.01 (récupération naturelle)")
+print(f"   • seuil_guerre           : 0.75 (difficile à déclencher)")
+print(f"   • seuil_paix             : 0.50 (facile à atteindre)")
+print(f"   • prob_evenement_paix    : 0.25 (événements de paix fréquents)")
+
+sys.exit(0 if tests_reussis >= 10 else 1)
