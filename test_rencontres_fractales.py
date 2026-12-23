@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST DES RENCONTRES FRACTALES (v2.3)
+TEST DES RENCONTRES FRACTALES (v2.4)
 =====================================
 Reconstruit un monde (seed=42) et vérifie que les rencontres sont bien
 contextuelles (biome + politique + zones de guerre réalistes).
 
-CORRECTIFS v2.3 :
-  * TAUX_ZONE_GUERRE = 0.15 (15% des frontières en conflit, au lieu de 25%)
-  * RAYON_ZONE_GUERRE = 0 (seuls les hexagones frontaliers exacts, au lieu de rayon=1)
-  * Résultat attendu : ~5-10% de la carte en zone de guerre (conflits localisés)
+CORRECTIFS v2.4 :
+  * MAX_CONFLITS = 3 : maximum 3 guerres simultanées dans le monde
+  * Tri par score de tension décroissant pour sélectionner les conflits les plus probables
   * Vérification du réalisme : alerte si > 20% de la carte est en guerre
+  * Vérification du nombre de conflits : doit être ≤ MAX_CONFLITS
 
 Tests effectués :
   1. Reconstruction du monde avec seed=42
@@ -18,7 +18,7 @@ Tests effectués :
   3. Comparaison des tables de rencontres selon le contexte
   4. Voyage avec rencontres fractales
   5. Cohérence fractale de la politique
-  6. Statistiques des zones de guerre (réalisme v2.3)
+  6. Statistiques des zones de guerre (réalisme v2.4)
 """
 import sys
 import os
@@ -38,7 +38,11 @@ import rencontres_dyn_hex as RH
 # 1) RECONSTRUCTION DU MONDE
 # ===========================================================================
 print("=" * 70)
-print("TEST DES RENCONTRES FRACTALES (v2.3 — Réalisme)")
+print("TEST DES RENCONTRES FRACTALES (v2.4 — Réalisme géopolitique)")
+print("=" * 70)
+print(f"MAX_CONFLITS = {RH.MAX_CONFLITS} (maximum de guerres simultanées)")
+print(f"TAUX_ZONE_GUERRE = {RH.TAUX_ZONE_GUERRE} (seuil de tension minimum)")
+print(f"RAYON_ZONE_GUERRE = {RH.RAYON_ZONE_GUERRE} (rayon d'influence)")
 print("=" * 70)
 
 print("\n🔧 Étape 1 : Reconstruction du monde (seed=42)...")
@@ -76,15 +80,15 @@ print(f"   - Régions : {len(P['dominant_biome'])}")
 print(f"   - Péages (sous-échantillon) : {len(P['peages_list'])}")
 print(f"   - Capitales : {len(P['caps_list'])}")
 
-# Statistiques zones de guerre (v2.3 : réalisme)
+# Statistiques zones de guerre (v2.4 : réalisme géopolitique)
 war_stats = RH.get_war_zones_stats(P)
 print(f"   - ⚔️ Zones de guerre : {war_stats['total_war_cells']} hexagones ({war_stats['pourcentage']:.1f}%)")
 
-# CORRECTIF v2.3 : vérification du réalisme
+# CORRECTIF v2.4 : vérification du réalisme
 pourcentage_guerre = war_stats['pourcentage']
 if pourcentage_guerre > 20:
     print(f"   ⚠️  ATTENTION : {pourcentage_guerre:.1f}% de la carte est en guerre (trop élevé !)")
-    print(f"      → Vérifiez TAUX_ZONE_GUERRE et RAYON_ZONE_GUERRE dans rencontres_dyn_hex.py")
+    print(f"      → Vérifiez TAUX_ZONE_GUERRE, RAYON_ZONE_GUERRE et MAX_CONFLITS dans rencontres_dyn_hex.py")
 elif pourcentage_guerre > 0:
     print(f"   ✅ Réalisme : {pourcentage_guerre:.1f}% de la carte en guerre (conflits localisés)")
 else:
@@ -92,14 +96,14 @@ else:
 
 regions_guerre = RH.get_regions_en_guerre(P)
 if regions_guerre:
-    print(f"   - Conflits actifs : {len(regions_guerre)} paire(s)")
+    print(f"   - Conflits actifs : {len(regions_guerre)} paire(s) (max {RH.MAX_CONFLITS})")
     for r1, r2, n1, n2 in regions_guerre:
         print(f"     ⚔️  {n1} ↔ {n2}")
 else:
     print(f"   - Aucun conflit actif (seed={W['seed']})")
 
 # ===========================================================================
-# 4) TEST DES CONTEXTES LOCAUX (v2.3 : 5 contextes)
+# 4) TEST DES CONTEXTES LOCAUX (v2.4 : 5 contextes)
 # ===========================================================================
 print(f"\n🎯 Étape 4 : Test des contextes locaux...")
 
@@ -136,7 +140,7 @@ for ctx, count in contextes_count.items():
         emoji = "🗺️"
     print(f"     {emoji} {ctx:25s} : {count:3d} hexagones ({count*100/total:.1f}%)")
 
-# CORRECTIF v2.3 : vérification de l'équilibre
+# CORRECTIF v2.4 : vérification de l'équilibre
 print(f"\n   📊 Analyse d'équilibre :")
 if contextes_count["interieur_royaume"] > total * 0.3:
     print(f"   ✅ Intérieur de royaume dominant ({contextes_count['interieur_royaume']*100/total:.1f}%)")
@@ -149,6 +153,12 @@ elif contextes_count["zone_guerre"] > total * 0.15:
     print(f"   ⚠️  Zones de guerre trop étendues ({contextes_count['zone_guerre']*100/total:.1f}%)")
 else:
     print(f"   ℹ️  Aucune zone de guerre pour ce seed")
+
+# CORRECTIF v2.4 : vérification du nombre de conflits
+if len(regions_guerre) <= RH.MAX_CONFLITS:
+    print(f"   ✅ Nombre de conflits respecté ({len(regions_guerre)} ≤ {RH.MAX_CONFLITS})")
+else:
+    print(f"   ⚠️  Trop de conflits ({len(regions_guerre)} > {RH.MAX_CONFLITS})")
 
 # Chercher des représentants de chaque contexte
 hex_capitale = None
@@ -197,7 +207,7 @@ for nom, pos in test_points:
         print(f"{nom:<22} ❌ Non trouvé")
 
 # ===========================================================================
-# 5) COMPARAISON DES TABLES SELON LE CONTEXTE (v2.3)
+# 5) COMPARAISON DES TABLES SELON LE CONTEXTE (v2.4)
 # ===========================================================================
 print(f"\n📈 Étape 5 : Comparaison des tables selon le contexte...")
 
@@ -369,19 +379,26 @@ if coherence_ok:
 else:
     print(f"❌ Cohérence fractale : violations détectées")
 
-# CORRECTIF v2.3 : vérification du réalisme des zones de guerre
+# CORRECTIF v2.4 : vérification du réalisme des zones de guerre
 realisme_ok = pourcentage_guerre <= 20 or pourcentage_guerre == 0
 if realisme_ok:
     print(f"✅ Réalisme zones de guerre : {pourcentage_guerre:.1f}% (≤ 20%)")
 else:
     print(f"⚠️  Réalisme zones de guerre : {pourcentage_guerre:.1f}% (> 20%, trop élevé)")
 
+# CORRECTIF v2.4 : vérification du nombre de conflits
+conflits_ok = len(regions_guerre) <= RH.MAX_CONFLITS
+if conflits_ok:
+    print(f"✅ Nombre de conflits : {len(regions_guerre)} (≤ {RH.MAX_CONFLITS})")
+else:
+    print(f"⚠️  Nombre de conflits : {len(regions_guerre)} (> {RH.MAX_CONFLITS}, trop élevé)")
+
 # Critère de succès global
 print(f"\n" + "=" * 70)
 succes = (nb_contextes_ok >= 3 and tables_differentes and len(journal) > 0 
-          and coherence_ok and realisme_ok)
+          and coherence_ok and realisme_ok and conflits_ok)
 if succes:
-    print("🎉 TEST GLOBAL : SUCCÈS — Rencontres fractales v2.3 validées (réalistes)")
+    print("🎉 TEST GLOBAL : SUCCÈS — Rencontres fractales v2.4 validées (réalisme géopolitique)")
 else:
     print("⚠️  TEST GLOBAL : À AMÉLIORER")
 print("=" * 70)
