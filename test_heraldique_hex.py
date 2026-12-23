@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST DES FICHES HÉRALDIQUES (v1.0)
+TEST DES FICHES HÉRALDIQUES (v1.2)
 ===================================
 Valide la génération et la cohérence des fiches héraldiques hiérarchiques.
+Compatible avec heraldique_hex.py v1.2 (contractions "de le" → "du", "de les" → "des").
 
 Tests effectués :
   1. Reconstruction du monde avec seed=42
   2. Validation de la structure des fiches (4 niveaux)
-  3. Validation linguistique (élisions, articles, tirets)
+  3. Validation linguistique (élisions, articles, tirets, contractions)
   4. Validation de la cohérence fractale (héritage parent→enfant)
   5. Validation des devises selon le contexte
   6. Génération de la feuille de blasons
   7. Statistiques complètes
+  8. Test des contractions "de le" → "du" et "de les" → "des"
 """
 import sys
 import os
@@ -30,7 +32,7 @@ import heraldique_hex as HH
 # 1) RECONSTRUCTION DU MONDE
 # ===========================================================================
 print("=" * 70)
-print("TEST DES FICHES HÉRALDIQUES (v1.0)")
+print("TEST DES FICHES HÉRALDIQUES (v1.2 — avec contractions)")
 print("=" * 70)
 
 print("\n🔧 Étape 1 : Reconstruction du monde (seed=42)...")
@@ -114,7 +116,7 @@ for i, baronnie in enumerate(fiches.get("baronnies", [])):
 print(f"   {'✅' if baronnies_ok > 0 else '❌'} Baronnie : {baronnies_ok}/{len(fiches.get('baronnies', []))} valides")
 
 # ===========================================================================
-# 4) VALIDATION LINGUISTIQUE
+# 4) VALIDATION LINGUISTIQUE (v1.2 : inclut les contractions)
 # ===========================================================================
 print(f"\n🔤 Étape 4 : Validation linguistique...")
 
@@ -147,11 +149,25 @@ def valider_tirets(texte):
         erreurs.append("Double tiret détecté")
     return erreurs
 
+def valider_contractions(texte):
+    """
+    CORRECTIF v1.2 : Vérifie les contractions "de le" → "du" et "de les" → "des".
+    """
+    erreurs = []
+    # "de le " (avec espace après) devrait être "du "
+    if " de le " in texte:
+        erreurs.append(f"' de le ' devrait être ' du ' dans : {texte}")
+    # "de les " devrait être "des "
+    if " de les " in texte:
+        erreurs.append(f"' de les ' devrait être ' des ' dans : {texte}")
+    return erreurs
+
 # Valider le continent
 erreurs_continent = []
 erreurs_continent.extend(valider_elisions(continent.get("blason", {}).get("description", "")))
 erreurs_continent.extend(valider_articles(continent.get("titre", {}).get("titre_complet", "")))
 erreurs_continent.extend(valider_tirets(continent.get("nom", "")))
+erreurs_continent.extend(valider_contractions(continent.get("titre", {}).get("titre_complet", "")))
 
 if erreurs_continent:
     print(f"   ❌ Continent : {', '.join(erreurs_continent)}")
@@ -164,6 +180,7 @@ for royaume in fiches.get("royaumes", []):
     erreurs_royaumes.extend(valider_elisions(royaume.get("blason", {}).get("description", "")))
     erreurs_royaumes.extend(valider_articles(royaume.get("titre", {}).get("titre_complet", "")))
     erreurs_royaumes.extend(valider_tirets(royaume.get("nom", "")))
+    erreurs_royaumes.extend(valider_contractions(royaume.get("titre", {}).get("titre_complet", "")))
 
 if erreurs_royaumes:
     print(f"   ❌ Royaumes : {len(erreurs_royaumes)} erreur(s) linguistique(s)")
@@ -178,6 +195,7 @@ for duche in fiches.get("duches", []):
     erreurs_duches.extend(valider_elisions(duche.get("blason", {}).get("description", "")))
     erreurs_duches.extend(valider_articles(duche.get("titre", {}).get("titre_complet", "")))
     erreurs_duches.extend(valider_tirets(duche.get("nom", "")))
+    erreurs_duches.extend(valider_contractions(duche.get("titre", {}).get("titre_complet", "")))
 
 if erreurs_duches:
     print(f"   ❌ Duchés : {len(erreurs_duches)} erreur(s) linguistique(s)")
@@ -192,6 +210,7 @@ for baronnie in fiches.get("baronnies", []):
     erreurs_baronnies.extend(valider_elisions(baronnie.get("blason", {}).get("description", "")))
     erreurs_baronnies.extend(valider_articles(baronnie.get("titre", {}).get("titre_complet", "")))
     erreurs_baronnies.extend(valider_tirets(baronnie.get("nom", "")))
+    erreurs_baronnies.extend(valider_contractions(baronnie.get("titre", {}).get("titre_complet", "")))
 
 if erreurs_baronnies:
     print(f"   ❌ Baronnie : {len(erreurs_baronnies)} erreur(s) linguistique(s)")
@@ -205,18 +224,15 @@ else:
 # ===========================================================================
 print(f"\n🔗 Étape 5 : Validation de la cohérence fractale...")
 
-# Vérifier que les enfants héritent d'éléments du parent
 def verifier_heritage_blason(parent_blason, enfant_blason):
     """Vérifie que l'enfant partage au moins un élément avec le parent."""
     if not parent_blason or not enfant_blason:
         return True, "Pas de parent"
     
-    # Vérifier les couleurs
     couleurs_parent = set(c[0] for c in parent_blason.get("couleurs", []))
     couleurs_enfant = set(c[0] for c in enfant_blason.get("couleurs", []))
     couleurs_communes = couleurs_parent & couleurs_enfant
     
-    # Vérifier les figures
     figures_parent = set(parent_blason.get("figures", []))
     figures_enfant = set(enfant_blason.get("figures", []))
     figures_communes = figures_parent & figures_enfant
@@ -226,7 +242,6 @@ def verifier_heritage_blason(parent_blason, enfant_blason):
     else:
         return False, "Aucun héritage détecté"
 
-# Vérifier l'héritage continent → royaumes
 heritage_ok = 0
 for royaume in fiches.get("royaumes", []):
     ok, msg = verifier_heritage_blason(continent.get("blason"), royaume.get("blason"))
@@ -235,10 +250,8 @@ for royaume in fiches.get("royaumes", []):
 
 print(f"   {'✅' if heritage_ok > 0 else '⚠️'} Continent → Royaumes : {heritage_ok}/{len(fiches.get('royaumes', []))} avec héritage")
 
-# Vérifier l'héritage royaumes → duchés
 heritage_duches = 0
 for duche in fiches.get("duches", []):
-    # Trouver le royaume parent (simplifié : prendre le premier)
     if fiches.get("royaumes"):
         parent = fiches["royaumes"][0]
         ok, msg = verifier_heritage_blason(parent.get("blason"), duche.get("blason"))
@@ -257,14 +270,12 @@ def valider_devise_contexte(devise, contexte):
     if not devise or not contexte:
         return True, "Pas de devise/contexte"
     
-    # Vérifier que la devise existe dans le catalogue du contexte
     devises_valides = HH.DEVISES_PAR_CONTEXTE.get(contexte, [])
     if devise in devises_valides:
         return True, "Devise valide"
     else:
         return False, f"Devise non trouvée dans le contexte '{contexte}'"
 
-# Valider les devises des royaumes
 devises_ok = 0
 for royaume in fiches.get("royaumes", []):
     ok, msg = valider_devise_contexte(royaume.get("devise"), royaume.get("contexte"))
@@ -274,9 +285,39 @@ for royaume in fiches.get("royaumes", []):
 print(f"   {'✅' if devises_ok > 0 else '❌'} Royaumes : {devises_ok}/{len(fiches.get('royaumes', []))} devises valides")
 
 # ===========================================================================
-# 7) GÉNÉRATION DE LA FEUILLE DE BLASONS
+# 7) TEST DES CONTRACTIONS (NOUVEAU v1.2)
 # ===========================================================================
-print(f"\n📄 Étape 7 : Génération de la feuille de blasons...")
+print(f"\n🔍 Étape 7 : Test des contractions 'de le' → 'du' et 'de les' → 'des'...")
+
+tests_contractions = [
+    ("duche", "le Val de Fer", "Duché du Val de Fer"),
+    ("duche", "les Champs d'Argent", "Duché des Champs d'Argent"),
+    ("duche", "la Rivière d'Or", "Duché de la Rivière d'Or"),
+    ("duche", "l'Aiguille de Fer", "Duché de l'Aiguille de Fer"),
+    ("baronnie", "le Mont-Saint", "Baronnie du Mont-Saint"),
+    ("baronnie", "les Vaux", "Baronnie des Vaux"),
+]
+
+contractions_ok = 0
+contractions_total = len(tests_contractions)
+
+for niveau, nom, attendu in tests_contractions:
+    titre = HH.generer_titre_complet(niveau, nom)
+    titre_complet = titre["titre_complet"]
+    
+    # Vérifier qu'il n'y a pas de " de le " ou " de les "
+    if " de le " in titre_complet or " de les " in titre_complet:
+        print(f"   ❌ {titre_complet} (contraction manquante, attendu : {attendu})")
+    else:
+        print(f"   ✅ {titre_complet}")
+        contractions_ok += 1
+
+print(f"\n   Contractions valides : {contractions_ok}/{contractions_total}")
+
+# ===========================================================================
+# 8) GÉNÉRATION DE LA FEUILLE DE BLASONS
+# ===========================================================================
+print(f"\n📄 Étape 8 : Génération de la feuille de blasons...")
 
 path_feuille = S.get_feuille_blasons(wid, 0)
 
@@ -284,7 +325,6 @@ if path_feuille and path_feuille.exists():
     print(f"   ✅ Feuille générée : {path_feuille}")
     print(f"   Taille : {path_feuille.stat().st_size} octets")
     
-    # Afficher un extrait
     contenu = path_feuille.read_text(encoding="utf-8")
     print(f"\n   Extrait :")
     for ligne in contenu.split("\n")[:15]:
@@ -293,9 +333,9 @@ else:
     print(f"   ❌ Échec de la génération de la feuille")
 
 # ===========================================================================
-# 8) STATISTIQUES COMPLÈTES
+# 9) STATISTIQUES COMPLÈTES
 # ===========================================================================
-print(f"\n📊 Étape 8 : Statistiques complètes...")
+print(f"\n📊 Étape 9 : Statistiques complètes...")
 
 stats = S.get_statistiques_heraldique(wid, 0)
 
@@ -304,7 +344,6 @@ print(f"   Royaumes : {stats.get('royaumes_count', 0)}")
 print(f"   Duchés : {stats.get('duches_count', 0)}")
 print(f"   Baronnie : {stats.get('baronnies_count', 0)}")
 
-# Statistiques des biomes
 biomes_royaumes = {}
 for royaume in fiches.get("royaumes", []):
     biome = royaume.get("biome", "???")
@@ -314,7 +353,6 @@ print(f"\n   Répartition des biomes (royaumes) :")
 for biome, count in sorted(biomes_royaumes.items(), key=lambda x: -x[1]):
     print(f"     {biome:5s} : {count} royaume(s)")
 
-# Statistiques des contextes
 contextes_royaumes = {}
 for royaume in fiches.get("royaumes", []):
     contexte = royaume.get("contexte", "???")
@@ -325,14 +363,13 @@ for contexte, count in sorted(contextes_royaumes.items(), key=lambda x: -x[1]):
     print(f"     {contexte:25s} : {count} royaume(s)")
 
 # ===========================================================================
-# 9) RÉSUMÉ
+# 10) RÉSUMÉ
 # ===========================================================================
 print(f"\n" + "=" * 70)
 print("RÉSUMÉ DU TEST")
 print("=" * 70)
 
-# Calculer le score global
-total_tests = 8
+total_tests = 9
 tests_reussis = 0
 
 # Test 1 : Structure
@@ -367,13 +404,17 @@ if heritage_duches > 0:
 if fiches.get("continent") and fiches.get("royaumes"):
     tests_reussis += 1
 
+# Test 9 : Contractions (NOUVEAU v1.2)
+if contractions_ok == contractions_total:
+    tests_reussis += 1
+
 print(f"\n✅ Tests réussis : {tests_reussis}/{total_tests}")
 
 if tests_reussis == total_tests:
-    print("🎉 TEST GLOBAL : SUCCÈS — Fiches héraldiques validées")
+    print("🎉 TEST GLOBAL : SUCCÈS — Fiches héraldiques v1.2 validées (contractions OK)")
 else:
     print(f"⚠️  TEST GLOBAL : {total_tests - tests_reussis} test(s) à améliorer")
 
 print("=" * 70)
 
-sys.exit(0 if tests_reussis >= 6 else 1)
+sys.exit(0 if tests_reussis >= 7 else 1)
