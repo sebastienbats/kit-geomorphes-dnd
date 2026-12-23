@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.7 (POLITIQUE HIÉRARCHIQUE FRACTALE)
-=============================================================================
+Couche service du Kit Géomorphes Web — v2.7.1 (POLITIQUE HIÉRARCHIQUE FRACTALE)
+===============================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -24,12 +24,14 @@ ARCHITECTURE :
     - rencontres_dyn_hex : tables régionales + voyages hex
     - interieur_hex : pont hex→carré pour intérieurs
 
-CORRECTIFS v2.7 :
+CORRECTIFS v2.7.1 :
+  * FIX _save_politique() : accès correct aux clés dict des péages
+    (p["pair"][0] au lieu de p[0])
+  * FIX monde_hex.json legacy : même correction dans _build_continent()
   * Nouveau module : politique_hex.py (Voronoï hiérarchique)
   * _upsample_realm() : projection nearest-neighbor parent→enfant
   * _build_continent() : 4 niveaux de politique avec contraintes
   * load_world() : charge les 4 politiques (continent/royaume/duche/tactique)
-  * _save_politique() : helper de sérialisation
   * Rétrocompatibilité : monde_hex.json conservé (politique tactique legacy)
   * Gestion robuste des chemins d'import (ROOT = parent de server/)
 """
@@ -237,7 +239,7 @@ def _save_grid_hex(path, grid):
     json.dump(data, open(path, "w"))
 
 # ===========================================================================
-# 5) HELPERS POLITIQUE HIÉRARCHIQUE (v2.7)
+# 5) HELPERS POLITIQUE HIÉRARCHIQUE (v2.7.1)
 # ===========================================================================
 def _upsample_realm(parent_realm, pw, ph, cw, ch):
     """
@@ -257,13 +259,23 @@ def _upsample_realm(parent_realm, pw, ph, cw, ch):
     return child_realm
 
 def _save_politique(path, pol, bords, peages):
-    """Sérialise et sauvegarde une politique hexagonale."""
+    """
+    Sérialise et sauvegarde une politique hexagonale.
+    CORRECTIF v2.7.1 : accès correct aux clés dict des péages
+    (p["pair"][0] au lieu de p[0]).
+    """
     data = {
         "realm": pol["realm"],
         "caps": pol["caps"],
         "regions": pol["regions"],
         "bords": [list(b) for b in bords],
-        "peages": [{"pair": [list(p[0]), list(p[1])], "regions": list(p["regions"])} for p in peages],
+        "peages": [
+            {
+                "pair": [list(p["pair"][0]), list(p["pair"][1])],
+                "regions": list(p["regions"]),
+            }
+            for p in peages
+        ],
     }
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -418,12 +430,19 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     job.pct = 92
 
     # Legacy : monde_hex.json (pour rétrocompatibilité)
+    # CORRECTIF v2.7.1 : même correction d'accès aux clés dict
     json.dump({
         "realm": pol_tactique["realm"],
         "caps": pol_tactique["caps"],
         "royaumes": pol_tactique["regions"],
         "bords": [list(b) for b in bords_tactique],
-        "peages": [{"pair": [list(p[0]), list(p[1])], "royaumes": list(p["regions"])} for p in peages_tactique],
+        "peages": [
+            {
+                "pair": [list(p["pair"][0]), list(p["pair"][1])],
+                "royaumes": list(p["regions"]),
+            }
+            for p in peages_tactique
+        ],
     }, open(cb / "monde_hex.json", "w"))
     
     # Fiches
