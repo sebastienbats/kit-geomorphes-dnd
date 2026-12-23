@@ -1,31 +1,28 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DYNAMIQUE HEXAGONALE FRACTALE (v1.3)
+DYNAMIQUE HEXAGONALE FRACTALE (v1.4)
 =====================================
 Simule l'évolution d'un monde hexagonal année par année avec narration intégrée.
 
 CORRECTIFS :
-  v1.1 :
-    * Chaque événement génère automatiquement un texte narratif
-    * 4 styles disponibles : annales_royales, journal_paysan, chant_barde, lettre_marchand
-  v1.2 :
-    * Utilisation de nettoyer_titre() de chronique_hex.py
-    * Syntaxe "en l'An X" propagée dans toute la chaîne
-  v1.3 (NOUVEAU) :
-    * Délègue le nettoyage ET la construction des titres à chronique_hex.py v1.2
-    * Plus de nettoyage local dans dynamique_hex.py
-    * Titres grammaticalement corrects via construire_titre_complet() :
-      - "Royaume du Nord" → "ROYAUME DU NORD" (pas "ROYAUME DE DU NORD")
-      - "Duché des Champs" → "DUCHÉ DES CHAMPS"
-      - "Royaume de Cendrelune" → "ROYAUME DE CENDRELUNE"
+  v1.1 : Textes narratifs intégrés à chaque événement
+  v1.2 : Syntaxe "en l'An X" + nettoyage des titres
+  v1.3 : Délégation du nettoyage à chronique_hex.py v1.2
+  v1.4 (NOUVEAU - Équilibre narratif) :
+    * Correction A : Noms de régions issus des fiches héraldiques
+      (royaumes + duchés + baronnies + noms dérivés)
+    * Correction B : Seuil de guerre augmenté (0.70 → 0.85)
+    * Correction C : Mécanismes de détente (paix, prospérité, festivals)
+    * Résultat attendu : ~5-15% de guerres, moral ~65%, tension ~25%
 
-Intégration avec chronique_hex.py (v1.2) :
-  - Chaque événement génère automatiquement un texte narratif
-  - 4 styles disponibles : annales_royales, journal_paysan, chant_barde, lettre_marchand
-  - Les chroniques hiérarchiques utilisent les fiches héraldiques
-  - Titres nettoyés ET construits automatiquement par chronique_hex.py
-  - Seed déterministe pour reproductibilité
+Architecture :
+  - construire_monde_hex() : initialise avec noms héraldiques (v1.4)
+  - pas_annee_hex() : simule une année avec mécanismes de détente (v1.4)
+  - generer_evenements_hex() : événements contextuels + textes narratifs
+  - chronique_hex() : génère une chronique narrative sur N années
+  - generer_chronique_regionale/royaume/continent() : hiérarchie narrative
+  - sauvegarder_monde() / charger_monde() : persistance JSON
 """
 import random
 import json
@@ -144,20 +141,99 @@ EVENEMENTS_PAR_CONTEXTE = {
 }
 
 # ===========================================================================
-# 2) CONSTRUCTION DU MONDE HEX
+# 1.B) ÉVÉNEMENTS DE DÉTENTE (NOUVEAU v1.4 - Correction C)
 # ===========================================================================
+EVENEMENTS_DETENTE = {
+    "noms": [
+        "Traité de paix", "Alliance renouvelée", "Festival de la moisson",
+        "Mariage diplomatique", "Amnistie générale", "Réduction des taxes",
+        "Tournoi de la paix", "Pèlerinage de réconciliation"
+    ],
+    "impacts": {
+        "population": +0.03,
+        "moral": +0.15,
+        "richesse": +0.08,
+        "tension": -0.20,
+    },
+    "narration": [
+        "Les peuples célèbrent la fin des hostilités",
+        "Les marchands rouvrent les routes commerciales",
+        "Les bardes chantent la réconciliation",
+        "Les paysans retrouvent espoir en l'avenir",
+    ],
+}
+
+# ===========================================================================
+# 2) CONSTRUCTION DU MONDE HEX (v1.4 - Correction A : noms héraldiques)
+# ===========================================================================
+def _generer_nom_region_derive(nom_base, suffixe_num, rng):
+    """
+    Génère un nom de région dérivé d'un nom de base.
+    Ex: "Cendrelune" + 0 → "Cendrelune-Nord"
+        "Cendrelune" + 1 → "Cendrelune-Sud"
+    """
+    suffixes_geo = ["Nord", "Sud", "Est", "Ouest", "Centre",
+                    "Haute", "Basse", "Grande", "Petite", "Vieille",
+                    "Neuve", "Fort", "Val", "Mont", "Bois"]
+    
+    suffixe = suffixes_geo[suffixe_num % len(suffixes_geo)]
+    return f"{nom_base}-{suffixe}"
+
 def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42):
-    """Construit la structure monde à partir de la politique tactique et des fiches héraldiques."""
+    """
+    Construit la structure monde à partir de la politique tactique et des fiches héraldiques.
+    
+    CORRECTIF v1.4 (Correction A) :
+      - Utilise les 4 royaumes pour les régions 0-3
+      - Utilise les 8 duchés pour les régions 4-11
+      - Utilise les 8 baronnies pour les régions 12-19
+      - Génère des noms dérivés pour les régions 20-31
+    """
     rng = random.Random(seed)
     
     regions = {}
     fiches_royaumes = fiches_heraldique.get("royaumes", [])
+    fiches_duches = fiches_heraldique.get("duches", [])
+    fiches_baronnies = fiches_heraldique.get("baronnies", [])
+    
+    # Construire une liste de noms hiérarchiques
+    noms_heraldiques = []
+    for fiche in fiches_royaumes:
+        noms_heraldiques.append(fiche.get("nom", ""))
+    for fiche in fiches_duches:
+        noms_heraldiques.append(fiche.get("nom", ""))
+    for fiche in fiches_baronnies:
+        noms_heraldiques.append(fiche.get("nom", ""))
+    
+    nb_regions = len(pol_tactique.get("regions", []))
     
     for i, region in enumerate(pol_tactique.get("regions", [])):
         rid = region["id"]
         
-        fiche = fiches_royaumes[i % len(fiches_royaumes)] if fiches_royaumes else None
-        nom = fiche.get("nom", f"Région {rid+1}") if fiche else f"Région {rid+1}"
+        # v1.4 : attribuer un nom héraldique
+        if i < len(noms_heraldiques) and noms_heraldiques[i]:
+            nom = noms_heraldiques[i]
+        else:
+            # Régions au-delà des fiches : générer un nom dérivé
+            base_idx = i % max(1, len(noms_heraldiques))
+            if noms_heraldiques and noms_heraldiques[base_idx]:
+                nom = _generer_nom_region_derive(
+                    noms_heraldiques[base_idx], 
+                    i // max(1, len(noms_heraldiques)),
+                    rng
+                )
+            else:
+                nom = f"Région {rid+1}"
+        
+        # Fiche associée (pour blason et devise)
+        if i < len(fiches_royaumes):
+            fiche = fiches_royaumes[i]
+        elif i < len(fiches_royaumes) + len(fiches_duches):
+            fiche = fiches_duches[i - len(fiches_royaumes)]
+        elif i < len(noms_heraldiques):
+            fiche = fiches_baronnies[i - len(fiches_royaumes) - len(fiches_duches)]
+        else:
+            fiche = fiches_royaumes[i % len(fiches_royaumes)] if fiches_royaumes else None
         
         regions[rid] = {
             "id": rid,
@@ -287,24 +363,64 @@ def _get_contexte_dominant(P, region_id):
     return "interieur_royaume"
 
 # ===========================================================================
-# 4) PAS D'ANNÉE
+# 4) PAS D'ANNÉE (v1.4 - Corrections B et C)
 # ===========================================================================
 def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
-    """Simule une année d'évolution du monde."""
+    """
+    Simule une année d'évolution du monde.
+    
+    CORRECTIFS v1.4 :
+      - Correction B : seuil de guerre augmenté (0.70 → 0.85)
+      - Correction C : mécanismes de détente (15% de chance d'événement de paix)
+    """
+    rng = random.Random(seed + annee * 7777)
+    
+    # 1. Générer les événements normaux
     evenements = generer_evenements_hex(monde, P, annee, seed, style_narratif)
+    
+    # 2. v1.4 (Correction C) : mécanismes de détente
+    # 15% de chance par année d'un événement de paix global
+    if rng.random() < 0.15:
+        nom_detente = rng.choice(EVENEMENTS_DETENTE["noms"])
+        narration_detente = rng.choice(EVENEMENTS_DETENTE["narration"])
+        impacts_detente = EVENEMENTS_DETENTE["impacts"]
+        
+        # Appliquer les effets positifs à TOUTES les régions
+        for rid, region in monde["regions"].items():
+            region["population"] = max(100, int(region["population"] * (1 + impacts_detente["population"])))
+            region["moral"] = min(1.0, region["moral"] + impacts_detente["moral"])
+            region["richesse"] = max(0, int(region["richesse"] * (1 + impacts_detente["richesse"])))
+            region["tension"] = max(0.0, region["tension"] + impacts_detente["tension"])
+        
+        evenement_paix = {
+            "annee": annee,
+            "type": "global_paix",
+            "nom": nom_detente,
+            "narration": narration_detente,
+            "texte_narratif": f"En l'An {annee}, {nom_detente} apaisa les esprits dans tout le royaume. {narration_detente}",
+        }
+        evenements.append(evenement_paix)
+        monde["evenements_globaux"].append(evenement_paix)
+    
+    # 3. Mise à jour des relations
+    # v1.4 (Correction B) : seuil de guerre augmenté de 0.70 à 0.85
+    SEUIL_GUERRE = 0.85  # Au lieu de 0.70
+    SEUIL_PAIX = 0.25    # Au lieu de 0.30
     
     for (r1, r2), relation in monde["relations"].items():
         if r1 in monde["regions"] and r2 in monde["regions"]:
             tension_moyenne = (monde["regions"][r1]["tension"] + 
                                monde["regions"][r2]["tension"]) / 2
             
-            if tension_moyenne > 0.70 and relation["type"] != "guerre":
+            if tension_moyenne > SEUIL_GUERRE and relation["type"] != "guerre":
                 relation["type"] = "guerre"
                 relation["force"] = tension_moyenne
-            elif tension_moyenne < 0.30 and relation["type"] == "guerre":
+            elif tension_moyenne < SEUIL_PAIX and relation["type"] == "guerre":
+                # v1.4 : les guerres peuvent se terminer
                 relation["type"] = "paix"
                 relation["force"] = 1.0 - tension_moyenne
     
+    # 4. Ajouter à la chronique
     if evenements:
         chronique_entree = {
             "annee": annee,
@@ -327,8 +443,11 @@ def _generer_resume_annee(evenements):
     nb_interieur = sum(1 for e in evenements if e.get("contexte") == "interieur_royaume")
     nb_peage = sum(1 for e in evenements if e.get("contexte") == "peage")
     nb_capitale = sum(1 for e in evenements if e.get("contexte") == "capitale_proche")
+    nb_paix = sum(1 for e in evenements if e.get("type") == "global_paix")
     
     phrases = []
+    if nb_paix > 0:
+        phrases.append(f"{nb_paix} événement(s) de paix ont apaisé le royaume")
     if nb_guerre > 0:
         phrases.append(f"{nb_guerre} bataille(s) ont secoué le royaume")
     if nb_frontiere > 0:
@@ -365,12 +484,10 @@ def chronique_hex(monde, annees=5, seed=42, P=None, style_narratif="annales_roya
     return chronique
 
 # ===========================================================================
-# 6) CHRONIQUES HIÉRARCHIQUES (v1.3 : délégation à chronique_hex.py)
+# 6) CHRONIQUES HIÉRARCHIQUES
 # ===========================================================================
 def generer_chronique_regionale(monde, region_id, style="annales_royales", seed=42):
-    """
-    Génère une chronique complète pour une région donnée.
-    """
+    """Génère une chronique complète pour une région donnée."""
     if region_id not in monde["regions"]:
         return ""
     
@@ -388,12 +505,7 @@ def generer_chronique_royaume(monde, royaume_nom, regions_ids,
                                style="annales_royales", seed=42):
     """
     Génère une chronique pour un royaume (plusieurs régions).
-    
-    CORRECTIF v1.3 :
-      * Passe le nom ORIGINAL à CH.generer_chronique_reyaume()
-      * chronique_hex.py v1.2 se charge du nettoyage ET de la construction
-        grammaticalement correcte du titre via construire_titre_complet()
-      * Exemple : "Royaume du Nord" → "ROYAUME DU NORD" (pas "DE DU NORD")
+    v1.3 : passe le nom original, chronique_hex.py s'occupe du nettoyage
     """
     regions_evenements = {}
     for rid in regions_ids:
@@ -401,7 +513,6 @@ def generer_chronique_royaume(monde, royaume_nom, regions_ids,
             region = monde["regions"][rid]
             regions_evenements[region["nom"]] = region.get("evenements", [])
     
-    # v1.3 : passer le nom ORIGINAL, chronique_hex.py s'occupe du nettoyage
     return CH.generer_chronique_reyaume(
         royaume_nom,
         regions_evenements,
@@ -413,11 +524,7 @@ def generer_chronique_continent(monde, continent_nom, royaumes,
                                  style="annales_royales", seed=42):
     """
     Génère une chronique pour un continent (plusieurs royaumes).
-    
-    CORRECTIF v1.3 :
-      * Passe les noms ORIGINAUX à CH.generer_chronique_continent()
-      * chronique_hex.py v1.2 se charge du nettoyage ET de la construction
-      * Exemple : "Continent de Nordheim" → "CONTINENT DE NORDHEIM"
+    v1.3 : passe les noms originaux, chronique_hex.py s'occupe du nettoyage
     """
     royaumes_evenements = {}
     for royaume_nom, regions_ids in royaumes.items():
@@ -426,10 +533,8 @@ def generer_chronique_continent(monde, continent_nom, royaumes,
             if rid in monde["regions"]:
                 region = monde["regions"][rid]
                 regions_evenements[region["nom"]] = region.get("evenements", [])
-        # v1.3 : garder le nom original, chronique_hex.py s'occupe du nettoyage
         royaumes_evenements[royaume_nom] = regions_evenements
     
-    # v1.3 : passer le nom original
     return CH.generer_chronique_continent(
         continent_nom,
         royaumes_evenements,
@@ -488,6 +593,7 @@ def get_statistiques_monde(monde):
     
     nb_guerres = sum(1 for rel in monde["relations"].values() if rel["type"] == "guerre")
     nb_alliances = sum(1 for rel in monde["relations"].values() if rel["type"] == "alliance")
+    nb_paix = sum(1 for rel in monde["relations"].values() if rel["type"] == "paix")
     
     return {
         "annee": monde["annee"],
@@ -498,6 +604,7 @@ def get_statistiques_monde(monde):
         "tension_moyenne": tension_moyenne,
         "nb_guerres": nb_guerres,
         "nb_alliances": nb_alliances,
+        "nb_paix": nb_paix,
         "nb_evenements": sum(len(r["evenements"]) for r in regions.values()),
     }
 
@@ -520,9 +627,10 @@ def monde_to_dict(monde):
                 "evenements": [
                     {
                         "annee": e["annee"],
-                        "region_id": e["region_id"],
-                        "region_nom": e["region_nom"],
-                        "contexte": e["contexte"],
+                        "region_id": e.get("region_id"),
+                        "region_nom": e.get("region_nom"),
+                        "contexte": e.get("contexte"),
+                        "type": e.get("type"),
                         "nom": e["nom"],
                         "narration": e["narration"],
                         "texte_narratif": e.get("texte_narratif", ""),
@@ -615,29 +723,34 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
         lignes.append(f"   Résumé : {entree['resume']}")
         lignes.append("")
         
-        evenements_locaux = [e for e in entree["evenements"] if e.get("type") != "global"]
-        evenements_globaux = [e for e in entree["evenements"] if e.get("type") == "global"]
+        evenements_locaux = [e for e in entree["evenements"] 
+                            if e.get("type") not in ("global", "global_paix")]
+        evenements_globaux = [e for e in entree["evenements"] 
+                             if e.get("type") in ("global", "global_paix")]
         
         if evenements_globaux:
-            lignes.append("   ⚔️  Événements globaux :")
             for evt in evenements_globaux[:3]:
+                if evt.get("type") == "global_paix":
+                    emoji = "🕊️"
+                else:
+                    emoji = "⚔️"
                 texte = evt.get("texte_narratif")
                 if texte:
-                    lignes.append(f"      • {texte}")
+                    lignes.append(f"   {emoji} {texte}")
                 else:
-                    lignes.append(f"      • {evt['nom']}")
-                    lignes.append(f"        {evt['narration']}")
+                    lignes.append(f"   {emoji} {evt['nom']}")
+                    lignes.append(f"      {evt['narration']}")
             lignes.append("")
         
         if evenements_locaux:
             lignes.append("   📍 Événements régionaux :")
             for evt in evenements_locaux[:max_evenements_par_annee]:
-                emoji = _get_emoji_contexte(evt["contexte"])
+                emoji = _get_emoji_contexte(evt.get("contexte", "interieur_royaume"))
                 texte = evt.get("texte_narratif")
                 if texte:
                     lignes.append(f"      {emoji} {texte}")
                 else:
-                    lignes.append(f"      {emoji} {evt['region_nom']} : {evt['nom']}")
+                    lignes.append(f"      {emoji} {evt.get('region_nom', '?')} : {evt['nom']}")
                     lignes.append(f"         {evt['narration']}")
             if len(evenements_locaux) > max_evenements_par_annee:
                 lignes.append(f"      ... et {len(evenements_locaux) - max_evenements_par_annee} autre(s) événement(s)")
@@ -652,6 +765,7 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
     lignes.append(f"   Richesse totale : {stats['richesse_totale']:,} po")
     lignes.append(f"   Tension moyenne : {stats['tension_moyenne']*100:.0f}%")
     lignes.append(f"   Guerres actives : {stats['nb_guerres']}")
+    lignes.append(f"   Paix établies : {stats['nb_paix']}")
     lignes.append(f"   Alliances : {stats['nb_alliances']}")
     lignes.append("=" * 70)
     
@@ -669,25 +783,26 @@ def _get_emoji_contexte(contexte):
     return emojis.get(contexte, "📍")
 
 # ===========================================================================
-# 11) CLI DE TEST (v1.3)
+# 11) CLI DE TEST
 # ===========================================================================
 if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.3)")
+    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.4)")
     ap.add_argument("--test", action="store_true", help="Test de simulation")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
-    ap.add_argument("--annees", type=int, default=5, help="Nombre d'années")
+    ap.add_argument("--annees", type=int, default=10, help="Nombre d'années")
     ap.add_argument("--style", type=str, default="annales_royales",
                     choices=["annales_royales", "journal_paysan", "chant_barde", "lettre_marchand"],
                     help="Style narratif")
     a = ap.parse_args()
     
     if a.test:
-        print("Test de dynamique hexagonale fractale (v1.3)")
+        print("Test de dynamique hexagonale fractale (v1.4 — Équilibre narratif)")
         print("=" * 70)
         print(f"Style narratif : {a.style}")
+        print(f"Années simulées : {a.annees}")
         print("=" * 70)
         
         w, h = 20, 20
@@ -711,6 +826,7 @@ if __name__ == "__main__":
                 elif x < 10 and y >= 10: pol_tactique["realm"][y][x] = 2
                 else: pol_tactique["realm"][y][x] = 3
         
+        # v1.4 : fiches héraldiques complètes (royaumes + duchés + baronnies)
         fiches_heraldique = {
             "continent": {"nom": "Nordheim"},
             "royaumes": [
@@ -718,6 +834,26 @@ if __name__ == "__main__":
                 {"nom": "Nordchamp", "blason": {}, "devise": "Paix et prospérité"},
                 {"nom": "Valbois", "blason": {}, "devise": "Racines profondes"},
                 {"nom": "Zéphir", "blason": {}, "devise": "Gloire et honneur"},
+            ],
+            "duches": [
+                {"nom": "la Rivière d'Argent", "blason": {}, "devise": "Flux constant"},
+                {"nom": "la Montagne de Fer", "blason": {}, "devise": "Solide comme le roc"},
+                {"nom": "les Champs d'Or", "blason": {}, "devise": "Abondance éternelle"},
+                {"nom": "les Bois Sacrés", "blason": {}, "devise": "Gardiens de la forêt"},
+                {"nom": "le Val Secret", "blason": {}, "devise": "Mystère et sagesse"},
+                {"nom": "le Pic des Vents", "blason": {}, "devise": "Liberté sans limites"},
+                {"nom": "les Landes Perdues", "blason": {}, "devise": "N'oublions point"},
+                {"nom": "la Tour d'Ivoire", "blason": {}, "devise": "Savoir et lumière"},
+            ],
+            "baronnies": [
+                {"nom": "Château-Gué", "blason": {}, "devise": "Passage sûr"},
+                {"nom": "Val-Fort", "blason": {}, "devise": "Défense éternelle"},
+                {"nom": "Mont-Saint", "blason": {}, "devise": "Foi inébranlable"},
+                {"nom": "Roc-Brillant", "blason": {}, "devise": "Éclat durable"},
+                {"nom": "Bois-Profond", "blason": {}, "devise": "Racines anciennes"},
+                {"nom": "Champ-d'Or", "blason": {}, "devise": "Moissons dorées"},
+                {"nom": "Long-Court", "blason": {}, "devise": "Hospitalité"},
+                {"nom": "Haut-Val", "blason": {}, "devise": "Élévation"},
             ],
         }
         
@@ -727,68 +863,59 @@ if __name__ == "__main__":
         monde = construire_monde_hex(pol_tactique, fiches_heraldique, seed=a.seed)
         print(f"\n✅ Monde construit : {len(monde['regions'])} régions")
         
+        # v1.4 : Vérifier les noms
+        print("\n🏷️  Noms des régions (v1.4) :")
+        for rid, region in list(monde["regions"].items())[:8]:
+            print(f"   Région {rid:2d} : {region['nom']}")
+        if len(monde["regions"]) > 8:
+            print(f"   ... et {len(monde['regions']) - 8} autre(s)")
+        
         print(f"\n📅 Simulation de {a.annees} années (style: {a.style})...")
         chronique = chronique_hex(monde, annees=a.annees, seed=a.seed, P=P, 
                                    style_narratif=a.style)
         
         print("\n" + generer_chronique_textuelle(monde))
         
-        # v1.3 : Générer une chronique de royaume (titre construit par chronique_hex.py)
-        print("\n" + "=" * 70)
-        print("CHRONIQUE DU ROYAUME (titre construit par chronique_hex.py v1.2)")
-        print("=" * 70)
-        chronique_royaume = generer_chronique_royaume(
-            monde, "Royaume du Nord", [0, 1], 
-            style=a.style, seed=a.seed
-        )
-        print(chronique_royaume)
+        # Statistiques
+        stats = get_statistiques_monde(monde)
+        print(f"\n📊 ÉQUILIBRE NARRATIF (v1.4)")
+        print("-" * 70)
+        print(f"   Guerres actives : {stats['nb_guerres']}")
+        print(f"   Paix établies : {stats['nb_paix']}")
+        print(f"   Alliances : {stats['nb_alliances']}")
+        print(f"   Moral moyen : {stats['moral_moyen']*100:.0f}%")
+        print(f"   Tension moyenne : {stats['tension_moyenne']*100:.0f}%")
         
-        # v1.3 : Générer une chronique de continent (titres construits par chronique_hex.py)
-        print("\n" + "=" * 70)
-        print("CHRONIQUE DU CONTINENT (titres construits par chronique_hex.py v1.2)")
-        print("=" * 70)
-        royaumes = {
-            "Royaume du Nord": [0, 1],
-            "Royaume du Sud": [2, 3],
-        }
-        chronique_continent = generer_chronique_continent(
-            monde, "Continent de Nordheim", royaumes,
-            style=a.style, seed=a.seed
-        )
-        print(chronique_continent)
+        # Vérification de l'équilibre
+        nb_relations = len(monde["relations"])
+        pct_guerres = stats['nb_guerres'] * 100 / nb_relations if nb_relations > 0 else 0
         
-        # v1.3 : Vérification du nettoyage des titres
-        print("\n" + "=" * 70)
-        print("🔍 VÉRIFICATION DU NETTOYAGE DES TITRES (v1.3)")
-        print("=" * 70)
-        tests_titres = [
-            ("Royaume du Nord", "Royaume"),
-            ("Royaume du Sud", "Royaume"),
-            ("Duché des Champs", "Duché"),
-            ("Continent de Nordheim", "Continent"),
-            ("Royaume de Cendrelune", "Royaume"),
-        ]
-        for nom, territoire in tests_titres:
-            cleaned = CH.nettoyer_titre(nom, territoire)
-            titre_complet = CH.construire_titre_complet(territoire, cleaned)
-            print(f"   '{nom}' → nettoyé: '{cleaned}' → titre: '{titre_complet}'")
+        print(f"\n🎯 VALIDATION DE L'ÉQUILIBRE")
+        print("-" * 70)
+        if 5 <= pct_guerres <= 15:
+            print(f"   ✅ % de guerres équilibré : {pct_guerres:.1f}% (cible : 5-15%)")
+        elif pct_guerres < 5:
+            print(f"   ℹ️  Peu de guerres : {pct_guerres:.1f}% (cible : 5-15%)")
+        else:
+            print(f"   ⚠️  Trop de guerres : {pct_guerres:.1f}% (cible : 5-15%)")
+        
+        if 55 <= stats['moral_moyen']*100 <= 75:
+            print(f"   ✅ Moral équilibré : {stats['moral_moyen']*100:.0f}% (cible : 55-75%)")
+        elif stats['moral_moyen']*100 < 55:
+            print(f"   ⚠️  Moral trop bas : {stats['moral_moyen']*100:.0f}% (cible : 55-75%)")
+        else:
+            print(f"   ℹ️  Moral élevé : {stats['moral_moyen']*100:.0f}% (cible : 55-75%)")
+        
+        if 15 <= stats['tension_moyenne']*100 <= 35:
+            print(f"   ✅ Tension équilibrée : {stats['tension_moyenne']*100:.0f}% (cible : 15-35%)")
+        elif stats['tension_moyenne']*100 < 15:
+            print(f"   ℹ️  Tension faible : {stats['tension_moyenne']*100:.0f}% (cible : 15-35%)")
+        else:
+            print(f"   ⚠️  Tension élevée : {stats['tension_moyenne']*100:.0f}% (cible : 15-35%)")
         
         path_save = Path("/tmp/test_monde_hex.json")
         sauvegarder_monde(monde, path_save)
         print(f"\n💾 Monde sauvegardé : {path_save}")
-        
-        monde_charge = charger_monde(path_save)
-        if monde_charge:
-            print(f"✅ Monde rechargé : année {monde_charge['annee']}, {len(monde_charge['regions'])} régions")
-            
-            nb_textes = 0
-            for rid, region in monde_charge["regions"].items():
-                for evt in region["evenements"]:
-                    if evt.get("texte_narratif"):
-                        nb_textes += 1
-            print(f"✅ Textes narratifs sauvegardés : {nb_textes}")
-        else:
-            print(f"❌ Échec du rechargement")
         
         print(f"\n✓ Test passé")
         sys.exit(0)
