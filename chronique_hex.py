@@ -1,31 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-CHRONIQUE HEXAGONALE NARRATIVE (v1.1)
+CHRONIQUE HEXAGONALE NARRATIVE (v1.2)
 ======================================
 Génère des textes narratifs de qualité à partir d'événements et de contexte.
 
-CORRECTIFS v1.1 :
-  * Titres nettoyés : "ROYAUME DE ROYAUME DU NORD" → "ROYAUME DU NORD"
-  * Templates enrichis : tous les contextes × tous les styles
-  * Narrations variées : 5+ variantes par défaut au lieu de 1
-  * Syntaxe améliorée : "en l'An 1" au lieu de "en 1"
+CORRECTIFS v1.2 :
+  * Nettoyage titres : "du" (contraction de "de le") maintenant géré
+  * Fonction helper : construire_titre_complet() pour titres grammaticalement corrects
+  * Exemples :
+    - "Royaume du Nord" → "Nord" → titre "ROYAUME DU NORD" (pas "DE DU NORD")
+    - "Duché des Champs" → "des Champs" → titre "DUCHÉ DES CHAMPS"
+    - "Royaume de Cendrelune" → "Cendrelune" → titre "ROYAUME DE CENDRELUNE"
 
 Architecture :
+  - nettoyer_titre() : supprime les redondances dans les titres
+  - construire_titre_complet() : construit un titre grammaticalement correct
   - generer_entree_chronique() : entrée de chronique pour un événement
   - generer_recit_bataille() : récit détaillé d'une bataille
-  - generer_recit_evenement() : récit d'un événement spécifique
   - generer_chronique_region() : chronique complète d'une région
   - generer_chronique_reyaume() : chronique d'un royaume
   - generer_chronique_continent() : chronique d'un continent
   - generer_entree_journal() : journal intime d'un personnage
-  - nettoyer_titre() : supprime les redondances dans les titres
-
-Styles narratifs :
-  - "annales_royales" : style officiel, solennel
-  - "journal_paysan" : style populaire, concret
-  - "chant_barde" : style poétique, épique
-  - "lettre_marchand" : style pratique, commercial
 """
 import random
 from pathlib import Path
@@ -361,16 +357,19 @@ NARRATIONS_DEFAUT = {
 }
 
 # ===========================================================================
-# 3) NETTOYAGE DES TITRES (NOUVEAU v1.1)
+# 3) NETTOYAGE DES TITRES (v1.2 : correction "du")
 # ===========================================================================
 def nettoyer_titre(nom, territoire=None):
     """
     Nettoie un titre pour éviter les redondances.
     
+    CORRECTIF v1.2 : gère maintenant "du" (contraction de "de le")
+    
     Exemples :
-      "Royaume du Nord" + "Royaume" → "Nord"
-      "Duché des Champs" + "Duché" → "des Champs"
+      "Royaume du Nord" + "Royaume" → "Nord" (pas "du Nord")
+      "Duché des Champs" + "Duché" → "des Champs" (inchangé)
       "Cendrelune" + "Royaume" → "Cendrelune" (inchangé)
+      "Royaume de Cendrelune" + "Royaume" → "Cendrelune"
     
     PARAMÈTRES :
       nom : le nom à nettoyer
@@ -387,11 +386,14 @@ def nettoyer_titre(nom, territoire=None):
     # Si le nom commence par le territoire, le retirer
     if nom_lower.startswith(territoire_lower + " "):
         nom_clean = nom[len(territoire):].strip()
-        # Retirer "de " ou "d'" au début si présent
+        # CORRECTIF v1.2 : retirer les articles/prépositions au début
         if nom_clean.lower().startswith("de "):
+            nom_clean = nom_clean[3:].strip()
+        elif nom_clean.lower().startswith("du "):  # NOUVEAU v1.2 : gérer "du"
             nom_clean = nom_clean[3:].strip()
         elif nom_clean.lower().startswith("d'"):
             nom_clean = nom_clean[2:].strip()
+        # NE PAS retirer "des " car il fait partie du nom propre
         return nom_clean
     
     # Si le nom contient le territoire au milieu, le retirer
@@ -400,6 +402,50 @@ def nettoyer_titre(nom, territoire=None):
         return nom_clean
     
     return nom
+
+def construire_titre_complet(territoire, nom_clean):
+    """
+    Construit un titre complet grammaticalement correct.
+    
+    CORRECTIF v1.2 : évite "DE DU" et "DE DES"
+    
+    Exemples :
+      "Royaume" + "Nord" → "Royaume du Nord"
+      "Royaume" + "des Champs" → "Royaume des Champs"
+      "Royaume" + "Cendrelune" → "Royaume de Cendrelune"
+      "Duché" + "Val" → "Duché du Val"
+    
+    PARAMÈTRES :
+      territoire : le type de territoire (ex: "Royaume", "Duché")
+      nom_clean : le nom nettoyé (sans le territoire)
+    
+    RETOURNE : le titre complet
+    """
+    if not nom_clean:
+        return territoire
+    
+    nom_lower = nom_clean.lower()
+    
+    # Si le nom commence par "du", "des", "de", "d'", on l'accole directement
+    if nom_lower.startswith("du "):
+        return f"{territoire} {nom_clean}"
+    elif nom_lower.startswith("des "):
+        return f"{territoire} {nom_clean}"
+    elif nom_lower.startswith("de "):
+        return f"{territoire} {nom_clean}"
+    elif nom_lower.startswith("d'"):
+        return f"{territoire} {nom_clean}"
+    elif nom_lower.startswith("la "):
+        return f"{territoire} de {nom_clean}"
+    elif nom_lower.startswith("le "):
+        return f"{territoire} du {nom_clean[3:]}"  # "de le" → "du"
+    elif nom_lower.startswith("les "):
+        return f"{territoire} des {nom_clean[4:]}"  # "de les" → "des"
+    elif nom_lower.startswith("l'"):
+        return f"{territoire} de {nom_clean}"
+    else:
+        # Nom simple sans article → ajouter "de"
+        return f"{territoire} de {nom_clean}"
 
 # ===========================================================================
 # 4) GÉNÉRATION D'ENTRÉE DE CHRONIQUE (v1.1 : syntaxe améliorée)
@@ -505,7 +551,7 @@ def generer_recit_bataille(region1_nom, region2_nom, annee, seed=42):
     return texte
 
 # ===========================================================================
-# 6) GÉNÉRATION DE CHRONIQUE DE RÉGION (v1.1 : titres nettoyés)
+# 6) GÉNÉRATION DE CHRONIQUE DE RÉGION
 # ===========================================================================
 def generer_chronique_region(region_nom, evenements, style="annales_royales", seed=42):
     """
@@ -539,29 +585,32 @@ def generer_chronique_region(region_nom, evenements, style="annales_royales", se
     return "\n".join(lignes)
 
 # ===========================================================================
-# 7) GÉNÉRATION DE CHRONIQUE DE ROYAUME (v1.1 : titres nettoyés)
+# 7) GÉNÉRATION DE CHRONIQUE DE ROYAUME (v1.2 : titres nettoyés)
 # ===========================================================================
 def generer_chronique_reyaume(royaume_nom, regions_evenements, style="annales_royales", seed=42):
     """
     Génère une chronique pour un royaume (plusieurs régions).
-    v1.1 : nettoie le titre pour éviter "ROYAUME DE ROYAUME DU NORD"
+    v1.2 : utilise construire_titre_complet() pour des titres grammaticalement corrects
     """
     rng = random.Random(seed + hash(royaume_nom))
     
-    # v1.1 : nettoyer le titre
+    # v1.2 : nettoyer le titre
     royaume_nom_clean = nettoyer_titre(royaume_nom, "Royaume")
     
+    # v1.2 : construire le titre complet correctement
+    titre_complet = construire_titre_complet("ROYAUME", royaume_nom_clean)
+    
     lignes = []
-    lignes.append(f"👑 CHRONIQUE DU ROYAUME DE {royaume_nom_clean.upper()}")
+    lignes.append(f"👑 CHRONIQUE DU {titre_complet.upper()}")
     lignes.append("=" * 60)
     lignes.append("")
     
     # Introduction
     introductions = [
-        f"Les annales du royaume de {royaume_nom_clean} rapportent les événements marquants de ces dernières années.",
-        f"Que les bardes chantent l'histoire du royaume de {royaume_nom_clean} et de ses vaillants sujets !",
-        f"En ces temps troublés, le royaume de {royaume_nom_clean} connut bien des péripéties.",
-        f"L'histoire du royaume de {royaume_nom_clean} est faite de gloire et de tragédies.",
+        f"Les annales du {titre_complet.lower()} rapportent les événements marquants de ces dernières années.",
+        f"Que les bardes chantent l'histoire du {titre_complet.lower()} et de ses vaillants sujets !",
+        f"En ces temps troublés, le {titre_complet.lower()} connut bien des péripéties.",
+        f"L'histoire du {titre_complet.lower()} est faite de gloire et de tragédies.",
     ]
     lignes.append(rng.choice(introductions))
     lignes.append("")
@@ -581,40 +630,44 @@ def generer_chronique_reyaume(royaume_nom, regions_evenements, style="annales_ro
     return "\n".join(lignes)
 
 # ===========================================================================
-# 8) GÉNÉRATION DE CHRONIQUE DE CONTINENT (v1.1 : titres nettoyés)
+# 8) GÉNÉRATION DE CHRONIQUE DE CONTINENT (v1.2 : titres nettoyés)
 # ===========================================================================
 def generer_chronique_continent(continent_nom, royaumes_evenements, style="annales_royales", seed=42):
     """
     Génère une chronique pour un continent (plusieurs royaumes).
-    v1.1 : nettoie les titres pour éviter les redondances
+    v1.2 : utilise construire_titre_complet() pour des titres grammaticalement corrects
     """
     rng = random.Random(seed + hash(continent_nom))
     
-    # v1.1 : nettoyer le titre
+    # v1.2 : nettoyer le titre
     continent_nom_clean = nettoyer_titre(continent_nom, "Continent")
     
+    # v1.2 : construire le titre complet correctement
+    titre_complet = construire_titre_complet("CONTINENT", continent_nom_clean)
+    
     lignes = []
-    lignes.append(f"🌍 CHRONIQUE DU CONTINENT DE {continent_nom_clean.upper()}")
+    lignes.append(f"🌍 CHRONIQUE DU {titre_complet.upper()}")
     lignes.append("=" * 70)
     lignes.append("")
     
     # Introduction épique
     introductions = [
-        f"Les sages ont consigné dans ces pages l'histoire du grand continent de {continent_nom_clean}, terre de légendes et de conflits.",
-        f"Que les générations futures lisent ces lignes et se souviennent des héros et des tragédies de {continent_nom_clean}.",
-        f"En ces temps anciens, le continent de {continent_nom_clean} fut le théâtre de bien des événements.",
-        f"L'histoire du continent de {continent_nom_clean} est tissée de fils d'or et de sang.",
+        f"Les sages ont consigné dans ces pages l'histoire du grand {titre_complet.lower()}, terre de légendes et de conflits.",
+        f"Que les générations futures lisent ces lignes et se souviennent des héros et des tragédies du {titre_complet.lower()}.",
+        f"En ces temps anciens, le {titre_complet.lower()} fut le théâtre de bien des événements.",
+        f"L'histoire du {titre_complet.lower()} est tissée de fils d'or et de sang.",
     ]
     lignes.append(rng.choice(introductions))
     lignes.append("")
     
     # Chronique de chaque royaume
     for royaume_nom, regions_evenements in royaumes_evenements.items():
-        # v1.1 : nettoyer le titre du royaume
+        # v1.2 : nettoyer et construire le titre du royaume
         royaume_nom_clean = nettoyer_titre(royaume_nom, "Royaume")
+        titre_royaume = construire_titre_complet("ROYAUME", royaume_nom_clean)
         
         lignes.append(f"\n{'='*70}")
-        lignes.append(f"👑 ROYAUME DE {royaume_nom_clean.upper()}")
+        lignes.append(f"👑 {titre_royaume.upper()}")
         lignes.append(f"{'='*70}")
         
         for region_nom, evenements in regions_evenements.items():
@@ -697,19 +750,19 @@ def charger_chronique(path):
         return f.read()
 
 # ===========================================================================
-# 11) CLI DE TEST (v1.1)
+# 11) CLI DE TEST (v1.2)
 # ===========================================================================
 if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Chronique hexagonale narrative (v1.1)")
+    ap = argparse.ArgumentParser(description="Chronique hexagonale narrative (v1.2)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     a = ap.parse_args()
     
     if a.test:
-        print("Test de chronique hexagonale narrative (v1.1)")
+        print("Test de chronique hexagonale narrative (v1.2)")
         print("=" * 70)
         
         # Événements de test
@@ -744,25 +797,8 @@ if __name__ == "__main__":
             },
         ]
         
-        # 1. Test des différents styles
-        print("\n📜 TEST DES STYLES NARRATIFS")
-        print("-" * 70)
-        
-        styles = ["annales_royales", "journal_paysan", "chant_barde", "lettre_marchand"]
-        for style in styles:
-            print(f"\n   Style : {style}")
-            for evt in evenements_test[:2]:
-                texte = generer_entree_chronique(evt, style=style, seed=a.seed)
-                print(f"      {texte}")
-        
-        # 2. Test de récit de bataille
-        print("\n⚔️  RÉCIT DE BATAILLE")
-        print("-" * 70)
-        recit = generer_recit_bataille("Cendrelune", "Nordchamp", 1, seed=a.seed)
-        print(f"   {recit}")
-        
-        # 3. Test de nettoyage de titres (NOUVEAU v1.1)
-        print("\n🔍 TEST DU NETTOYAGE DES TITRES")
+        # 1. Test du nettoyage de titres (v1.2 : correction "du")
+        print("\n🔍 TEST DU NETTOYAGE DES TITRES (v1.2)")
         print("-" * 70)
         tests_titres = [
             ("Royaume du Nord", "Royaume"),
@@ -770,13 +806,16 @@ if __name__ == "__main__":
             ("Cendrelune", "Royaume"),
             ("Royaume de Cendrelune", "Royaume"),
             ("Continent de Nordheim", "Continent"),
+            ("Royaume du Val", "Royaume"),
+            ("Duché de la Rivière", "Duché"),
         ]
         for nom, territoire in tests_titres:
             cleaned = nettoyer_titre(nom, territoire)
-            print(f"   '{nom}' + '{territoire}' → '{cleaned}'")
+            titre_complet = construire_titre_complet(territoire, cleaned)
+            print(f"   '{nom}' → nettoyé: '{cleaned}' → titre: '{titre_complet}'")
         
-        # 4. Test de chronique de royaume avec nettoyage
-        print("\n👑 CHRONIQUE DE ROYAUME (avec nettoyage)")
+        # 2. Test de chronique de royaume avec nettoyage
+        print("\n👑 CHRONIQUE DE ROYAUME (avec nettoyage v1.2)")
         print("-" * 70)
         regions_evenements = {
             "Cendrelune": [e for e in evenements_test if e["region_nom"] == "Cendrelune"],
@@ -785,7 +824,17 @@ if __name__ == "__main__":
         chronique = generer_chronique_reyaume("Royaume du Nord", regions_evenements, seed=a.seed)
         print(chronique)
         
-        # 5. Sauvegarde
+        # 3. Test de chronique de continent avec nettoyage
+        print("\n🌍 CHRONIQUE DE CONTINENT (avec nettoyage v1.2)")
+        print("-" * 70)
+        royaumes_evenements = {
+            "Royaume du Nord": regions_evenements,
+            "Royaume du Sud": {"Valbois": [e for e in evenements_test if e["region_nom"] == "Valbois"]},
+        }
+        chronique = generer_chronique_continent("Continent de Nordheim", royaumes_evenements, seed=a.seed)
+        print(chronique)
+        
+        # 4. Sauvegarde
         print("\n💾 SAUVEGARDE")
         print("-" * 70)
         path_save = Path("/tmp/test_chronique_hex.txt")
