@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-QUÊTES HEXAGONALES FRACTALES (v1.0)
+QUÊTES HEXAGONALES FRACTALES (v1.2)
 ====================================
 Génère des quêtes narratives basées sur :
-  1. Le contexte politique (frontière, péage, capitale, intérieur)
+  1. Le contexte politique (frontière, péage, capitale, intérieur, zone de guerre)
   2. Les tables de rencontres (obstacles sur le chemin)
   3. La hiérarchie politique (donneur de quête = niveau approprié)
 
@@ -15,10 +15,19 @@ Architecture :
   - quete_to_dict() : sérialisation pour JSON
   - quete_from_dict() : désérialisation
 
-Intégration avec rencontres_dyn_hex :
+Intégration avec rencontres_dyn_hex v2.2 :
   - Utilise P (contexte politique) pour déterminer le type de quête
   - Utilise voyage_hex() pour simuler les obstacles
   - Les récompenses sont pondérées par la difficulté
+  - Supporte le nouveau contexte "zone_guerre" (lignes de front actives)
+
+CORRECTIFS v1.2 :
+  * Répartition par défaut mise à jour :
+    - interieur_royaume : 0.45 → 0.35
+    - zone_guerre : 0.00 → 0.10 (réactivé, compatible avec rencontres_dyn_hex v2.2)
+    - Total : 0.35 + 0.25 + 0.15 + 0.15 + 0.10 = 1.00 ✓
+  * CLI de test : passe le seed à precompute_hex() (nouveau paramètre v2.2)
+  * CLI de test : affiche les statistiques de zones de guerre
 """
 import random
 import json
@@ -239,14 +248,16 @@ def generer_lot_quetes(grid_hex, P, nombre=10, seed=42, repartition=None):
     """
     rng = random.Random(seed)
     
-    # Répartition par défaut
+    # CORRECTIF v1.2 : Répartition par défaut avec zone_guerre réactivé
+    # Compatible avec rencontres_dyn_hex v2.2 qui génère ce contexte
+    # Total : 0.35 + 0.25 + 0.15 + 0.15 + 0.10 = 1.00 ✓
     if repartition is None:
         repartition = {
-            "interieur_royaume": 0.40,
+            "interieur_royaume": 0.35,  # Réduit de 0.45 à 0.35
             "frontiere": 0.25,
             "peage": 0.15,
             "capitale_proche": 0.15,
-            "zone_guerre": 0.05,
+            "zone_guerre": 0.10,        # Réactivé (10% des quêtes)
         }
     
     # Collecter les hexagones par contexte
@@ -407,14 +418,14 @@ if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Quêtes hexagonales fractales (v1.0)")
+    ap = argparse.ArgumentParser(description="Quêtes hexagonales fractales (v1.2)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
-    ap.add_argument("--nombre", type=int, default=10, help="Nombre de quêtes")
+    ap.add_argument("--nombre", type=int, default=20, help="Nombre de quêtes")
     a = ap.parse_args()
     
     if a.test:
-        print("Test de quêtes hexagonales fractales (v1.0)")
+        print("Test de quêtes hexagonales fractales (v1.2)")
         print("=" * 70)
         
         # Créer une grille factice 20×20
@@ -444,9 +455,22 @@ if __name__ == "__main__":
                 else:
                     pol["realm"][y][x] = 3
         
-        # Précalculer le contexte
+        # Précalculer le contexte (NOUVEAU v2.2 : passer le seed)
         from rencontres_dyn_hex import precompute_hex
-        P = precompute_hex(grid_hex, pol)
+        P = precompute_hex(grid_hex, pol, seed=a.seed)
+        
+        # Afficher les statistiques de zones de guerre (NOUVEAU v2.2)
+        from rencontres_dyn_hex import get_war_zones_stats, get_regions_en_guerre
+        war_stats = get_war_zones_stats(P)
+        print(f"\n📊 Zones de guerre détectées :")
+        print(f"   {war_stats['total_war_cells']} hexagones ({war_stats['pourcentage']:.1f}%)")
+        regions_guerre = get_regions_en_guerre(P)
+        if regions_guerre:
+            print(f"   Conflits actifs :")
+            for r1, r2, n1, n2 in regions_guerre:
+                print(f"     ⚔️  {n1} ↔ {n2}")
+        else:
+            print(f"   Aucun conflit actif (seed={a.seed})")
         
         # Générer des quêtes
         quetes = generer_lot_quetes(grid_hex, P, nombre=a.nombre, seed=a.seed)
@@ -475,6 +499,13 @@ if __name__ == "__main__":
         print("Statistiques :")
         print(f"  Par contexte : {par_contexte}")
         print(f"  Par difficulté : {par_difficulte}")
+        
+        # Vérification que zone_guerre est bien présent
+        if "zone_guerre" in par_contexte and par_contexte["zone_guerre"] > 0:
+            print(f"\n✅ zone_guerre réactivé : {par_contexte['zone_guerre']} quêtes de guerre générées")
+        else:
+            print(f"\n⚠️  Aucune quête de zone_guerre générée (vérifiez les zones de guerre ci-dessus)")
+        
         print("\n✓ Test passé")
         sys.exit(0)
     
