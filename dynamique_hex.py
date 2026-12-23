@@ -1,32 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DYNAMIQUE HEXAGONALE FRACTALE (v1.1)
+DYNAMIQUE HEXAGONALE FRACTALE (v1.2)
 =====================================
 Simule l'évolution d'un monde hexagonal année par année avec narration intégrée.
 
-Architecture :
-  - construire_monde_hex() : initialise le monde avec régions, relations, stats
-  - pas_annee_hex() : simule une année d'évolution
-  - generer_evenements_hex() : événements contextuels + textes narratifs
-  - chronique_hex() : génère une chronique narrative sur N années
-  - generer_chronique_regionale() : chronique d'une région (style libre)
-  - generer_chronique_royaume() : chronique d'un royaume
-  - generer_chronique_continent() : chronique d'un continent
-  - relations_hex() : gère les relations entre régions (alliances, tensions)
-  - sauvegarder_monde() / charger_monde() : persistance JSON
+CORRECTIFS v1.2 :
+  * Utilise nettoyer_titre() de chronique_hex.py pour les titres
+  * Génère des chroniques avec titres nettoyés (plus de "ROYAUME DE ROYAUME DU NORD")
+  * Syntaxe "en l'An X" propagée dans toute la chaîne
 
-Intégration avec chronique_hex.py (v1.0) :
+Intégration avec chronique_hex.py (v1.1) :
   - Chaque événement génère automatiquement un texte narratif
   - 4 styles disponibles : annales_royales, journal_paysan, chant_barde, lettre_marchand
   - Les chroniques hiérarchiques utilisent les fiches héraldiques
+  - Titres nettoyés automatiquement
   - Seed déterministe pour reproductibilité
-
-CORRECTIF v1.1 :
-  * Chaque événement contient maintenant un champ "texte_narratif"
-  * Nouvelles fonctions : generer_chronique_regionale/royaume/continent
-  * generer_chronique_textuelle() utilise les textes narratifs
-  * Sauvegarde des textes dans le JSON
 """
 import random
 import json
@@ -148,19 +137,15 @@ EVENEMENTS_PAR_CONTEXTE = {
 # 2) CONSTRUCTION DU MONDE HEX
 # ===========================================================================
 def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42):
-    """
-    Construit la structure monde à partir de la politique tactique et des fiches héraldiques.
-    """
+    """Construit la structure monde à partir de la politique tactique et des fiches héraldiques."""
     rng = random.Random(seed)
     
-    # 1. Initialiser les régions avec leurs stats
     regions = {}
     fiches_royaumes = fiches_heraldique.get("royaumes", [])
     
     for i, region in enumerate(pol_tactique.get("regions", [])):
         rid = region["id"]
         
-        # Trouver la fiche héraldique correspondante
         fiche = fiches_royaumes[i % len(fiches_royaumes)] if fiches_royaumes else None
         nom = fiche.get("nom", f"Région {rid+1}") if fiche else f"Région {rid+1}"
         
@@ -178,7 +163,6 @@ def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42):
             "devise": fiche.get("devise", "") if fiche else "",
         }
     
-    # 2. Calculer les relations entre régions
     relations = {}
     for r1 in regions:
         for r2 in regions:
@@ -188,7 +172,6 @@ def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42):
                 else:
                     relations[(r1, r2)] = {"type": "neutre", "force": 0.50}
     
-    # 3. Structure monde
     monde = {
         "regions": regions,
         "relations": relations,
@@ -201,25 +184,13 @@ def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42):
     return monde
 
 # ===========================================================================
-# 3) GÉNÉRATION D'ÉVÉNEMENTS (v1.1 : avec texte narratif)
+# 3) GÉNÉRATION D'ÉVÉNEMENTS
 # ===========================================================================
 def generer_evenements_hex(monde, P, annee, seed, style_narratif="annales_royales"):
-    """
-    Génère les événements pour une année donnée avec texte narratif intégré.
-    
-    PARAMÈTRES :
-      monde : structure monde
-      P : contexte politique
-      annee : année courante
-      seed : seed pour reproductibilité
-      style_narratif : style de narration (annales_royales, journal_paysan, etc.)
-    
-    RETOURNE : liste d'événements (avec texte_narratif)
-    """
+    """Génère les événements pour une année donnée avec texte narratif intégré."""
     rng = random.Random(seed + annee * 1000)
     evenements = []
     
-    # 1. Événements par région
     for rid, region in monde["regions"].items():
         contexte_dominant = _get_contexte_dominant(P, rid)
         
@@ -231,13 +202,11 @@ def generer_evenements_hex(monde, P, annee, seed, style_narratif="annales_royale
             narration = rng.choice(catalogue["narration"])
             impacts = catalogue["impacts"]
             
-            # Appliquer les impacts
             region["population"] = max(100, int(region["population"] * (1 + impacts["population"])))
             region["moral"] = max(0.0, min(1.0, region["moral"] + impacts["moral"]))
             region["richesse"] = max(0, int(region["richesse"] * (1 + impacts["richesse"])))
             region["tension"] = max(0.0, min(1.0, region["tension"] + impacts["tension"]))
             
-            # Construire l'événement
             evenement = {
                 "annee": annee,
                 "region_id": rid,
@@ -248,7 +217,6 @@ def generer_evenements_hex(monde, P, annee, seed, style_narratif="annales_royale
                 "impacts": impacts,
             }
             
-            # v1.1 : Générer le texte narratif
             texte_narratif = CH.generer_entree_chronique(
                 evenement, 
                 style=style_narratif, 
@@ -259,7 +227,6 @@ def generer_evenements_hex(monde, P, annee, seed, style_narratif="annales_royale
             evenements.append(evenement)
             region["evenements"].append(evenement)
     
-    # 2. Événements globaux (zones de guerre)
     war_frontiers = P.get("war_frontiers", set())
     if war_frontiers and rng.random() < 0.50:
         r1, r2 = rng.choice(list(war_frontiers))
@@ -275,7 +242,6 @@ def generer_evenements_hex(monde, P, annee, seed, style_narratif="annales_royale
                 "narration": narration,
             }
             
-            # v1.1 : Générer le récit de bataille
             texte_narratif = CH.generer_recit_bataille(
                 monde['regions'][r1]['nom'],
                 monde['regions'][r2]['nom'],
@@ -311,16 +277,12 @@ def _get_contexte_dominant(P, region_id):
     return "interieur_royaume"
 
 # ===========================================================================
-# 4) PAS D'ANNÉE (v1.1 : avec style narratif)
+# 4) PAS D'ANNÉE
 # ===========================================================================
 def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
-    """
-    Simule une année d'évolution du monde.
-    """
-    # 1. Générer les événements avec textes narratifs
+    """Simule une année d'évolution du monde."""
     evenements = generer_evenements_hex(monde, P, annee, seed, style_narratif)
     
-    # 2. Mettre à jour les relations
     for (r1, r2), relation in monde["relations"].items():
         if r1 in monde["regions"] and r2 in monde["regions"]:
             tension_moyenne = (monde["regions"][r1]["tension"] + 
@@ -333,7 +295,6 @@ def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
                 relation["type"] = "paix"
                 relation["force"] = 1.0 - tension_moyenne
     
-    # 3. Ajouter à la chronique
     if evenements:
         chronique_entree = {
             "annee": annee,
@@ -372,12 +333,10 @@ def _generer_resume_annee(evenements):
     return ". ".join(phrases) + "." if phrases else "Année calme."
 
 # ===========================================================================
-# 5) CHRONIQUE NARRATIVE (v1.1 : avec style et textes narratifs)
+# 5) CHRONIQUE NARRATIVE
 # ===========================================================================
 def chronique_hex(monde, annees=5, seed=42, P=None, style_narratif="annales_royales"):
-    """
-    Génère une chronique narrative sur plusieurs années.
-    """
+    """Génère une chronique narrative sur plusieurs années."""
     chronique = []
     
     for annee in range(1, annees + 1):
@@ -396,20 +355,10 @@ def chronique_hex(monde, annees=5, seed=42, P=None, style_narratif="annales_roya
     return chronique
 
 # ===========================================================================
-# 6) CHRONIQUES HIÉRARCHIQUES (NOUVEAU v1.1)
+# 6) CHRONIQUES HIÉRARCHIQUES (v1.2 : titres nettoyés)
 # ===========================================================================
 def generer_chronique_regionale(monde, region_id, style="annales_royales", seed=42):
-    """
-    Génère une chronique complète pour une région donnée.
-    
-    PARAMÈTRES :
-      monde : structure monde
-      region_id : ID de la région
-      style : style narratif
-      seed : seed pour reproductibilité
-    
-    RETOURNE : str (texte narratif complet)
-    """
+    """Génère une chronique complète pour une région donnée."""
     if region_id not in monde["regions"]:
         return ""
     
@@ -427,15 +376,7 @@ def generer_chronique_royaume(monde, royaume_nom, regions_ids,
                                style="annales_royales", seed=42):
     """
     Génère une chronique pour un royaume (plusieurs régions).
-    
-    PARAMÈTRES :
-      monde : structure monde
-      royaume_nom : nom du royaume
-      regions_ids : liste des IDs de régions du royaume
-      style : style narratif
-      seed : seed pour reproductibilité
-    
-    RETOURNE : str (texte narratif complet)
+    v1.2 : le titre est nettoyé automatiquement par chronique_hex.py
     """
     regions_evenements = {}
     for rid in regions_ids:
@@ -443,8 +384,11 @@ def generer_chronique_royaume(monde, royaume_nom, regions_ids,
             region = monde["regions"][rid]
             regions_evenements[region["nom"]] = region.get("evenements", [])
     
+    # v1.2 : nettoyer le titre avant de le passer
+    royaume_nom_clean = CH.nettoyer_titre(royaume_nom, "Royaume")
+    
     return CH.generer_chronique_reyaume(
-        royaume_nom,
+        royaume_nom_clean,
         regions_evenements,
         style=style,
         seed=seed
@@ -454,15 +398,7 @@ def generer_chronique_continent(monde, continent_nom, royaumes,
                                  style="annales_royales", seed=42):
     """
     Génère une chronique pour un continent (plusieurs royaumes).
-    
-    PARAMÈTRES :
-      monde : structure monde
-      continent_nom : nom du continent
-      royaumes : dict {royaume_nom: [regions_ids]}
-      style : style narratif
-      seed : seed pour reproductibilité
-    
-    RETOURNE : str (texte narratif complet)
+    v1.2 : les titres sont nettoyés automatiquement
     """
     royaumes_evenements = {}
     for royaume_nom, regions_ids in royaumes.items():
@@ -471,10 +407,15 @@ def generer_chronique_continent(monde, continent_nom, royaumes,
             if rid in monde["regions"]:
                 region = monde["regions"][rid]
                 regions_evenements[region["nom"]] = region.get("evenements", [])
-        royaumes_evenements[royaume_nom] = regions_evenements
+        # v1.2 : nettoyer le titre du royaume
+        royaume_nom_clean = CH.nettoyer_titre(royaume_nom, "Royaume")
+        royaumes_evenements[royaume_nom_clean] = regions_evenements
+    
+    # v1.2 : nettoyer le titre du continent
+    continent_nom_clean = CH.nettoyer_titre(continent_nom, "Continent")
     
     return CH.generer_chronique_continent(
-        continent_nom,
+        continent_nom_clean,
         royaumes_evenements,
         style=style,
         seed=seed
@@ -545,7 +486,7 @@ def get_statistiques_monde(monde):
     }
 
 # ===========================================================================
-# 9) SÉRIALISATION (v1.1 : avec textes narratifs)
+# 9) SÉRIALISATION
 # ===========================================================================
 def monde_to_dict(monde):
     """Convertit un monde en dict sérialisable."""
@@ -625,7 +566,6 @@ def charger_monde(path):
         r1, r2 = map(int, cle.split(","))
         relations[(r1, r2)] = rel
     
-    # Reconstruire les événements globaux
     evenements_globaux = []
     for e in data.get("evenements_globaux", []):
         if "regions" in e:
@@ -642,13 +582,10 @@ def charger_monde(path):
     }
 
 # ===========================================================================
-# 10) GÉNÉRATION DE CHRONIQUE TEXTUELLE (v1.1 : utilise les textes narratifs)
+# 10) GÉNÉRATION DE CHRONIQUE TEXTUELLE
 # ===========================================================================
 def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
-    """
-    Génère une chronique textuelle lisible du monde.
-    v1.1 : utilise les textes narratifs générés par chronique_hex.py
-    """
+    """Génère une chronique textuelle lisible du monde."""
     lignes = []
     lignes.append("=" * 70)
     lignes.append(f"CHRONIQUE DU MONDE — Année {monde['annee']}")
@@ -668,7 +605,6 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
         if evenements_globaux:
             lignes.append("   ⚔️  Événements globaux :")
             for evt in evenements_globaux[:3]:
-                # v1.1 : utiliser le texte narratif s'il existe
                 texte = evt.get("texte_narratif")
                 if texte:
                     lignes.append(f"      • {texte}")
@@ -681,7 +617,6 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
             lignes.append("   📍 Événements régionaux :")
             for evt in evenements_locaux[:max_evenements_par_annee]:
                 emoji = _get_emoji_contexte(evt["contexte"])
-                # v1.1 : utiliser le texte narratif s'il existe
                 texte = evt.get("texte_narratif")
                 if texte:
                     lignes.append(f"      {emoji} {texte}")
@@ -692,7 +627,6 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
                 lignes.append(f"      ... et {len(evenements_locaux) - max_evenements_par_annee} autre(s) événement(s)")
             lignes.append("")
     
-    # Statistiques finales
     stats = get_statistiques_monde(monde)
     lignes.append("=" * 70)
     lignes.append("STATISTIQUES FINALES")
@@ -725,7 +659,7 @@ if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.1)")
+    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.2)")
     ap.add_argument("--test", action="store_true", help="Test de simulation")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     ap.add_argument("--annees", type=int, default=5, help="Nombre d'années")
@@ -735,17 +669,15 @@ if __name__ == "__main__":
     a = ap.parse_args()
     
     if a.test:
-        print("Test de dynamique hexagonale fractale (v1.1)")
+        print("Test de dynamique hexagonale fractale (v1.2)")
         print("=" * 70)
         print(f"Style narratif : {a.style}")
         print("=" * 70)
         
-        # Créer une grille factice 20×20
         w, h = 20, 20
         grid_hex = [[({"id": "H001", "fam": "PL", "nom": "plaine"}, 0, 
                        (("PL", None),) * 6)] * w for _ in range(h)]
         
-        # Politique avec 4 régions
         pol_tactique = {
             "realm": [[0]*w for _ in range(h)],
             "caps": [(3, 3), (16, 3), (3, 16), (16, 16)],
@@ -763,7 +695,6 @@ if __name__ == "__main__":
                 elif x < 10 and y >= 10: pol_tactique["realm"][y][x] = 2
                 else: pol_tactique["realm"][y][x] = 3
         
-        # Fiches héraldiques factices
         fiches_heraldique = {
             "continent": {"nom": "Nordheim"},
             "royaumes": [
@@ -774,32 +705,21 @@ if __name__ == "__main__":
             ],
         }
         
-        # Précalculer le contexte
         from rencontres_dyn_hex import precompute_hex
         P = precompute_hex(grid_hex, pol_tactique, seed=a.seed)
         
-        # Construire le monde
         monde = construire_monde_hex(pol_tactique, fiches_heraldique, seed=a.seed)
         print(f"\n✅ Monde construit : {len(monde['regions'])} régions")
         
-        # Simuler plusieurs années avec le style choisi
         print(f"\n📅 Simulation de {a.annees} années (style: {a.style})...")
         chronique = chronique_hex(monde, annees=a.annees, seed=a.seed, P=P, 
                                    style_narratif=a.style)
         
-        # Afficher la chronique textuelle
         print("\n" + generer_chronique_textuelle(monde))
         
-        # v1.1 : Générer une chronique régionale
+        # v1.2 : Générer une chronique de royaume avec titre nettoyé
         print("\n" + "=" * 70)
-        print("CHRONIQUE RÉGIONALE (Cendrelune)")
-        print("=" * 70)
-        chronique_region = generer_chronique_regionale(monde, 0, style=a.style, seed=a.seed)
-        print(chronique_region)
-        
-        # v1.1 : Générer une chronique de royaume
-        print("\n" + "=" * 70)
-        print("CHRONIQUE DU ROYAUME")
+        print("CHRONIQUE DU ROYAUME (titre nettoyé)")
         print("=" * 70)
         chronique_royaume = generer_chronique_royaume(
             monde, "Royaume du Nord", [0, 1], 
@@ -807,31 +727,28 @@ if __name__ == "__main__":
         )
         print(chronique_royaume)
         
-        # v1.1 : Générer une chronique de continent
+        # v1.2 : Générer une chronique de continent avec titres nettoyés
         print("\n" + "=" * 70)
-        print("CHRONIQUE DU CONTINENT")
+        print("CHRONIQUE DU CONTINENT (titres nettoyés)")
         print("=" * 70)
         royaumes = {
             "Royaume du Nord": [0, 1],
             "Royaume du Sud": [2, 3],
         }
         chronique_continent = generer_chronique_continent(
-            monde, "Nordheim", royaumes,
+            monde, "Continent de Nordheim", royaumes,
             style=a.style, seed=a.seed
         )
         print(chronique_continent)
         
-        # Sauvegarder
         path_save = Path("/tmp/test_monde_hex.json")
         sauvegarder_monde(monde, path_save)
         print(f"\n💾 Monde sauvegardé : {path_save}")
         
-        # Recharger et vérifier
         monde_charge = charger_monde(path_save)
         if monde_charge:
             print(f"✅ Monde rechargé : année {monde_charge['annee']}, {len(monde_charge['regions'])} régions")
             
-            # Vérifier que les textes narratifs sont bien présents
             nb_textes = 0
             for rid, region in monde_charge["regions"].items():
                 for evt in region["evenements"]:
