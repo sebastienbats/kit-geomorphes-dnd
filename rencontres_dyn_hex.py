@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-RENCONTRES DYNAMIQUES HEXAGONALES FRACTALES (v2.1)
+RENCONTRES DYNAMIQUES HEXAGONALES FRACTALES (v2.2)
 ===================================================
-CORRECTIF v2.1 :
-  * Péages = sous-échantillon représentatif (1 par paire de régions),
-    pas toutes les cellules frontalières.
-  * dist_frontiere : distance réelle à la frontière la plus proche (BFS).
-  * SEUIL_FRONTIERE = 2, SEUIL_CAPITALE = 4 (adaptés à 20×20).
-  * "Intérieur royaume" = hexagone à > SEUIL_FRONTIERE d'une frontière
-    ET à > SEUIL_CAPITALE d'une capitale.
+CORRECTIFS :
+  v2.1 :
+    * Péages = sous-échantillon représentatif (1 par paire de régions)
+    * dist_frontiere / dist_capitale via BFS
+    * SEUIL_FRONTIERE = 2, SEUIL_CAPITALE = 4
+  v2.2 (NOUVEAU) :
+    * Zones de guerre : ~25% des frontières sont désignées comme "lignes de front"
+      de manière déterministe (basée sur seed + IDs des régions).
+    * Hiérarchie : zone_guerre > peage > frontiere > capitale_proche > interieur
+    * Les hexagones en zone de guerre ont des rencontres spécifiques (soldats,
+      mercenaires, pillards) et une probabilité de rencontre plus élevée (50%).
+    * Le paramètre `seed` est ajouté à precompute_hex() pour reproductibilité.
 """
 import random
 import hex_utils as HU
@@ -53,27 +58,42 @@ TABLES_HEX_POLITIQUE = {
         ("nobles", 0.25), ("gardes_royales", 0.30), ("courtisans", 0.20),
         ("ambassadeurs", 0.15), ("serviteurs", 0.10),
     ],
+    # NOUVEAU v2.2 : zone de guerre (lignes de front actives)
     "zone_guerre": [
         ("soldats", 0.30), ("mercenaires", 0.25), ("blessés", 0.20),
         ("pillards", 0.15), ("déserteurs", 0.10),
     ],
 }
 
-# CORRECTIF v2.1 : seuils adaptés à une grille 20×20
+# Seuils adaptés à une grille 20×20
 SEUIL_FRONTIERE = 2   # hexagones
 SEUIL_CAPITALE = 4    # hexagones
 
+# Taux de frontières devenant des zones de guerre (25%)
+TAUX_ZONE_GUERRE = 0.25
+
+# Rayon d'influence d'une zone de guerre autour de la frontière (1 hex)
+RAYON_ZONE_GUERRE = 1
+
 # ===========================================================================
-# 3) PRÉCALCUL DU CONTEXTE POLITIQUE (v2.1 - CORRECTIF PÉAGES)
+# 3) PRÉCALCUL DU CONTEXTE POLITIQUE (v2.2 - avec zones de guerre)
 # ===========================================================================
-def precompute_hex(grid_hex, pol):
+def precompute_hex(grid_hex, pol, seed=42):
     """
     Précalcule les données pour les tables de rencontres hexagonales fractales.
     
-    CORRECTIF v2.1 :
-      - Les péages sont un SOUS-ÉCHANTILLON (1 par paire de régions adjacentes)
-      - dist_frontiere : BFS depuis toutes les frontières
-      - dist_capitale : BFS depuis toutes les capitales
+    PARAMÈTRES :
+      grid_hex : grille hexagonale
+      pol : politique hexagonale (résultat de calcul_politique_hex_contraint())
+      seed : seed pour reproductibilité (NOUVEAU v2.2)
+    
+    CORRECTIFS :
+      v2.1 : péages sous-échantillonnés, BFS pour distances
+      v2.2 : détection déterministe des zones de guerre
+    
+    RETOURNE : dict avec données précalculées
+      - war_zone_cells : set de (x, y) en zone de guerre
+      - war_frontiers : liste des paires de régions en conflit
     """
     h = len(grid_hex)
     w = len(grid_hex[0]) if h > 0 else 0
@@ -106,9 +126,8 @@ def precompute_hex(grid_hex, pol):
         frontier_cells.add((x1, y1))
         frontier_cells.add((x2, y2))
     
-    # 3. CORRECTIF v2.1 : Péages = 1 par paire de régions adjacentes
-    # On regroupe les arêtes frontières par paire (r1, r2) et on en garde 1
-    peages_dict = {}  # (min(r1,r2), max(r1,r2)) -> ((x1,y1),(x2,y2))
+    # 3. Péages = 1 par paire de régions adjacentes
+    peages_dict = {}
     for (x1, y1), (x2, y2), _ in borders:
         r1 = realm[y1][x1]
         r2 = realm[y2][x2]
@@ -123,7 +142,47 @@ def precompute_hex(grid_hex, pol):
         peage_cells.add((x1, y1))
         peage_cells.add((x2, y2))
     
-    # 4. CORRECTIF v2.1 : BFS pour dist_frontiere et dist_capitale
+    # ===================================================================
+    # NOUVEAU v2.2 : Détection des Zones de Guerre
+    # ===================================================================
+    # On détermine quelles paires de régions sont en "guerre" de manière
+    # déterministe (basée sur seed + IDs des régions).
+    war_frontiers = set()  # paires (min(r1,r2), max(r1,r2)) en conflit
+    war_zone_cells = set()  # hexagones dans les zones de guerre
+    
+    # Parcourir toutes les paires de régions adjacentes
+    for (r1, r2) in peages_dict.keys():
+        # RNG déterministe : chaque paire a son propre seed dérivé
+        rng_tension = random.Random(seed + r1 * 7919 + r2 * 104729)
+        
+        # 25% des frontières deviennent des zones de guerre
+        if rng_tension.random() < TAUX_ZONE_GUERRE:
+            war_frontiers.add((r1, r2))
+    
+    # Marquer les hexagones autour des frontières en guerre
+    for (x, y) in frontier_cells:
+        r = realm[y][x]
+        if r == -1:
+            continue
+        # Vérifier si cet hexagone est adjacent à une frontière en guerre
+        for nx, ny in HU.get_neighbors(x, y, w, h):
+            nr = realm[ny][nx]
+            if nr == -1:
+                continue
+            # Si les deux régions sont en guerre
+            pair = (min(r, nr), max(r, nr))
+            if pair in war_frontiers:
+                # Marquer tous les hexagones dans le rayon d'influence
+                for dx in range(-RAYON_ZONE_GUERRE, RAYON_ZONE_GUERRE + 1):
+                    for dy in range(-RAYON_ZONE_GUERRE, RAYON_ZONE_GUERRE + 1):
+                        wx, wy = x + dx, y + dy
+                        if 0 <= wx < w and 0 <= wy < h:
+                            wr = realm[wy][wx]
+                            if wr in (r, nr):
+                                war_zone_cells.add((wx, wy))
+                break  # Pas besoin de vérifier les autres voisins
+    
+    # 4. BFS pour dist_frontiere et dist_capitale
     dist_frontiere = [[999] * w for _ in range(h)]
     dist_capitale = [[999] * w for _ in range(h)]
     
@@ -159,15 +218,18 @@ def precompute_hex(grid_hex, pol):
         "realm": realm,
         "frontier_cells": frontier_cells,
         "peage_cells": peage_cells,
+        "war_zone_cells": war_zone_cells,       # NOUVEAU v2.2
+        "war_frontiers": war_frontiers,          # NOUVEAU v2.2
         "dist_frontiere": dist_frontiere,
         "dist_capitale": dist_capitale,
         "peages_list": peages_list,
         "caps_list": caps,
         "regions": regions,
+        "seed": seed,
     }
 
 # ===========================================================================
-# 4) TABLES RÉGIONALES (v2.1)
+# 4) TABLES RÉGIONALES (v2.2 - avec zone de guerre)
 # ===========================================================================
 def tables_regionales_dyn_hex(grid_hex, P):
     tables = {}
@@ -197,12 +259,12 @@ def tables_regionales_dyn_hex(grid_hex, P):
     return tables, fam_sit
 
 # ===========================================================================
-# 5) TABLE LOCALE FRACTALE (v2.1 - CORRECTIF CONTEXTE)
+# 5) TABLE LOCALE FRACTALE (v2.2 - avec zone de guerre prioritaire)
 # ===========================================================================
 def table_locale_hex(grid_hex, P, x, y):
     """
     Retourne la table de rencontres pour la tuile hex (x, y).
-    CORRECTIF v2.1 : utilise dist_frontiere et dist_capitale (BFS).
+    CORRECTIF v2.2 : zone de guerre prioritaire sur tous les autres contextes.
     """
     h = len(grid_hex)
     w = len(grid_hex[0]) if h > 0 else 0
@@ -213,15 +275,20 @@ def table_locale_hex(grid_hex, P, x, y):
     tile = grid_hex[y][x][0]
     biome = tile["fam"]
     
-    is_peage = (x, y) in P["peage_cells"]
+    is_peage = (x, y) in P.get("peage_cells", set())
+    is_war_zone = (x, y) in P.get("war_zone_cells", set())
     dist_fro = P["dist_frontiere"][y][x]
     dist_cap = P["dist_capitale"][y][x]
     
     # 1. Table de base : biome
     table_biome = TABLES_HEX_BIOME.get(biome, [("aventuriers", 1.0)])
     
-    # 2. CORRECTIF v2.1 : contexte basé sur les DISTANCES
-    if is_peage:
+    # 2. CORRECTIF v2.2 : hiérarchie avec zone de guerre en priorité
+    if is_war_zone:
+        # Zone de guerre : 80% politique, 20% biome (très dangereux)
+        table_politique = TABLES_HEX_POLITIQUE["zone_guerre"]
+        poids_politique = 0.80
+    elif is_peage:
         table_politique = TABLES_HEX_POLITIQUE["peage"]
         poids_politique = 0.70
     elif dist_fro <= SEUIL_FRONTIERE:
@@ -231,7 +298,6 @@ def table_locale_hex(grid_hex, P, x, y):
         table_politique = TABLES_HEX_POLITIQUE["capitale_proche"]
         poids_politique = 0.50
     else:
-        # VRAI intérieur : loin des frontières ET des capitales
         table_politique = TABLES_HEX_POLITIQUE["interieur_royaume"]
         poids_politique = 0.30
     
@@ -249,9 +315,13 @@ def table_locale_hex(grid_hex, P, x, y):
     return table_combinee
 
 # ===========================================================================
-# 6) CONTEXTE DÉTAILLÉ (v2.1)
+# 6) CONTEXTE DÉTAILLÉ (v2.2 - avec zone de guerre)
 # ===========================================================================
 def get_contexte_hex(P, x, y):
+    """
+    Retourne le contexte détaillé d'un hexagone.
+    CORRECTIF v2.2 : zone de guerre prioritaire.
+    """
     h = len(P["realm"])
     w = len(P["realm"][0]) if h > 0 else 0
     
@@ -259,7 +329,8 @@ def get_contexte_hex(P, x, y):
         return None
     
     region_id = P["realm"][y][x]
-    is_peage = (x, y) in P["peage_cells"]
+    is_peage = (x, y) in P.get("peage_cells", set())
+    is_war_zone = (x, y) in P.get("war_zone_cells", set())
     dist_fro = P["dist_frontiere"][y][x]
     dist_cap = P["dist_capitale"][y][x]
     
@@ -269,8 +340,10 @@ def get_contexte_hex(P, x, y):
             region_nom = region.get("nom", region_nom)
             break
     
-    # CORRECTIF v2.1 : hiérarchie basée sur les distances
-    if is_peage:
+    # CORRECTIF v2.2 : hiérarchie avec zone de guerre en priorité
+    if is_war_zone:
+        contexte_type = "zone_guerre"
+    elif is_peage:
         contexte_type = "peage"
     elif dist_fro <= SEUIL_FRONTIERE:
         contexte_type = "frontiere"
@@ -283,6 +356,7 @@ def get_contexte_hex(P, x, y):
         "x": x, "y": y,
         "region_id": region_id,
         "region_nom": region_nom,
+        "is_war_zone": is_war_zone,
         "is_peage": is_peage,
         "dist_frontiere": dist_fro,
         "dist_capitale": dist_cap,
@@ -290,9 +364,13 @@ def get_contexte_hex(P, x, y):
     }
 
 # ===========================================================================
-# 7) VOYAGE HEXAGONAL FRACTAL (v2.1)
+# 7) VOYAGE HEXAGONAL FRACTAL (v2.2 - avec zones de guerre)
 # ===========================================================================
 def voyage_hex(grid_hex, P, tables, dep, arr, rng):
+    """
+    Calcule un voyage entre deux points hexagonaux avec rencontres fractales.
+    CORRECTIF v2.2 : probabilité de rencontre augmentée en zone de guerre (50%).
+    """
     h = len(grid_hex)
     w = len(grid_hex[0]) if h > 0 else 0
     
@@ -307,15 +385,18 @@ def voyage_hex(grid_hex, P, tables, dep, arr, rng):
         tile = grid_hex[y][x][0]
         biome = tile["fam"]
         region_id = P["realm"][y][x]
-        is_peage = (x, y) in P["peage_cells"]
+        is_peage = (x, y) in P.get("peage_cells", set())
+        is_war_zone = (x, y) in P.get("war_zone_cells", set())
         dist_fro = P["dist_frontiere"][y][x]
         dist_cap = P["dist_capitale"][y][x]
         
         changement_region = (region_precedente is not None and region_precedente != region_id)
         region_precedente = region_id
         
-        # Probabilité de rencontre selon contexte
-        if is_peage:
+        # CORRECTIF v2.2 : probabilité de rencontre selon contexte
+        if is_war_zone:
+            prob_rencontre = 0.50  # Très dangereux
+        elif is_peage:
             prob_rencontre = 0.40
         elif dist_fro <= SEUIL_FRONTIERE:
             prob_rencontre = 0.35
@@ -338,7 +419,10 @@ def voyage_hex(grid_hex, P, tables, dep, arr, rng):
                         rencontre_choisie = nom
                         break
                 
-                if is_peage:
+                # CORRECTIF v2.2 : contexte avec zone de guerre
+                if is_war_zone:
+                    contexte = "zone_guerre"
+                elif is_peage:
                     contexte = "peage"
                 elif dist_fro <= SEUIL_FRONTIERE:
                     contexte = "frontiere"
@@ -364,19 +448,58 @@ def voyage_hex(grid_hex, P, tables, dep, arr, rng):
     return chemin, journal
 
 # ===========================================================================
-# 8) CLI DE TEST
+# 8) FONCTIONS UTILITAIRES (NOUVEAU v2.2)
+# ===========================================================================
+def get_war_zones_stats(P):
+    """
+    Retourne des statistiques sur les zones de guerre.
+    
+    RETOURNE : dict avec :
+      - total_war_cells : nombre d'hexagones en zone de guerre
+      - war_frontiers : liste des paires de régions en conflit
+      - pourcentage : % de la grille en zone de guerre
+    """
+    h = len(P["realm"])
+    w = len(P["realm"][0]) if h > 0 else 0
+    total = w * h
+    war_cells = P.get("war_zone_cells", set())
+    
+    return {
+        "total_war_cells": len(war_cells),
+        "war_frontiers": list(P.get("war_frontiers", set())),
+        "pourcentage": len(war_cells) * 100.0 / total if total > 0 else 0.0,
+    }
+
+def get_regions_en_guerre(P):
+    """
+    Retourne la liste des paires de régions en guerre.
+    Format : [(r1_id, r2_id, r1_nom, r2_nom), ...]
+    """
+    war_frontiers = P.get("war_frontiers", set())
+    regions = {r["id"]: r.get("nom", f"Région {r['id']+1}") for r in P.get("regions", [])}
+    
+    resultats = []
+    for (r1, r2) in war_frontiers:
+        nom1 = regions.get(r1, f"Région {r1+1}")
+        nom2 = regions.get(r2, f"Région {r2+1}")
+        resultats.append((r1, r2, nom1, nom2))
+    
+    return resultats
+
+# ===========================================================================
+# 9) CLI DE TEST
 # ===========================================================================
 if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Rencontres dynamiques hexagonales fractales (v2.1)")
+    ap = argparse.ArgumentParser(description="Rencontres dynamiques hexagonales fractales (v2.2)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     a = ap.parse_args()
     
     if a.test:
-        print("Test de rencontres hexagonales fractales (v2.1)")
+        print("Test de rencontres hexagonales fractales (v2.2)")
         print("=" * 70)
         
         w, h = 20, 20
@@ -394,7 +517,6 @@ if __name__ == "__main__":
                 {"id": 3, "nom": "Royaume du Sud-Est", "capital": (16, 16)},
             ],
         }
-        # Diviser en 4 quadrants
         for y in range(h):
             for x in range(w):
                 if x < 10 and y < 10:
@@ -406,20 +528,33 @@ if __name__ == "__main__":
                 else:
                     pol["realm"][y][x] = 3
         
-        P = precompute_hex(grid_hex, pol)
+        # NOUVEAU v2.2 : passer le seed à precompute_hex
+        P = precompute_hex(grid_hex, pol, seed=a.seed)
         
         print(f"Régions : {len(P['dominant_biome'])}")
         print(f"Capitales : {len(P['caps_list'])}")
-        print(f"Péages : {len(P['peages_list'])}  ← devrait être ~6 (1 par paire)")
+        print(f"Péages : {len(P['peages_list'])}")
+        
+        # NOUVEAU v2.2 : statistiques zones de guerre
+        war_stats = get_war_zones_stats(P)
+        print(f"Zones de guerre : {war_stats['total_war_cells']} hexagones ({war_stats['pourcentage']:.1f}%)")
+        
+        regions_guerre = get_regions_en_guerre(P)
+        print(f"Régions en conflit : {len(regions_guerre)} paire(s)")
+        for r1, r2, n1, n2 in regions_guerre:
+            print(f"   ⚔️  {n1} ↔ {n2}")
         
         # Statistiques des contextes
-        contextes_count = {"interieur_royaume": 0, "frontiere": 0, "peage": 0, "capitale_proche": 0}
+        contextes_count = {
+            "interieur_royaume": 0, "frontiere": 0, "peage": 0,
+            "capitale_proche": 0, "zone_guerre": 0
+        }
         for y in range(h):
             for x in range(w):
                 ctx = get_contexte_hex(P, x, y)
                 contextes_count[ctx["contexte_type"]] += 1
         
-        print(f"\nRépartition des contextes sur la grille 20×20 :")
+        print(f"\nRépartition des contextes sur la grille {w}×{h} :")
         for ctx, count in contextes_count.items():
             print(f"  {ctx:25s} : {count:3d} hexagones ({count*100/400:.1f}%)")
         
@@ -431,8 +566,28 @@ if __name__ == "__main__":
             ("Près capitale", (3, 3)),
             ("Sur frontière", (9, 5)),
             ("Sur péage", P['peages_list'][0][0] if P['peages_list'] else (10, 10)),
-            ("Intérieur", (5, 5) if contextes_count["interieur_royaume"] > 0 else None),
         ]
+        
+        # Chercher un hexagone en zone de guerre
+        war_hex = None
+        for (wx, wy) in P.get("war_zone_cells", set()):
+            war_hex = (wx, wy)
+            break
+        if war_hex:
+            test_points.append(("Zone de guerre", war_hex))
+        
+        # Chercher un intérieur
+        int_hex = None
+        for y in range(h):
+            for x in range(w):
+                ctx = get_contexte_hex(P, x, y)
+                if ctx["contexte_type"] == "interieur_royaume":
+                    int_hex = (x, y)
+                    break
+            if int_hex:
+                break
+        if int_hex:
+            test_points.append(("Intérieur", int_hex))
         
         for nom, pos in test_points:
             if pos:
@@ -443,6 +598,22 @@ if __name__ == "__main__":
                 if table:
                     top3 = table[:3]
                     print(f"   → Top 3 : {', '.join(f'{n} ({p*100:.0f}%)' for n, p in top3)}")
+        
+        # Test de voyage
+        print("\n" + "=" * 70)
+        print("Test de voyage (3,3) → (16,16)")
+        rng = random.Random(a.seed + 777)
+        tables, fam_sit = tables_regionales_dyn_hex(grid_hex, P)
+        chemin, journal = voyage_hex(grid_hex, P, tables, (3, 3), (16, 16), rng)
+        print(f"Chemin : {len(chemin)} étapes")
+        print(f"Rencontres : {len(journal)} événements")
+        
+        if journal:
+            contextes_voyage = {}
+            for evt in journal:
+                ctx = evt['contexte']
+                contextes_voyage[ctx] = contextes_voyage.get(ctx, 0) + 1
+            print(f"Contextes rencontrés : {contextes_voyage}")
         
         print("\n✓ Test passé")
         sys.exit(0)
