@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-POLITIQUE HEXAGONALE HIÉRARCHIQUE (v1.1)
+POLITIQUE HEXAGONALE HIÉRARCHIQUE (v1.2)
 ========================================
 Voronoï avec contraintes parentales pour cohérence fractale.
 
@@ -21,6 +21,12 @@ Chaîne d'échelles :
   → Duché (10×10, 1 km/hex) → Tactique (20×20, 25 m/hex)
 
 Chaque niveau hérite des contraintes du niveau supérieur via `parent_realm`.
+
+CORRECTIF v1.2 :
+  * FIX dépaquetage de `seeds` (tuples à 3 éléments x, y, rid)
+    dans la boucle de contrainte parentale et la construction des régions.
+    Avant : `for rid, cap in seeds:` → ValueError: too many values to unpack
+    Après : `for x_seed, y_seed, rid in seeds:`
 """
 import random
 import json
@@ -166,6 +172,7 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
     # ===================================================================
     # 4. Voronoï avec contrainte : chaque cellule enfant appartient à la 
     #    même région parente que sa capitale
+    #    seeds contient des tuples (x, y, region_id) pour hex_voronoi
     # ===================================================================
     seeds = []
     region_id = 0
@@ -184,6 +191,7 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
     # Si une cellule enfant a été assignée à une région dont la capitale
     # est dans un parent différent, on la re-assigne à la région la plus
     # proche du BON parent.
+    # CORRECTIF v1.2 : dépaquetage correct de seeds (x, y, rid)
     # ===================================================================
     if parent_realm is not None:
         corrections = 0
@@ -198,9 +206,10 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
                     # Trouver la région enfant la plus proche dont le parent match
                     best_region = assigned_region
                     best_dist = float('inf')
-                    for rid, cap in seeds:
+                    # CORRECTIF v1.2 : seeds est une liste de (x_seed, y_seed, rid)
+                    for x_seed, y_seed, rid in seeds:
                         if parent_of_region[rid] == actual_parent:
-                            dist = HU.hex_distance(x, y, cap[0], cap[1])
+                            dist = HU.hex_distance(x, y, x_seed, y_seed)
                             if dist < best_dist:
                                 best_dist = dist
                                 best_region = rid
@@ -211,15 +220,16 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
     
     # ===================================================================
     # 6. Construire la liste des régions avec noms et couleurs
+    # CORRECTIF v1.2 : dépaquetage correct de seeds
     # ===================================================================
     regions = []
-    for i, cap in enumerate(seeds):
+    for x_seed, y_seed, rid in seeds:
         region = {
-            "id": i,
-            "capital": cap,
-            "parent_id": parent_of_region.get(i),
-            "couleur": ROYAUME_COLORS[i % len(ROYAUME_COLORS)],
-            "nom": f"Région {i + 1}",
+            "id": rid,
+            "capital": (x_seed, y_seed),
+            "parent_id": parent_of_region.get(rid),
+            "couleur": ROYAUME_COLORS[rid % len(ROYAUME_COLORS)],
+            "nom": f"Région {rid + 1}",
         }
         regions.append(region)
     
@@ -622,7 +632,7 @@ if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Politique hexagonale hiérarchique (v1.1)")
+    ap = argparse.ArgumentParser(description="Politique hexagonale hiérarchique (v1.2)")
     ap.add_argument("--audit", action="store_true", help="Audit du module")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
