@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-HÉRALDIQUE HEXAGONALE HIÉRARCHIQUE (v1.1)
+HÉRALDIQUE HEXAGONALE HIÉRARCHIQUE (v1.2)
 ==========================================
 Génère noms, titres, blasons et devises adaptés à chaque niveau fractal.
 
-CORRECTIFS v1.1 :
-  * Élisions héraldiques : "d'or", "d'argent", "d'azur" (au lieu de "de or")
-  * Articles contractés : "des Champs", "du Nord" (au lieu de "de les")
-  * Noms de baronnies : pas de double tiret, capitalisation correcte
-  * Titres : pas de répétition "Royaume de Royaume X"
-  * Description blason : cohérence grammaticale
+CORRECTIFS :
+  v1.1 :
+    * Élisions héraldiques : "d'or", "d'argent", "d'azur" (au lieu de "de or")
+    * Articles contractés dans les banques de noms
+    * Noms de baronnies : pas de double tiret, capitalisation correcte
+    * Titres : pas de répétition "Royaume de Royaume X"
+    * Description blason : cohérence grammaticale
+  v1.2 (NOUVEAU) :
+    * Contraction "de le" → "du" dans les titres (ex: "Duché du Val de Fer")
+    * Contraction "de les" → "des" dans les titres (ex: "Duché des Champs")
+    * Respect des élisions "de l'" et "de la" (pas de contraction)
 """
 import random
 import json
@@ -40,7 +45,6 @@ SUFFIXES_ROYAUMES = [
     "pic", "valle", "combe", "rive", "port", "gué",
 ]
 
-# CORRECTIF v1.1 : articles déjà contractés dans les préfixes
 PREFIXES_DUCHES = [
     "la Rivière", "la Montagne", "la Forêt", "la Plaine", "la Mer",
     "le Val", "le Pic", "le Roc", "le Gué", "le Port",
@@ -54,7 +58,6 @@ SUFFIXES_DUCHES = [
     "des Ombres", "des Lumières", "des Tempêtes", "des Vents",
 ]
 
-# CORRECTIF v1.1 : préfixes sans tiret final, suffixes sans tiret initial
 PREFIXES_BARONNIES = [
     "Saint", "Val", "Mont", "Roc", "Bois", "Champ",
     "Fon", "Bel", "Château", "Vieux", "Neuf", "Grand",
@@ -94,9 +97,8 @@ TITRES_NOBILIAIRES = {
 }
 
 # ===========================================================================
-# 3) ÉLISIONS HÉRALDIQUES (CORRECTIF v1.1)
+# 3) ÉLISIONS HÉRALDIQUES
 # ===========================================================================
-# En héraldique française, on utilise "d'" devant les voyelles
 COULEURS_AVEC_ELISION = {
     "or": "d'or",
     "argent": "d'argent",
@@ -216,15 +218,13 @@ DEVISES_PAR_CONTEXTE = {
 }
 
 # ===========================================================================
-# 6) HELPERS DE FORMATTAGE (CORRECTIFS v1.1)
+# 6) HELPERS DE FORMATTAGE
 # ===========================================================================
 def _formater_nom_duche(prefixe, suffixe):
     """
     Formate un nom de duché avec articles contractés corrects.
     Ex: "les Champs" + "d'Argent" → "les Champs d'Argent"
     """
-    # Si le suffixe commence déjà par "d'" ou "de " ou "du " ou "des ",
-    # on l'accole directement
     if suffixe.startswith(("d'", "de ", "du ", "des ", "de l'")):
         return f"{prefixe} {suffixe}"
     return f"{prefixe} {suffixe}"
@@ -234,9 +234,7 @@ def _formater_nom_baronnie(prefixe, suffixe):
     Formate un nom de baronnie sans double tiret, avec capitalisation.
     Ex: "Château" + "gué" → "Château-du-Gué"
     """
-    # CORRECTIF v1.1 : un seul tiret entre préfixe et suffixe
     nom_compose = f"{prefixe}-{suffixe}"
-    # Capitaliser chaque partie
     parties = nom_compose.split("-")
     parties_capitalisees = [p.capitalize() for p in parties]
     return "-".join(parties_capitalisees)
@@ -323,12 +321,21 @@ def generer_nom_hierarchique(niveau, seed, parent_nom=None, noms_pris=None):
         raise ValueError(f"Niveau inconnu : {niveau}")
 
 # ===========================================================================
-# 8) GÉNÉRATION DE TITRES (CORRECTIF v1.1)
+# 8) GÉNÉRATION DE TITRES (CORRECTIF v1.2 - Articles contractés)
 # ===========================================================================
 def generer_titre_complet(niveau, nom, sexe="masculin"):
     """
     Génère un titre complet.
-    CORRECTIF v1.1 : évite la répétition "Royaume de Royaume X"
+    
+    CORRECTIFS :
+      v1.1 : évite la répétition "Royaume de Royaume X"
+      v1.2 : contraction "de le" → "du", "de les" → "des"
+    
+    Exemples :
+      "le Val de Fer" → "Duché du Val de Fer" (pas "Duché de le Val de Fer")
+      "les Champs d'Argent" → "Duché des Champs d'Argent"
+      "la Rivière d'Or" → "Duché de la Rivière d'Or"
+      "l'Aiguille de Fer" → "Duché de l'Aiguille de Fer"
     """
     infos = TITRES_NOBILIAIRES[niveau]
     
@@ -339,25 +346,29 @@ def generer_titre_complet(niveau, nom, sexe="masculin"):
     
     territoire = infos["territoire"][0]
     
-    # CORRECTIF v1.1 : si le nom contient déjà le mot du territoire, ne pas le répéter
+    # Nettoyage du nom (éviter répétition "Royaume de Royaume X")
     nom_clean = nom
     if nom and territoire.lower() in nom.lower():
-        # Ex: "Royaume de Cendrelune" → on garde juste "Cendrelune"
         nom_clean = nom.replace(territoire, "").strip()
         if nom_clean.lower().startswith("de "):
             nom_clean = nom_clean[3:].strip()
     
-    # CORRECTIF v1.1 : gestion des articles pour duchés/baronnies
-    if nom_clean and niveau in ("duche", "baronnie"):
-        # "les Champs d'Argent" → "Duché des Champs d'Argent"
+    # CORRECTIF v1.2 : gestion correcte des articles avec contractions
+    if nom_clean:
         if nom_clean.startswith("les "):
-            titre_complet = f"{territoire} {nom_clean}"
-        elif nom_clean.startswith("la ") or nom_clean.startswith("le "):
+            # "les Champs d'Argent" → "Duché des Champs d'Argent"
+            titre_complet = f"{territoire} des {nom_clean[4:]}"
+        elif nom_clean.startswith("le "):
+            # "le Val de Fer" → "Duché du Val de Fer"
+            titre_complet = f"{territoire} du {nom_clean[3:]}"
+        elif nom_clean.startswith("la "):
+            # "la Rivière d'Argent" → "Duché de la Rivière d'Argent"
+            titre_complet = f"{territoire} de {nom_clean}"
+        elif nom_clean.startswith("l'"):
+            # "l'Aiguille d'Or" → "Duché de l'Aiguille d'Or"
             titre_complet = f"{territoire} de {nom_clean}"
         else:
             titre_complet = f"{territoire} de {nom_clean}"
-    elif nom_clean:
-        titre_complet = f"{territoire} de {nom_clean}"
     else:
         titre_complet = territoire
     
@@ -370,7 +381,7 @@ def generer_titre_complet(niveau, nom, sexe="masculin"):
     }
 
 # ===========================================================================
-# 9) GÉNÉRATION DE BLASONS (CORRECTIF v1.1)
+# 9) GÉNÉRATION DE BLASONS
 # ===========================================================================
 def generer_blason(niveau, biome_dominant, contexte=None, seed=42, parent_blason=None):
     rng = random.Random(seed)
@@ -409,14 +420,12 @@ def generer_blason(niveau, biome_dominant, contexte=None, seed=42, parent_blason
 def _generer_description_blason(partition, couleurs, figures):
     """
     Génère une description héraldique grammaticalement correcte.
-    CORRECTIF v1.1 : élisions et conjonctions correctes
     """
     if not couleurs or not figures:
         return "Blason non défini"
     
     figure_principale = figures[0]
     
-    # CORRECTIF v1.1 : appliquer les élisions
     couleurs_heraldiques = [couleur_heraldique(nom) for nom, _ in couleurs]
     
     if len(couleurs) == 1:
@@ -554,13 +563,13 @@ if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Héraldique hexagonale hiérarchique (v1.1)")
+    ap = argparse.ArgumentParser(description="Héraldique hexagonale hiérarchique (v1.2)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     a = ap.parse_args()
     
     if a.test:
-        print("Test d'héraldique hexagonale hiérarchique (v1.1)")
+        print("Test d'héraldique hexagonale hiérarchique (v1.2)")
         print("=" * 70)
         
         print("\n📛 GÉNÉRATION DE NOMS PAR NIVEAU")
@@ -584,6 +593,31 @@ if __name__ == "__main__":
             print(f"  {titre['titre_complet']}")
             print(f"    Souverain : {titre['souverain']}")
             print(f"    Adresse : {titre['adresse']}")
+        
+        # Test spécifique des contractions (v1.2)
+        print("\n🔍 TEST DES CONTRACTIONS (v1.2)")
+        print("-" * 70)
+        
+        tests_contractions = [
+            ("duche", "le Val de Fer"),
+            ("duche", "les Champs d'Argent"),
+            ("duche", "la Rivière d'Or"),
+            ("duche", "l'Aiguille de Fer"),
+            ("baronnie", "le Mont-Saint"),
+            ("baronnie", "les Vaux"),
+        ]
+        
+        contractions_ok = True
+        for niveau, nom in tests_contractions:
+            titre = generer_titre_complet(niveau, nom)
+            tc = titre["titre_complet"]
+            
+            # Vérifier qu'il n'y a pas de "de le" ou "de les"
+            if " de le " in tc or " de les " in tc:
+                print(f"  ❌ {tc} (contraction manquante)")
+                contractions_ok = False
+            else:
+                print(f"  ✅ {tc}")
         
         print("\n🛡️  GÉNÉRATION DE BLASONS")
         print("-" * 70)
@@ -663,6 +697,12 @@ if __name__ == "__main__":
             print(f"  ❌ Article non contracté : {nom_duche}")
         else:
             print(f"  ✅ Articles corrects : {nom_duche}")
+        
+        # Test 4 : contractions dans les titres (v1.2)
+        if contractions_ok:
+            print(f"  ✅ Contractions correctes (de le → du, de les → des)")
+        else:
+            print(f"  ❌ Erreurs de contraction détectées")
         
         print("\n✓ Test passé")
         sys.exit(0)
