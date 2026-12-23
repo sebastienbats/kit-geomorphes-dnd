@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-RENCONTRES DYNAMIQUES HEXAGONALES FRACTALES (v2.3)
+RENCONTRES DYNAMIQUES HEXAGONALES FRACTALES (v2.4)
 ===================================================
 CORRECTIFS :
   v2.1 :
@@ -11,9 +11,12 @@ CORRECTIFS :
   v2.2 :
     * Zones de guerre : détection déterministe (seed + IDs des régions)
     * Hiérarchie : zone_guerre > peage > frontiere > capitale_proche > interieur
-  v2.3 (NOUVEAU - Réalisme) :
+  v2.3 :
     * TAUX_ZONE_GUERRE réduit à 0.15 (15% des frontières en conflit)
     * RAYON_ZONE_GUERRE réduit à 0 (seuls les hexagones frontaliers exacts)
+  v2.4 (NOUVEAU - Réalisme géopolitique) :
+    * MAX_CONFLITS = 3 : maximum 3 guerres simultanées dans le monde
+    * Tri par score de tension décroissant pour sélectionner les conflits les plus probables
     * Résultat : ~5-10% de la carte en zone de guerre (conflits localisés et dramatiques)
 """
 import random
@@ -68,16 +71,23 @@ TABLES_HEX_POLITIQUE = {
 SEUIL_FRONTIERE = 2   # hexagones
 SEUIL_CAPITALE = 4    # hexagones
 
-# CORRECTIF v2.3 : Réalisme des zones de guerre
-TAUX_ZONE_GUERRE = 0.15  # 15% des frontières deviennent des lignes de front actives
-RAYON_ZONE_GUERRE = 0    # Rayon = 0 : seuls les hexagones strictement frontaliers sont en guerre
+# CORRECTIF v2.3 + v2.4 : Réalisme des zones de guerre
+TAUX_ZONE_GUERRE = 0.15      # Seuil de tension minimum (15%)
+RAYON_ZONE_GUERRE = 0        # Rayon = 0 : hexagones frontaliers exacts uniquement
+MAX_CONFLITS = 3             # Maximum 3 guerres simultanées dans le monde (v2.4)
 
 # ===========================================================================
-# 3) PRÉCALCUL DU CONTEXTE POLITIQUE (v2.3)
+# 3) PRÉCALCUL DU CONTEXTE POLITIQUE (v2.4 - Réalisme géopolitique)
 # ===========================================================================
 def precompute_hex(grid_hex, pol, seed=42):
     """
     Précalcule les données pour les tables de rencontres hexagonales fractales.
+    
+    CORRECTIF v2.4 :
+      - Calcul des scores de tension pour toutes les paires de régions
+      - Tri par score décroissant
+      - Limitation à MAX_CONFLITS conflits actifs simultanés
+      - Résultat : ~5-10% de la carte en zone de guerre (réaliste)
     """
     h = len(grid_hex)
     w = len(grid_hex[0]) if h > 0 else 0
@@ -127,18 +137,30 @@ def precompute_hex(grid_hex, pol, seed=42):
         peage_cells.add((x2, y2))
     
     # ===================================================================
-    # v2.2 + v2.3 : Détection des Zones de Guerre (Réaliste)
+    # v2.4 : Détection des Zones de Guerre (Réalisme géopolitique)
     # ===================================================================
     war_frontiers = set()
     war_zone_cells = set()
     
-    # Déterminer quelles paires de régions sont en "guerre"
+    # 1. Calculer toutes les paires candidates avec leur "score de tension"
+    candidates_tension = []
     for (r1, r2) in peages_dict.keys():
         rng_tension = random.Random(seed + r1 * 7919 + r2 * 104729)
-        if rng_tension.random() < TAUX_ZONE_GUERRE:
-            war_frontiers.add((r1, r2))
+        score = rng_tension.random()
+        candidates_tension.append((score, r1, r2))
     
-    # Marquer les hexagones en zone de guerre (rayon contrôlé)
+    # 2. Trier par score décroissant (les plus "tendus" d'abord)
+    candidates_tension.sort(reverse=True)
+    
+    # 3. Limiter à MAX_CONFLITS conflits actifs (réalisme géopolitique)
+    for score, r1, r2 in candidates_tension:
+        if score < TAUX_ZONE_GUERRE:
+            break  # Les autres sont en dessous du seuil
+        if len(war_frontiers) >= MAX_CONFLITS:
+            break  # Limite atteinte
+        war_frontiers.add((r1, r2))
+    
+    # 4. Marquer les hexagones en zone de guerre (rayon contrôlé)
     for (x, y) in frontier_cells:
         r = realm[y][x]
         if r == -1:
@@ -158,7 +180,7 @@ def precompute_hex(grid_hex, pol, seed=42):
                                 war_zone_cells.add((wx, wy))
                 break
     
-    # 4. BFS pour dist_frontiere et dist_capitale
+    # 5. BFS pour dist_frontiere et dist_capitale
     dist_frontiere = [[999] * w for _ in range(h)]
     dist_capitale = [[999] * w for _ in range(h)]
     
@@ -436,13 +458,17 @@ if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Rencontres dynamiques hexagonales fractales (v2.3)")
+    ap = argparse.ArgumentParser(description="Rencontres dynamiques hexagonales fractales (v2.4)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     a = ap.parse_args()
     
     if a.test:
-        print("Test de rencontres hexagonales fractales (v2.3 - Réaliste)")
+        print("Test de rencontres hexagonales fractales (v2.4 - Réalisme géopolitique)")
+        print("=" * 70)
+        print(f"MAX_CONFLITS = {MAX_CONFLITS} (maximum de guerres simultanées)")
+        print(f"TAUX_ZONE_GUERRE = {TAUX_ZONE_GUERRE} (seuil de tension minimum)")
+        print(f"RAYON_ZONE_GUERRE = {RAYON_ZONE_GUERRE} (rayon d'influence)")
         print("=" * 70)
         
         w, h = 20, 20
@@ -468,7 +494,7 @@ if __name__ == "__main__":
         
         P = precompute_hex(grid_hex, pol, seed=a.seed)
         
-        print(f"Régions : {len(P['dominant_biome'])}")
+        print(f"\nRégions : {len(P['dominant_biome'])}")
         print(f"Capitales : {len(P['caps_list'])}")
         print(f"Péages : {len(P['peages_list'])}")
         
@@ -477,7 +503,7 @@ if __name__ == "__main__":
         
         regions_guerre = get_regions_en_guerre(P)
         if regions_guerre:
-            print(f"Conflits actifs ({len(regions_guerre)} paire(s)) :")
+            print(f"Conflits actifs ({len(regions_guerre)} paire(s), max {MAX_CONFLITS}) :")
             for r1, r2, n1, n2 in regions_guerre:
                 print(f"   ⚔️  {n1} ↔ {n2}")
         else:
@@ -494,8 +520,29 @@ if __name__ == "__main__":
         
         print(f"\nRépartition des contextes sur la grille {w}×{h} :")
         for ctx, count in contextes_count.items():
-            emoji = "⚔️" if ctx == "zone_guerre" else "  "
+            if ctx == "zone_guerre":
+                emoji = "⚔️"
+            elif ctx == "interieur_royaume":
+                emoji = "🏡"
+            elif ctx == "capitale_proche":
+                emoji = "👑"
+            elif ctx == "peage":
+                emoji = "🛂"
+            else:
+                emoji = "🗺️"
             print(f"  {emoji} {ctx:25s} : {count:3d} hexagones ({count*100/400:.1f}%)")
+        
+        # Vérification du réalisme
+        print(f"\n📊 Analyse de réalisme :")
+        if war_stats['pourcentage'] <= 20:
+            print(f"  ✅ Zones de guerre réalistes ({war_stats['pourcentage']:.1f}% ≤ 20%)")
+        else:
+            print(f"  ⚠️  Zones de guerre trop étendues ({war_stats['pourcentage']:.1f}% > 20%)")
+        
+        if len(regions_guerre) <= MAX_CONFLITS:
+            print(f"  ✅ Nombre de conflits respecté ({len(regions_guerre)} ≤ {MAX_CONFLITS})")
+        else:
+            print(f"  ⚠️  Trop de conflits ({len(regions_guerre)} > {MAX_CONFLITS})")
         
         print("\n✓ Test passé")
         sys.exit(0)
