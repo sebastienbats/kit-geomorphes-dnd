@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.8 (QUÊTES FRACTALES INTÉGRÉES)
-=========================================================================
+Couche service du Kit Géomorphes Web — v2.9 (HÉRALDIQUE HIÉRARCHIQUE INTÉGRÉE)
+===============================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -17,30 +17,25 @@ ARCHITECTURE :
     avec contraintes parentales : les frontières enfants
     ne traversent JAMAIS les frontières parentes.
   
-  Rencontres fractales (v2.1) :
-    Tables de rencontres contextuelles (biome + politique).
+  Rencontres fractales (v2.4) :
+    Tables de rencontres contextuelles (biome + politique + zones de guerre).
+    MAX_CONFLITS = 3 (réalisme géopolitique).
   
-  Quêtes narratives (v2.8 — NOUVEAU) :
-    Quêtes générées selon le contexte politique (frontière/péage/capitale/intérieur).
-    Voyages simulés avec obstacles via voyage_hex().
-    Récompenses pondérées par difficulté.
+  Quêtes narratives (v2.8) :
+    Quêtes générées selon le contexte politique.
+  
+  Héraldique hiérarchique (v2.9 — NOUVEAU) :
+    Noms, titres, blasons et devises adaptés à chaque niveau fractal.
+    Cohérence héraldique : les enfants héritent d'éléments du blason parent.
+    Devises adaptées au contexte politique (guerre, paix, prospérité).
 
-  Modules adaptés pour hex :
-    - hex_utils : primitives hexagonales (distances, A*, Voronoï)
-    - politique_hex : politique hiérarchique avec contraintes parentales
-    - kit_extensions_hex : politique hexagonale simple (fallback)
-    - rencontres_dyn_hex : tables régionales + voyages hex
-    - quetes_hex : quêtes narratives contextuelles
-    - interieur_hex : pont hex→carré pour intérieurs
-
-CORRECTIFS v2.8 :
-  * Intégration de quetes_hex.py (génération, sauvegarde, chargement, filtrage)
-  * generer_quetes_continent() : génère et sauvegarde les quêtes d'un continent
-  * get_quetes() : récupère les quêtes avec filtrage (contexte/difficulté/statut)
-  * get_quete_par_id() : récupère une quête spécifique
-  * mettre_a_jour_statut_quete() : modifie le statut d'une quête
-  * _build_continent() : génère les quêtes après les rencontres (Partie C.5)
-  * load_world() : charge les quêtes depuis quetes_hex.json
+CORRECTIFS v2.9 :
+  * Nouveau module : heraldique_hex.py (noms, titres, blasons, devises)
+  * _generer_fiches_heraldiques() : génère les fiches pour les 4 niveaux
+  * _build_continent() : enrichit chaque politique avec heraldique
+  * load_world() : charge les fiches heraldiques
+  * Sauvegarde : fiches_heraldique.json (fiches complètes)
+  * Rétrocompatibilité : fiches.json conservé (noms simples)
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -49,12 +44,9 @@ from pathlib import Path
 # ===========================================================================
 # GESTION DES CHEMINS D'IMPORT
 # ===========================================================================
-# service.py est dans server/, les modules sont à la racine du projet
-# ROOT doit pointer vers la racine du projet (parent de server/)
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-# Vérification des modules requis
 _MODULES_REQUIS = [
     'generateur_geomorphes_hex',
     'interieur_hex',
@@ -63,6 +55,7 @@ _MODULES_REQUIS = [
     'kit_extensions_hex',
     'rencontres_dyn_hex',
     'quetes_hex',
+    'heraldique_hex',
     'heraldique',
     'chronique',
     'interieur',
@@ -90,12 +83,13 @@ import politique_hex as PH
 import kit_extensions_hex as KH
 import rencontres_dyn_hex as RH
 import quetes_hex as QH
+import heraldique_hex as HH
 
 # Modules de logique (gardés pour compatibilité)
 import heraldique as H
 import chronique as C
 import interieur as I
-import hexmaps as HM  # Gardé pour gen_name()
+import hexmaps as HM
 
 # ===========================================================================
 # CONFIGURATION GLOBALE
@@ -151,7 +145,6 @@ def get_job(jid):
 # ===========================================================================
 _TILE_CACHE = {}
 def _find_tile_hex(tid):
-    """Retourne la tuile hexagonale du catalogue, avec cache et fallback."""
     if tid in _TILE_CACHE:
         return _TILE_CACHE[tid]
     for t in GH.CATALOGUE_HEX:
@@ -164,7 +157,6 @@ def _find_tile_hex(tid):
     return fallback
 
 def _dedupliquer_noms_royaumes(fiches, noms_royaumes_pris, cid, rng_nom):
-    """Garantit l'unicité des noms de royaumes à l'échelle du monde."""
     for f in fiches:
         base_nom = f.get("nom", "")
         tentatives = 0
@@ -185,7 +177,6 @@ def _dedupliquer_noms_royaumes(fiches, noms_royaumes_pris, cid, rng_nom):
 # 4) HÉRITAGE FRACTAL (biomes)
 # ===========================================================================
 def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
-    """Modifie biome_map pour qu'elle soit cohérente avec dominant_biome."""
     if not dominant_biome or dominant_biome == "EA":
         return
 
@@ -214,7 +205,6 @@ def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
                 biome_map[y][x] = dominant_biome
 
 def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
-    """Génère un niveau hexagonal avec héritage du biome dominant du parent."""
     print(f"[{level_name}] Génération {w}x{h} (seed={seed}) avec héritage...")
     
     dominant = GH.calculer_biome_dominant(parent_grid, exclure={"EA"})
@@ -243,18 +233,13 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
     return grid
 
 def _save_grid_hex(path, grid):
-    """Sérialise et sauvegarde une grille hexagonale."""
     data = GH.serialiser_grid_hex(grid)
     json.dump(data, open(path, "w"))
 
 # ===========================================================================
-# 5) HELPERS POLITIQUE HIÉRARCHIQUE (v2.7.1)
+# 5) HELPERS POLITIQUE HIÉRARCHIQUE
 # ===========================================================================
 def _upsample_realm(parent_realm, pw, ph, cw, ch):
-    """
-    Projette un realm parent (pw×ph) vers une grille enfant (cw×ch).
-    Utilise le nearest-neighbor avec coordonnées normalisées.
-    """
     if parent_realm is None:
         return None
     child_realm = [[-1] * cw for _ in range(ch)]
@@ -268,11 +253,6 @@ def _upsample_realm(parent_realm, pw, ph, cw, ch):
     return child_realm
 
 def _save_politique(path, pol, bords, peages):
-    """
-    Sérialise et sauvegarde une politique hexagonale.
-    CORRECTIF v2.7.1 : accès correct aux clés dict des péages
-    (p["pair"][0] au lieu de p[0]).
-    """
     data = {
         "realm": pol["realm"],
         "caps": pol["caps"],
@@ -291,7 +271,6 @@ def _save_politique(path, pol, bords, peages):
     json.dump(data, open(path, "w"))
 
 def _load_politique(path):
-    """Charge une politique hexagonale depuis un fichier JSON."""
     path = Path(path)
     if not path.exists():
         return None, [], []
@@ -310,23 +289,227 @@ def _load_politique(path):
         return None, [], []
 
 # ===========================================================================
-# 6) CONSTRUCTION D'UN CONTINENT (HEX FRACTAL + POLITIQUE + QUÊTES)
+# 6) HÉRALDIQUE HIÉRARCHIQUE (v2.9 — NOUVEAU)
+# ===========================================================================
+def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tactique,
+                                 grid_continent, grid_royaume, grid_duche, grid_tactique,
+                                 c_seed, noms_royaumes_pris):
+    """
+    Génère les fiches heraldiques pour les 4 niveaux hiérarchiques.
+    
+    RETOURNE : dict avec :
+      - continent : fiche du continent
+      - royaumes : liste de fiches des royaumes
+      - duches : liste de fiches des duchés
+      - baronnies : liste de fiches des baronnies
+      - fiches_simples : liste de fiches pour rétrocompatibilité
+    """
+    print(f"[heraldique] Génération des fiches hiérarchiques (seed={c_seed})...")
+    
+    # 1. FICHE CONTINENT (niveau 1)
+    fiche_continent = HH.generer_fiche_region(
+        niveau="continent",
+        nom=None,  # Généré automatiquement
+        biome_dominant=_biome_dominant_grid(grid_continent),
+        contexte="interieur_royaume",
+        seed=c_seed,
+    )
+    noms_royaumes_pris.add(fiche_continent["nom"])
+    
+    # 2. FICHES ROYAUMES (niveau 2) — 1 par région continent
+    fiches_royaumes = []
+    parent_blason_royaume = fiche_continent["blason"]
+    
+    for i, region in enumerate(pol_continent.get("regions", [])):
+        rid = region["id"]
+        biome = _biome_dominant_region(grid_continent, pol_continent["realm"], rid)
+        contexte = _contexte_dominant_region(pol_continent["realm"], rid, 
+                                              _precompute_contexte(grid_continent, pol_continent, c_seed))
+        
+        fiche = HH.generer_fiche_region(
+            niveau="royaume",
+            nom=region.get("nom"),  # Conserver le nom existant si présent
+            biome_dominant=biome,
+            contexte=contexte,
+            seed=c_seed + 100 + rid * 10,
+            parent_blason=parent_blason_royaume,
+        )
+        
+        # Déduplication
+        if fiche["nom"] in noms_royaumes_pris:
+            suffixe = 0
+            while f"{fiche['nom']}-{suffixe}" in noms_royaumes_pris:
+                suffixe += 1
+            fiche["nom"] = f"{fiche['nom']}-{suffixe}"
+        noms_royaumes_pris.add(fiche["nom"])
+        
+        # Mettre à jour la région avec les infos heraldiques
+        region["nom"] = fiche["nom"]
+        region["titre"] = fiche["titre"]
+        region["blason"] = fiche["blason"]
+        region["devise"] = fiche["devise"]
+        
+        fiches_royaumes.append(fiche)
+    
+    # 3. FICHES DUCHÉS (niveau 3) — 2 par royaume en moyenne
+    fiches_duches = []
+    for fiche_royaume in fiches_royaumes:
+        # Trouver les régions du royaume dans pol_royaume
+        regions_duche = [r for r in pol_royaume.get("regions", []) 
+                        if r.get("parent_id") == fiche_royaume.get("region_id_orig", 
+                                                                  fiches_royaumes.index(fiche_royaume))]
+        
+        for j, region_duche in enumerate(regions_duche):
+            rid = region_duche["id"]
+            biome = _biome_dominant_region(grid_royaume, pol_royaume["realm"], rid)
+            
+            fiche = HH.generer_fiche_region(
+                niveau="duche",
+                nom=None,
+                biome_dominant=biome,
+                contexte="interieur_royaume",
+                seed=c_seed + 2000 + rid * 10,
+                parent_nom=fiche_royaume["nom"],
+                parent_blason=fiche_royaume["blason"],
+            )
+            
+            if fiche["nom"] in noms_royaumes_pris:
+                suffixe = 0
+                while f"{fiche['nom']}-{suffixe}" in noms_royaumes_pris:
+                    suffixe += 1
+                fiche["nom"] = f"{fiche['nom']}-{suffixe}"
+            noms_royaumes_pris.add(fiche["nom"])
+            
+            region_duche["nom"] = fiche["nom"]
+            region_duche["titre"] = fiche["titre"]
+            region_duche["blason"] = fiche["blason"]
+            region_duche["devise"] = fiche["devise"]
+            
+            fiches_duches.append(fiche)
+    
+    # 4. FICHES BARONNIES (niveau 4) — échantillon représentatif
+    fiches_baronnies = []
+    nb_baronnies = min(8, len(pol_tactique.get("regions", [])))
+    
+    for k in range(nb_baronnies):
+        region_tact = pol_tactique["regions"][k] if k < len(pol_tactique["regions"]) else None
+        if not region_tact:
+            continue
+        
+        rid = region_tact["id"]
+        biome = _biome_dominant_region(grid_tactique, pol_tactique["realm"], rid)
+        
+        # Choisir un parent duché
+        parent_duche = fiches_duches[k % len(fiches_duches)] if fiches_duches else None
+        
+        fiche = HH.generer_fiche_region(
+            niveau="baronnie",
+            nom=None,
+            biome_dominant=biome,
+            contexte="interieur_royaume",
+            seed=c_seed + 3000 + rid * 10,
+            parent_nom=parent_duche["nom"] if parent_duche else None,
+            parent_blason=parent_duche["blason"] if parent_duche else None,
+        )
+        
+        if fiche["nom"] in noms_royaumes_pris:
+            suffixe = 0
+            while f"{fiche['nom']}-{suffixe}" in noms_royaumes_pris:
+                suffixe += 1
+            fiche["nom"] = f"{fiche['nom']}-{suffixe}"
+        noms_royaumes_pris.add(fiche["nom"])
+        
+        region_tact["nom"] = fiche["nom"]
+        region_tact["titre"] = fiche["titre"]
+        region_tact["blason"] = fiche["blason"]
+        region_tact["devise"] = fiche["devise"]
+        
+        fiches_baronnies.append(fiche)
+    
+    # 5. Fiches simples pour rétrocompatibilité
+    fiches_simples = []
+    for fiche in fiches_royaumes:
+        fiches_simples.append({
+            "nom": fiche["nom"],
+            "titre": fiche["titre"]["titre_complet"],
+            "devise": fiche["devise"],
+            "blason_description": fiche["blason"]["description"],
+        })
+    
+    print(f"[heraldique] ✅ {len(fiches_royaumes)} royaumes, {len(fiches_duches)} duchés, {len(fiches_baronnies)} baronnies")
+    
+    return {
+        "continent": fiche_continent,
+        "royaumes": fiches_royaumes,
+        "duches": fiches_duches,
+        "baronnies": fiches_baronnies,
+        "fiches_simples": fiches_simples,
+    }
+
+def _biome_dominant_grid(grid):
+    """Retourne le biome dominant d'une grille."""
+    biomes = {}
+    h = len(grid)
+    w = len(grid[0]) if h > 0 else 0
+    for y in range(h):
+        for x in range(w):
+            tile = grid[y][x][0]
+            fam = tile["fam"]
+            biomes[fam] = biomes.get(fam, 0) + 1
+    return max(biomes, key=biomes.get) if biomes else "PL"
+
+def _biome_dominant_region(grid, realm, region_id):
+    """Retourne le biome dominant d'une région."""
+    biomes = {}
+    h = len(grid)
+    w = len(grid[0]) if h > 0 else 0
+    for y in range(h):
+        for x in range(w):
+            if realm[y][x] == region_id:
+                tile = grid[y][x][0]
+                fam = tile["fam"]
+                biomes[fam] = biomes.get(fam, 0) + 1
+    return max(biomes, key=biomes.get) if biomes else "PL"
+
+def _precompute_contexte(grid, pol, seed):
+    """Précalcule le contexte politique (wrapper avec gestion d'erreur)."""
+    try:
+        return RH.precompute_hex(grid, pol, seed=seed)
+    except Exception as e:
+        print(f"[WARN] _precompute_contexte échoué : {e}")
+        return None
+
+def _contexte_dominant_region(realm, region_id, P):
+    """Retourne le contexte dominant d'une région."""
+    if P is None:
+        return "interieur_royaume"
+    
+    contextes = {}
+    h = len(realm)
+    w = len(realm[0]) if h > 0 else 0
+    
+    for y in range(h):
+        for x in range(w):
+            if realm[y][x] == region_id:
+                try:
+                    ctx = RH.get_contexte_hex(P, x, y)
+                    ctx_type = ctx["contexte_type"]
+                    contextes[ctx_type] = contextes.get(ctx_type, 0) + 1
+                except Exception:
+                    pass
+    
+    return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
+
+# ===========================================================================
+# 7) CONSTRUCTION D'UN CONTINENT (HEX FRACTAL + POLITIQUE + HÉRALDIQUE)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, noms_royaumes_pris=None):
-    """
-    Construit un continent avec pipeline hexagonal fractal complet.
-    4 niveaux : Continent → Royaume → Duché → Tactique
-    + Politique hiérarchique (contraintes parentales)
-    + Rencontres hex
-    + Quêtes narratives contextuelles (v2.8)
-    """
-    # =======================================================================
-    # PARTIE A : GÉNÉRATION HEXAGONALE FRACTALE
-    # =======================================================================
     job.stage = f"Continent {cid} ({nom_continent}): pipeline hex fractal"
     job.pct = 5
 
-    # Niveau 1 : Continent hexagonal (20×14, 25 km/hex)
+    # =======================================================================
+    # PARTIE A : GÉNÉRATION HEXAGONALE FRACTALE
+    # =======================================================================
     hex_config = {
         "sea_level": 0.30, "continental_scale": 6.0, "mountain_level": 0.62,
         "temp_range": (0.0, 1.0), "river_count": 5, "route_count": 3, "feature_count": 20
@@ -343,7 +526,6 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     _save_grid_hex(cb / "grid_continent.json", grid_continent)
     job.pct = 20
 
-    # Niveau 2 : Royaume (10×7, 5 km/hex)
     grid_royaume = _generate_hex_level(grid_continent, 10, 7, c_seed + 1000, "Royaume", {
         "sea_level": 0.25, "continental_scale": 5.0, "mountain_level": 0.65,
         "temp_range": (0.1, 0.9), "river_count": 3, "route_count": 2, "feature_count": 10
@@ -351,7 +533,6 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     _save_grid_hex(cb / "grid_royaume.json", grid_royaume)
     job.pct = 40
 
-    # Niveau 3 : Duché (10×10, 1 km/hex)
     grid_duche = _generate_hex_level(grid_royaume, 10, 10, c_seed + 2000, "Duché", {
         "sea_level": 0.20, "continental_scale": 4.0, "mountain_level": 0.70,
         "temp_range": (0.2, 0.8), "river_count": 2, "route_count": 2, "feature_count": 8
@@ -359,7 +540,6 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     _save_grid_hex(cb / "grid_duche.json", grid_duche)
     job.pct = 60
 
-    # Niveau 4 : Tactique (20×20, 25 m/hex)
     grid_tactique, _, _ = GH.generer_tactique_hex(
         w=20, h=20, seed=c_seed + 3000,
         biome_dominant='auto', grid_parent=grid_duche,
@@ -370,40 +550,23 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     job.pct = 80
 
     # =======================================================================
-    # PARTIE B : POLITIQUE HIÉRARCHIQUE (Voronoï avec contraintes)
+    # PARTIE B : POLITIQUE HIÉRARCHIQUE
     # =======================================================================
     job.stage = f"Continent {cid}: politique hiérarchique"
     job.pct = 85
     
-    # Génération des royaumes nommés
-    royaumes_l, fiches = H.royaumes_pour_politique(c_seed, royaumes)
-    fiches = fiches[:royaumes]
-    royaumes_l = royaumes_l[:royaumes]
-    
-    if noms_royaumes_pris is None:
-        noms_royaumes_pris = set()
-    rng_nom = random.Random(c_seed + 31337)
-    fiches = _dedupliquer_noms_royaumes(fiches, noms_royaumes_pris, cid, rng_nom)
-    print(f"[noms] Continent {cid} ({nom_continent}): {sorted(f['nom'] for f in fiches)}")
-    
-    # --- Niveau 1 : Politique CONTINENT (macro-royaumes) ---
+    # Politique continent (macro-royaumes)
     pol_continent = PH.calcul_politique_hex_contraint(
         grid_continent, c_seed, 
         num_regions=royaumes, 
-        parent_realm=None  # Pas de parent au niveau continent
+        parent_realm=None
     )
     bords_continent, peages_continent = PH.bords_politique_hex(
         pol_continent["realm"], 20, 14)
-    
-    # Nommer les macro-royaumes
-    for i, fiche in enumerate(fiches):
-        if i < len(pol_continent["regions"]):
-            pol_continent["regions"][i]["nom"] = fiche["nom"]
-    
     _save_politique(cb / "pol_continent.json", pol_continent, bords_continent, peages_continent)
     job.pct = 87
 
-    # --- Niveau 2 : Politique ROYAUME (sous-divisions) ---
+    # Politique royaume
     realm_continent_up = _upsample_realm(pol_continent["realm"], 20, 14, 10, 7)
     pol_royaume = PH.calcul_politique_hex_contraint(
         grid_royaume, c_seed + 1000,
@@ -415,7 +578,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     _save_politique(cb / "pol_royaume.json", pol_royaume, bords_royaume, peages_royaume)
     job.pct = 89
 
-    # --- Niveau 3 : Politique DUCHÉ ---
+    # Politique duché
     realm_royaume_up = _upsample_realm(pol_royaume["realm"], 10, 7, 10, 10)
     pol_duche = PH.calcul_politique_hex_contraint(
         grid_duche, c_seed + 2000,
@@ -427,7 +590,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     _save_politique(cb / "pol_duche.json", pol_duche, bords_duche, peages_duche)
     job.pct = 91
 
-    # --- Niveau 4 : Politique TACTIQUE ---
+    # Politique tactique
     realm_duche_up = _upsample_realm(pol_duche["realm"], 10, 10, 20, 20)
     pol_tactique = PH.calcul_politique_hex_contraint(
         grid_tactique, c_seed + 3000,
@@ -439,8 +602,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     _save_politique(cb / "pol_tactique.json", pol_tactique, bords_tactique, peages_tactique)
     job.pct = 92
 
-    # Legacy : monde_hex.json (pour rétrocompatibilité)
-    # CORRECTIF v2.7.1 : même correction d'accès aux clés dict
+    # Legacy monde_hex.json
     json.dump({
         "realm": pol_tactique["realm"],
         "caps": pol_tactique["caps"],
@@ -454,17 +616,46 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
             for p in peages_tactique
         ],
     }, open(cb / "monde_hex.json", "w"))
-    
-    # Fiches
-    json.dump(fiches, open(cb / "fiches.json", "w"))
 
     # =======================================================================
-    # PARTIE C : RENCONTRES & TABLES RÉGIONALES HEX
+    # PARTIE C : HÉRALDIQUE HIÉRARCHIQUE (v2.9 — NOUVEAU)
+    # =======================================================================
+    job.stage = f"Continent {cid}: heraldique hiérarchique"
+    job.pct = 92.5
+    
+    if noms_royaumes_pris is None:
+        noms_royaumes_pris = set()
+    
+    fiches_heraldiques = _generer_fiches_heraldiques(
+        pol_continent, pol_royaume, pol_duche, pol_tactique,
+        grid_continent, grid_royaume, grid_duche, grid_tactique,
+        c_seed, noms_royaumes_pris
+    )
+    
+    # Sauvegarder les fiches heraldiques complètes
+    json.dump({
+        "continent": fiches_heraldiques["continent"],
+        "royaumes": fiches_heraldiques["royaumes"],
+        "duches": fiches_heraldiques["duches"],
+        "baronnies": fiches_heraldiques["baronnies"],
+    }, open(cb / "fiches_heraldique.json", "w"), indent=2, ensure_ascii=False)
+    
+    # Sauvegarder les fiches simples (rétrocompatibilité)
+    json.dump(fiches_heraldiques["fiches_simples"], open(cb / "fiches.json", "w"), 
+              indent=2, ensure_ascii=False)
+    
+    # Mettre à jour le nom du continent dans les métadonnées
+    nom_continent = fiches_heraldiques["continent"]["nom"]
+    
+    job.pct = 93
+
+    # =======================================================================
+    # PARTIE D : RENCONTRES & TABLES RÉGIONALES
     # =======================================================================
     job.stage = f"Continent {cid}: rencontres hexagonales"
-    job.pct = 93
+    job.pct = 93.5
     
-    P = RH.precompute_hex(grid_tactique, pol_tactique)
+    P = RH.precompute_hex(grid_tactique, pol_tactique, seed=c_seed)
     tables, fam_sit = RH.tables_regionales_dyn_hex(grid_tactique, P)
     
     json.dump({"tables": tables, "fam_sit": {k: sorted(v) for k, v in fam_sit.items()}}, 
@@ -472,26 +663,23 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     job.pct = 94
 
     # =======================================================================
-    # PARTIE C.5 : QUÊTES NARRATIVES CONTEXTUELLES (v2.8 — NOUVEAU)
+    # PARTIE E : QUÊTES NARRATIVES
     # =======================================================================
     job.stage = f"Continent {cid}: quêtes narratives"
     job.pct = 94.5
     
-    # Générer les quêtes (10 quêtes par défaut, seed dérivé)
-    nombre_quetes = max(10, royaumes * 5)  # Proportionnel au nombre de royaumes
+    nombre_quetes = max(10, royaumes * 5)
     quetes = QH.generer_lot_quetes(
         grid_tactique, P,
         nombre=nombre_quetes,
-        seed=c_seed + 5000  # Seed décorrélé pour reproductibilité
+        seed=c_seed + 5000
     )
-    
-    # Sauvegarder les quêtes
     QH.sauvegarder_quetes(quetes, cb / "quetes_hex.json")
     print(f"[quetes] Continent {cid} : {len(quetes)} quêtes générées")
     job.pct = 95
 
     # =======================================================================
-    # PARTIE D : MÉTADONNÉES
+    # PARTIE F : MÉTADONNÉES
     # =======================================================================
     json.dump({
         "seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
@@ -502,10 +690,16 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
             "duche": {"w": 10, "h": 10, "scale": "1km"},
             "tactique": {"w": 20, "h": 20, "scale": "25m"}
         },
-        "quetes_count": len(quetes)
+        "quetes_count": len(quetes),
+        "heraldique": {
+            "continent": fiches_heraldiques["continent"]["nom"],
+            "royaumes_count": len(fiches_heraldiques["royaumes"]),
+            "duches_count": len(fiches_heraldiques["duches"]),
+            "baronnies_count": len(fiches_heraldiques["baronnies"]),
+        }
     }, open(cb / "meta.json", "w"))
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (avec quêtes)")
+    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (avec heraldique)")
     job.pct = 96
 
     return {
@@ -515,10 +709,9 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     }
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN MONDE COMPLET
+# 8) CONSTRUCTION D'UN MONDE COMPLET
 # ===========================================================================
 def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
-    """Construit un monde avec N continents hexagonaux fractals."""
     b = WORLD_DIR / wid
     b.mkdir(parents=True, exist_ok=True)
     job.world = wid
@@ -536,15 +729,14 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
 
     for cid in range(n_continents):
         c_seed = seed + cid * 7919
-        c_nom = HM.gen_name(rng_noms, HM.CONTINENT_PREFIXES, HM.CONTINENT_SUFFIXES)
         cb = b / "continents" / str(cid)
         cb.mkdir(parents=True, exist_ok=True)
 
         cs = continents_sizes[cid] if cid < len(continents_sizes) else continents_sizes[0]
         c_w = cs.get("w", 20); c_h = cs.get("h", 14); c_royaumes = cs.get("royaumes", 4)
 
-        job.stage = f"Construction continent {cid}/{n_continents} ({c_nom}: {c_w}×{c_h})"
-        meta_c = _build_continent(cb, c_seed, c_w, c_h, c_royaumes, ans, job, cid, c_nom, noms_royaumes_pris)
+        job.stage = f"Construction continent {cid}/{n_continents} ({c_w}×{c_h})"
+        meta_c = _build_continent(cb, c_seed, c_w, c_h, c_royaumes, ans, job, cid, None, noms_royaumes_pris)
         continents_meta.append(meta_c)
         job.pct = int((cid + 1) / n_continents * 90)
 
@@ -566,7 +758,6 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
     return wid
 
 def submit_build(seed, continents_sizes, ans, name=None, n_continents=None):
-    """Lance la génération asynchrone d'un monde."""
     if isinstance(continents_sizes, (int, float)):
         raise TypeError("submit_build() attend continents_sizes (liste de dicts).")
     wid = uuid.uuid4().hex[:10]
@@ -582,10 +773,9 @@ def submit_build(seed, continents_sizes, ans, name=None, n_continents=None):
     return wid, jid, seed
 
 # ===========================================================================
-# 8) JOBS DE RÉGÉNÉRATION (TODO)
+# 9) JOBS DE RÉGÉNÉRATION
 # ===========================================================================
 def submit_atlas(wid):
-    """TODO: Adapter pour hex (atlas PDF hexagonal)."""
     job = Job(); jid = uuid.uuid4().hex[:8]; JOBS[jid] = job
     def run():
         try:
@@ -600,7 +790,6 @@ def submit_atlas(wid):
     return jid
 
 def submit_foundry(wid):
-    """TODO: Adapter pour hex (export Foundry VTT hexagonal)."""
     job = Job(); jid = uuid.uuid4().hex[:8]; JOBS[jid] = job
     def run():
         try:
@@ -615,20 +804,11 @@ def submit_foundry(wid):
     return jid
 
 # ===========================================================================
-# 9) CHARGEMENT D'UN MONDE (HEX FRACTAL + POLITIQUE + QUÊTES)
+# 10) CHARGEMENT D'UN MONDE (HEX FRACTAL + HÉRALDIQUE)
 # ===========================================================================
 WORLD_CACHE = {}
 
 def load_world(wid, cid=0):
-    """
-    Charge un monde hexagonal fractal (4 niveaux) + politique hiérarchique + quêtes.
-    Charge :
-    - 4 grilles hexagonales (continent, royaume, duché, tactique)
-    - 4 politiques hiérarchiques (continent, royaume, duché, tactique)
-    - Tables de rencontres hex (tables, fam_sit, P)
-    - Fiches de royaumes
-    - Quêtes narratives contextuelles (v2.8)
-    """
     cache_key = f"{wid}_{cid}"
     if cache_key in WORLD_CACHE:
         cached = WORLD_CACHE[cache_key]
@@ -677,7 +857,7 @@ def load_world(wid, cid=0):
     pol_duche, bords_duche, peages_duche = _load_politique(cb / "pol_duche.json")
     pol_tactique, bords_tactique, peages_tactique = _load_politique(cb / "pol_tactique.json")
 
-    # Legacy : monde_hex.json (politique tactique)
+    # Legacy monde_hex.json
     pol = None
     bords = []
     peages = []
@@ -713,11 +893,11 @@ def load_world(wid, cid=0):
             tables = T.get("tables", {})
             fam_sit = T.get("fam_sit", {})
             if grid_tactique and pol_tactique:
-                P = RH.precompute_hex(grid_tactique, pol_tactique)
+                P = RH.precompute_hex(grid_tactique, pol_tactique, seed=meta.get("seed", 42))
         except Exception as ex:
             print(f"[WARN] Chargement tables_hex.json échoué : {ex}")
 
-    # Charger les fiches
+    # Charger les fiches (rétrocompatibilité)
     fiches = []
     fiches_path = cb / "fiches.json"
     if fiches_path.exists():
@@ -726,7 +906,16 @@ def load_world(wid, cid=0):
         except Exception as ex:
             print(f"[WARN] Chargement fiches.json échoué : {ex}")
 
-    # Charger les quêtes (v2.8 — NOUVEAU)
+    # NOUVEAU v2.9 : Charger les fiches heraldiques complètes
+    fiches_heraldique = {}
+    fiches_heraldique_path = cb / "fiches_heraldique.json"
+    if fiches_heraldique_path.exists():
+        try:
+            fiches_heraldique = json.load(open(fiches_heraldique_path))
+        except Exception as ex:
+            print(f"[WARN] Chargement fiches_heraldique.json échoué : {ex}")
+
+    # Charger les quêtes
     quetes = []
     quetes_path = cb / "quetes_hex.json"
     if quetes_path.exists():
@@ -738,6 +927,7 @@ def load_world(wid, cid=0):
     W = {
         "meta": meta, "seed": meta["seed"],
         "fiches": fiches,
+        "fiches_heraldique": fiches_heraldique,  # NOUVEAU v2.9
         "bundle": cb, "cid": cid,
         # Grilles hexagonales
         "grid_continent": grid_continent,
@@ -766,7 +956,7 @@ def load_world(wid, cid=0):
         "tables": tables,
         "fam_sit": fam_sit,
         "P": P,
-        # Quêtes narratives (v2.8)
+        # Quêtes narratives
         "quetes": quetes,
     }
 
@@ -774,14 +964,12 @@ def load_world(wid, cid=0):
     return W
 
 # ===========================================================================
-# 10) OPÉRATIONS À LA DEMANDE (HEX FRACTAL + QUÊTES)
+# 11) OPÉRATIONS À LA DEMANDE
 # ===========================================================================
 def openable_ids():
-    """IDs de tuiles hexagonales ouvrables (bâtiments/donjons/châteaux)."""
     return sorted(IH.MAP_HEX_PROFIL.keys())
 
 def interieur_bytes(wid, x, y, sat, cid=0, cell=256):
-    """Génère un intérieur pour la tuile TACTIQUE (x,y) via pont hex→carré."""
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None:
         return None, None
@@ -805,7 +993,6 @@ def interieur_bytes(wid, x, y, sat, cid=0, cell=256):
     return buf, profil
 
 def get_tile_info(wid, x, y, cid=0):
-    """Infos d'une tuile tactique (ID, famille, ouvrable, profil)."""
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None:
         return None
@@ -825,7 +1012,6 @@ def get_tile_info(wid, x, y, cid=0):
     }
 
 def table_locale(wid, x, y, cid=0):
-    """Table de rencontres pour la tuile hex (x,y)."""
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None or W.get("P") is None:
         return None
@@ -837,7 +1023,6 @@ def table_locale(wid, x, y, cid=0):
     return RH.table_locale_hex(grid_tact, W["P"], x, y)
 
 def voyage(wid, dep, arr, cid=0):
-    """Voyage entre deux points hex avec pathfinding A*."""
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None or W.get("P") is None or W.get("tables") is None:
         return None
@@ -848,27 +1033,14 @@ def voyage(wid, dep, arr, cid=0):
     return {"chemin": chemin, "journal": journal}
 
 # ===========================================================================
-# 11) QUÊTES NARRATIVES (v2.8 — NOUVEAU)
+# 12) QUÊTES NARRATIVES
 # ===========================================================================
 def generer_quetes_continent(wid, cid=0, nombre=20, seed_offset=5000, repartition=None):
-    """
-    Génère des quêtes narratives pour un continent et les sauvegarde.
-    
-    PARAMÈTRES :
-      wid : ID du monde
-      cid : ID du continent (0 par défaut)
-      nombre : nombre de quêtes à générer (20 par défaut)
-      seed_offset : offset du seed pour reproductibilité (5000 par défaut)
-      repartition : dict {contexte: proportion} (optionnel)
-    
-    RETOURNE : liste de quêtes (dicts)
-    """
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None or W.get("P") is None:
         print(f"[quetes] Monde {wid} cid={cid} invalide ou contexte manquant")
         return []
     
-    # Générer les quêtes
     quetes = QH.generer_lot_quetes(
         W["grid_tactique"], W["P"],
         nombre=nombre,
@@ -876,44 +1048,27 @@ def generer_quetes_continent(wid, cid=0, nombre=20, seed_offset=5000, repartitio
         repartition=repartition
     )
     
-    # Sauvegarder
     path = W["bundle"] / "quetes_hex.json"
     QH.sauvegarder_quetes(quetes, path)
     print(f"[quetes] {len(quetes)} quêtes générées pour {wid} cid={cid}")
     
-    # Mettre à jour le cache
     W["quetes"] = quetes
     
     return quetes
 
 def get_quetes(wid, cid=0, type_contexte=None, difficulte=None, statut=None, region_id=None):
-    """
-    Récupère les quêtes d'un continent avec filtrage optionnel.
-    
-    PARAMÈTRES :
-      wid : ID du monde
-      cid : ID du continent
-      type_contexte : filtre par contexte ("frontiere", "peage", etc.)
-      difficulte : filtre par difficulté ("facile", "moyenne", "élevée", "très_élevée")
-      statut : filtre par statut ("disponible", "en_cours", "terminee", "echouee")
-      region_id : filtre par région (int)
-    
-    RETOURNE : liste de quêtes filtrées
-    """
     W = load_world(wid, cid)
     if not W:
         return []
     
     quetes = W.get("quetes", [])
     
-    # Si pas de quêtes en cache, essayer de charger depuis le fichier
     if not quetes:
         quetes_path = W["bundle"] / "quetes_hex.json"
         if quetes_path.exists():
             quetes = QH.charger_quetes(quetes_path)
             W["quetes"] = quetes
     
-    # Filtrage
     if type_contexte or difficulte or statut or region_id is not None:
         quetes = QH.filtrer_quetes(
             quetes,
@@ -926,11 +1081,6 @@ def get_quetes(wid, cid=0, type_contexte=None, difficulte=None, statut=None, reg
     return quetes
 
 def get_quete_par_id(wid, quete_id, cid=0):
-    """
-    Récupère une quête spécifique par son ID.
-    
-    RETOURNE : dict de la quête ou None si non trouvée
-    """
     quetes = get_quetes(wid, cid)
     for q in quetes:
         if q["id"] == quete_id:
@@ -938,17 +1088,6 @@ def get_quete_par_id(wid, quete_id, cid=0):
     return None
 
 def mettre_a_jour_statut_quete(wid, quete_id, nouveau_statut, cid=0):
-    """
-    Met à jour le statut d'une quête (disponible, en_cours, terminee, echouee).
-    
-    PARAMÈTRES :
-      wid : ID du monde
-      quete_id : ID de la quête
-      nouveau_statut : nouveau statut ("disponible", "en_cours", "terminee", "echouee")
-      cid : ID du continent
-    
-    RETOURNE : True si succès, False sinon
-    """
     W = load_world(wid, cid)
     if not W:
         return False
@@ -961,37 +1100,20 @@ def mettre_a_jour_statut_quete(wid, quete_id, nouveau_statut, cid=0):
             q["statut"] = nouveau_statut
             QH.sauvegarder_quetes(quetes, quetes_path)
             print(f"[quetes] Quête {quete_id} → statut '{nouveau_statut}'")
-            
-            # Mettre à jour le cache
             W["quetes"] = quetes
             return True
     
     return False
 
 def get_quetes_par_region(wid, cid=0):
-    """
-    Groupe les quêtes par région.
-    
-    RETOURNE : dict {region_id: [quetes]}
-    """
     quetes = get_quetes(wid, cid)
     return QH.quetes_par_region(quetes)
 
 def get_quetes_par_difficulte(wid, cid=0):
-    """
-    Groupe les quêtes par difficulté.
-    
-    RETOURNE : dict {"facile": [...], "moyenne": [...], "élevée": [...], "très_élevée": [...]}
-    """
     quetes = get_quetes(wid, cid)
     return QH.quetes_par_difficulte(quetes)
 
 def get_statistiques_quetes(wid, cid=0):
-    """
-    Retourne des statistiques sur les quêtes d'un continent.
-    
-    RETOURNE : dict avec statistiques
-    """
     quetes = get_quetes(wid, cid)
     
     if not quetes:
@@ -1022,8 +1144,93 @@ def get_statistiques_quetes(wid, cid=0):
         "par_statut": par_statut,
     }
 
+# ===========================================================================
+# 13) HÉRALDIQUE — OPÉRATIONS À LA DEMANDE (v2.9 — NOUVEAU)
+# ===========================================================================
+def get_fiches_heraldique(wid, cid=0):
+    """
+    Récupère les fiches heraldiques complètes d'un continent.
+    
+    RETOURNE : dict avec continent, royaumes, duches, baronnies
+    """
+    W = load_world(wid, cid)
+    if not W:
+        return {}
+    
+    return W.get("fiches_heraldique", {})
+
+def get_fiche_continent(wid, cid=0):
+    """Récupère la fiche du continent."""
+    fiches = get_fiches_heraldique(wid, cid)
+    return fiches.get("continent", {})
+
+def get_fiches_royaumes(wid, cid=0):
+    """Récupère les fiches des royaumes."""
+    fiches = get_fiches_heraldique(wid, cid)
+    return fiches.get("royaumes", [])
+
+def get_fiches_duches(wid, cid=0):
+    """Récupère les fiches des duchés."""
+    fiches = get_fiches_heraldique(wid, cid)
+    return fiches.get("duches", [])
+
+def get_fiches_baronnies(wid, cid=0):
+    """Récupère les fiches des baronnies."""
+    fiches = get_fiches_heraldique(wid, cid)
+    return fiches.get("baronnies", [])
+
+def get_feuille_blasons(wid, cid=0):
+    """
+    Génère une feuille de blasons pour un continent.
+    
+    RETOURNE : chemin du fichier texte généré
+    """
+    W = load_world(wid, cid)
+    if not W:
+        return None
+    
+    fiches = W.get("fiches_heraldique", {})
+    toutes_fiches = []
+    
+    if "continent" in fiches:
+        toutes_fiches.append(fiches["continent"])
+    if "royaumes" in fiches:
+        toutes_fiches.extend(fiches["royaumes"])
+    if "duches" in fiches:
+        toutes_fiches.extend(fiches["duches"])
+    if "baronnies" in fiches:
+        toutes_fiches.extend(fiches["baronnies"])
+    
+    if not toutes_fiches:
+        return None
+    
+    path = W["bundle"] / "feuille_blasons.txt"
+    HH.generer_feuille_blasons_hex(toutes_fiches, path)
+    
+    return path
+
+def get_statistiques_heraldique(wid, cid=0):
+    """
+    Retourne des statistiques sur l'héraldique d'un continent.
+    """
+    fiches = get_fiches_heraldique(wid, cid)
+    
+    if not fiches:
+        return {
+            "continent": None,
+            "royaumes_count": 0,
+            "duches_count": 0,
+            "baronnies_count": 0,
+        }
+    
+    return {
+        "continent": fiches.get("continent", {}).get("nom"),
+        "royaumes_count": len(fiches.get("royaumes", [])),
+        "duches_count": len(fiches.get("duches", [])),
+        "baronnies_count": len(fiches.get("baronnies", [])),
+    }
+
 def heraldry_sheet(n, seed):
-    """Génère une feuille de blasons."""
     rng = random.Random(seed)
     ex = {r["nom"] for r in H.CANON}
     gen = [H.genere_realm(rng, ex) for _ in range(n)]
@@ -1032,6 +1239,5 @@ def heraldry_sheet(n, seed):
     return out_path
 
 def audit():
-    """Vérification du module intérieur."""
     ok, rep = I.verifier()
     return {"ok": ok, "report": rep}
