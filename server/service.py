@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.7.1 (POLITIQUE HIÉRARCHIQUE FRACTALE)
-===============================================================================
+Couche service du Kit Géomorphes Web — v2.8 (QUÊTES FRACTALES INTÉGRÉES)
+=========================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -17,23 +17,30 @@ ARCHITECTURE :
     avec contraintes parentales : les frontières enfants
     ne traversent JAMAIS les frontières parentes.
   
+  Rencontres fractales (v2.1) :
+    Tables de rencontres contextuelles (biome + politique).
+  
+  Quêtes narratives (v2.8 — NOUVEAU) :
+    Quêtes générées selon le contexte politique (frontière/péage/capitale/intérieur).
+    Voyages simulés avec obstacles via voyage_hex().
+    Récompenses pondérées par difficulté.
+
   Modules adaptés pour hex :
     - hex_utils : primitives hexagonales (distances, A*, Voronoï)
     - politique_hex : politique hiérarchique avec contraintes parentales
     - kit_extensions_hex : politique hexagonale simple (fallback)
     - rencontres_dyn_hex : tables régionales + voyages hex
+    - quetes_hex : quêtes narratives contextuelles
     - interieur_hex : pont hex→carré pour intérieurs
 
-CORRECTIFS v2.7.1 :
-  * FIX _save_politique() : accès correct aux clés dict des péages
-    (p["pair"][0] au lieu de p[0])
-  * FIX monde_hex.json legacy : même correction dans _build_continent()
-  * Nouveau module : politique_hex.py (Voronoï hiérarchique)
-  * _upsample_realm() : projection nearest-neighbor parent→enfant
-  * _build_continent() : 4 niveaux de politique avec contraintes
-  * load_world() : charge les 4 politiques (continent/royaume/duche/tactique)
-  * Rétrocompatibilité : monde_hex.json conservé (politique tactique legacy)
-  * Gestion robuste des chemins d'import (ROOT = parent de server/)
+CORRECTIFS v2.8 :
+  * Intégration de quetes_hex.py (génération, sauvegarde, chargement, filtrage)
+  * generer_quetes_continent() : génère et sauvegarde les quêtes d'un continent
+  * get_quetes() : récupère les quêtes avec filtrage (contexte/difficulté/statut)
+  * get_quete_par_id() : récupère une quête spécifique
+  * mettre_a_jour_statut_quete() : modifie le statut d'une quête
+  * _build_continent() : génère les quêtes après les rencontres (Partie C.5)
+  * load_world() : charge les quêtes depuis quetes_hex.json
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -55,6 +62,7 @@ _MODULES_REQUIS = [
     'politique_hex',
     'kit_extensions_hex',
     'rencontres_dyn_hex',
+    'quetes_hex',
     'heraldique',
     'chronique',
     'interieur',
@@ -81,6 +89,7 @@ import hex_utils as HU
 import politique_hex as PH
 import kit_extensions_hex as KH
 import rencontres_dyn_hex as RH
+import quetes_hex as QH
 
 # Modules de logique (gardés pour compatibilité)
 import heraldique as H
@@ -301,7 +310,7 @@ def _load_politique(path):
         return None, [], []
 
 # ===========================================================================
-# 6) CONSTRUCTION D'UN CONTINENT (HEX FRACTAL + POLITIQUE HIÉRARCHIQUE)
+# 6) CONSTRUCTION D'UN CONTINENT (HEX FRACTAL + POLITIQUE + QUÊTES)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, noms_royaumes_pris=None):
     """
@@ -309,6 +318,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     4 niveaux : Continent → Royaume → Duché → Tactique
     + Politique hiérarchique (contraintes parentales)
     + Rencontres hex
+    + Quêtes narratives contextuelles (v2.8)
     """
     # =======================================================================
     # PARTIE A : GÉNÉRATION HEXAGONALE FRACTALE
@@ -462,6 +472,25 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
     job.pct = 94
 
     # =======================================================================
+    # PARTIE C.5 : QUÊTES NARRATIVES CONTEXTUELLES (v2.8 — NOUVEAU)
+    # =======================================================================
+    job.stage = f"Continent {cid}: quêtes narratives"
+    job.pct = 94.5
+    
+    # Générer les quêtes (10 quêtes par défaut, seed dérivé)
+    nombre_quetes = max(10, royaumes * 5)  # Proportionnel au nombre de royaumes
+    quetes = QH.generer_lot_quetes(
+        grid_tactique, P,
+        nombre=nombre_quetes,
+        seed=c_seed + 5000  # Seed décorrélé pour reproductibilité
+    )
+    
+    # Sauvegarder les quêtes
+    QH.sauvegarder_quetes(quetes, cb / "quetes_hex.json")
+    print(f"[quetes] Continent {cid} : {len(quetes)} quêtes générées")
+    job.pct = 95
+
+    # =======================================================================
     # PARTIE D : MÉTADONNÉES
     # =======================================================================
     json.dump({
@@ -472,15 +501,17 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
             "royaume": {"w": 10, "h": 7, "scale": "5km"},
             "duche": {"w": 10, "h": 10, "scale": "1km"},
             "tactique": {"w": 20, "h": 20, "scale": "25m"}
-        }
+        },
+        "quetes_count": len(quetes)
     }, open(cb / "meta.json", "w"))
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet")
-    job.pct = 95
+    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (avec quêtes)")
+    job.pct = 96
 
     return {
         "cid": cid, "seed": c_seed, "nom": nom_continent,
         "w": w, "h": h, "royaumes": royaumes, "ans": ans,
+        "quetes_count": len(quetes),
     }
 
 # ===========================================================================
@@ -584,18 +615,19 @@ def submit_foundry(wid):
     return jid
 
 # ===========================================================================
-# 9) CHARGEMENT D'UN MONDE (HEX FRACTAL + POLITIQUE HIÉRARCHIQUE)
+# 9) CHARGEMENT D'UN MONDE (HEX FRACTAL + POLITIQUE + QUÊTES)
 # ===========================================================================
 WORLD_CACHE = {}
 
 def load_world(wid, cid=0):
     """
-    Charge un monde hexagonal fractal (4 niveaux) + politique hiérarchique.
+    Charge un monde hexagonal fractal (4 niveaux) + politique hiérarchique + quêtes.
     Charge :
     - 4 grilles hexagonales (continent, royaume, duché, tactique)
     - 4 politiques hiérarchiques (continent, royaume, duché, tactique)
     - Tables de rencontres hex (tables, fam_sit, P)
     - Fiches de royaumes
+    - Quêtes narratives contextuelles (v2.8)
     """
     cache_key = f"{wid}_{cid}"
     if cache_key in WORLD_CACHE:
@@ -694,6 +726,15 @@ def load_world(wid, cid=0):
         except Exception as ex:
             print(f"[WARN] Chargement fiches.json échoué : {ex}")
 
+    # Charger les quêtes (v2.8 — NOUVEAU)
+    quetes = []
+    quetes_path = cb / "quetes_hex.json"
+    if quetes_path.exists():
+        try:
+            quetes = QH.charger_quetes(quetes_path)
+        except Exception as ex:
+            print(f"[WARN] Chargement quetes_hex.json échoué : {ex}")
+
     W = {
         "meta": meta, "seed": meta["seed"],
         "fiches": fiches,
@@ -725,13 +766,15 @@ def load_world(wid, cid=0):
         "tables": tables,
         "fam_sit": fam_sit,
         "P": P,
+        # Quêtes narratives (v2.8)
+        "quetes": quetes,
     }
 
     WORLD_CACHE[cache_key] = W
     return W
 
 # ===========================================================================
-# 10) OPÉRATIONS À LA DEMANDE
+# 10) OPÉRATIONS À LA DEMANDE (HEX FRACTAL + QUÊTES)
 # ===========================================================================
 def openable_ids():
     """IDs de tuiles hexagonales ouvrables (bâtiments/donjons/châteaux)."""
@@ -803,6 +846,181 @@ def voyage(wid, dep, arr, cid=0):
     chemin, journal = RH.voyage_hex(W["grid_tactique"], W["P"], W["tables"], 
                                      tuple(dep), tuple(arr), rng)
     return {"chemin": chemin, "journal": journal}
+
+# ===========================================================================
+# 11) QUÊTES NARRATIVES (v2.8 — NOUVEAU)
+# ===========================================================================
+def generer_quetes_continent(wid, cid=0, nombre=20, seed_offset=5000, repartition=None):
+    """
+    Génère des quêtes narratives pour un continent et les sauvegarde.
+    
+    PARAMÈTRES :
+      wid : ID du monde
+      cid : ID du continent (0 par défaut)
+      nombre : nombre de quêtes à générer (20 par défaut)
+      seed_offset : offset du seed pour reproductibilité (5000 par défaut)
+      repartition : dict {contexte: proportion} (optionnel)
+    
+    RETOURNE : liste de quêtes (dicts)
+    """
+    W = load_world(wid, cid)
+    if not W or W.get("grid_tactique") is None or W.get("P") is None:
+        print(f"[quetes] Monde {wid} cid={cid} invalide ou contexte manquant")
+        return []
+    
+    # Générer les quêtes
+    quetes = QH.generer_lot_quetes(
+        W["grid_tactique"], W["P"],
+        nombre=nombre,
+        seed=W["seed"] + seed_offset,
+        repartition=repartition
+    )
+    
+    # Sauvegarder
+    path = W["bundle"] / "quetes_hex.json"
+    QH.sauvegarder_quetes(quetes, path)
+    print(f"[quetes] {len(quetes)} quêtes générées pour {wid} cid={cid}")
+    
+    # Mettre à jour le cache
+    W["quetes"] = quetes
+    
+    return quetes
+
+def get_quetes(wid, cid=0, type_contexte=None, difficulte=None, statut=None, region_id=None):
+    """
+    Récupère les quêtes d'un continent avec filtrage optionnel.
+    
+    PARAMÈTRES :
+      wid : ID du monde
+      cid : ID du continent
+      type_contexte : filtre par contexte ("frontiere", "peage", etc.)
+      difficulte : filtre par difficulté ("facile", "moyenne", "élevée", "très_élevée")
+      statut : filtre par statut ("disponible", "en_cours", "terminee", "echouee")
+      region_id : filtre par région (int)
+    
+    RETOURNE : liste de quêtes filtrées
+    """
+    W = load_world(wid, cid)
+    if not W:
+        return []
+    
+    quetes = W.get("quetes", [])
+    
+    # Si pas de quêtes en cache, essayer de charger depuis le fichier
+    if not quetes:
+        quetes_path = W["bundle"] / "quetes_hex.json"
+        if quetes_path.exists():
+            quetes = QH.charger_quetes(quetes_path)
+            W["quetes"] = quetes
+    
+    # Filtrage
+    if type_contexte or difficulte or statut or region_id is not None:
+        quetes = QH.filtrer_quetes(
+            quetes,
+            type_contexte=type_contexte,
+            difficulte=difficulte,
+            statut=statut,
+            region_id=region_id
+        )
+    
+    return quetes
+
+def get_quete_par_id(wid, quete_id, cid=0):
+    """
+    Récupère une quête spécifique par son ID.
+    
+    RETOURNE : dict de la quête ou None si non trouvée
+    """
+    quetes = get_quetes(wid, cid)
+    for q in quetes:
+        if q["id"] == quete_id:
+            return q
+    return None
+
+def mettre_a_jour_statut_quete(wid, quete_id, nouveau_statut, cid=0):
+    """
+    Met à jour le statut d'une quête (disponible, en_cours, terminee, echouee).
+    
+    PARAMÈTRES :
+      wid : ID du monde
+      quete_id : ID de la quête
+      nouveau_statut : nouveau statut ("disponible", "en_cours", "terminee", "echouee")
+      cid : ID du continent
+    
+    RETOURNE : True si succès, False sinon
+    """
+    W = load_world(wid, cid)
+    if not W:
+        return False
+    
+    quetes_path = W["bundle"] / "quetes_hex.json"
+    quetes = QH.charger_quetes(quetes_path)
+    
+    for q in quetes:
+        if q["id"] == quete_id:
+            q["statut"] = nouveau_statut
+            QH.sauvegarder_quetes(quetes, quetes_path)
+            print(f"[quetes] Quête {quete_id} → statut '{nouveau_statut}'")
+            
+            # Mettre à jour le cache
+            W["quetes"] = quetes
+            return True
+    
+    return False
+
+def get_quetes_par_region(wid, cid=0):
+    """
+    Groupe les quêtes par région.
+    
+    RETOURNE : dict {region_id: [quetes]}
+    """
+    quetes = get_quetes(wid, cid)
+    return QH.quetes_par_region(quetes)
+
+def get_quetes_par_difficulte(wid, cid=0):
+    """
+    Groupe les quêtes par difficulté.
+    
+    RETOURNE : dict {"facile": [...], "moyenne": [...], "élevée": [...], "très_élevée": [...]}
+    """
+    quetes = get_quetes(wid, cid)
+    return QH.quetes_par_difficulte(quetes)
+
+def get_statistiques_quetes(wid, cid=0):
+    """
+    Retourne des statistiques sur les quêtes d'un continent.
+    
+    RETOURNE : dict avec statistiques
+    """
+    quetes = get_quetes(wid, cid)
+    
+    if not quetes:
+        return {
+            "total": 0,
+            "par_contexte": {},
+            "par_difficulte": {},
+            "par_statut": {},
+        }
+    
+    par_contexte = {}
+    par_difficulte = {}
+    par_statut = {}
+    
+    for q in quetes:
+        ctx = q["type_contexte"]
+        diff = q["difficulte"]
+        stat = q["statut"]
+        
+        par_contexte[ctx] = par_contexte.get(ctx, 0) + 1
+        par_difficulte[diff] = par_difficulte.get(diff, 0) + 1
+        par_statut[stat] = par_statut.get(stat, 0) + 1
+    
+    return {
+        "total": len(quetes),
+        "par_contexte": par_contexte,
+        "par_difficulte": par_difficulte,
+        "par_statut": par_statut,
+    }
 
 def heraldry_sheet(n, seed):
     """Génère une feuille de blasons."""
