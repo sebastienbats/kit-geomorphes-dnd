@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST D'INTÉGRATION DE LA DYNAMIQUE HEXAGONALE (v1.6)
+TEST D'INTÉGRATION DE LA DYNAMIQUE HEXAGONALE (v1.7)
 =====================================================
 Valide la simulation temporelle, la narration intégrée, les chroniques hiérarchiques
-et l'équilibre dramatique (rivalités, crises, guerres).
+et la stabilité systémique (rivalités modérées, équilibre narratif).
 
 Tests effectués :
   1. Reconstruction du monde avec seed=42
-  2. Construction du monde dynamique (régions, relations, rivalités)
-  3. Simulation de 10 années avec textes narratifs
-  4. Validation des chroniques hiérarchiques (région, royaume, continent)
-  5. Validation du nettoyage des titres (plus de "DE DU")
-  6. Validation des relations (alliances, neutres, rivalités, guerres, paix)
-  7. Validation des crises globales (NOUVEAU v1.6)
-  8. Test des 4 styles narratifs
-  9. Sauvegarde et rechargement du monde
-  10. Validation de l'équilibre narratif (NOUVEAU v1.6)
-  11. Statistiques finales
+  2. Construction du monde dynamique (régions, relations, rivalités modérées)
+  3. Validation de l'état initial (tension ~22%, moral ~70%)
+  4. Simulation de 10 années avec textes narratifs
+  5. Validation des chroniques hiérarchiques (région, royaume, continent)
+  6. Validation du nettoyage des titres (plus de "DE DU")
+  7. Validation des relations (alliances, neutres, rivalités, guerres, paix)
+  8. Validation des crises globales et événements de paix
+  9. Test des 4 styles narratifs
+  10. Sauvegarde et rechargement (vérification rivalités préservées)
+  11. Validation de l'équilibre narratif final
   12. Résumé global
 """
 import sys
@@ -37,7 +37,7 @@ import chronique_hex as CH
 # 1) RECONSTRUCTION DU MONDE
 # ===========================================================================
 print("=" * 70)
-print("TEST D'INTÉGRATION DYNAMIQUE HEXAGONALE (v1.6 — Équilibre dramatique)")
+print("TEST D'INTÉGRATION DYNAMIQUE HEXAGONALE (v1.7 — Stabilité systémique)")
 print("=" * 70)
 
 print("\n🔧 Étape 1 : Reconstruction du monde (seed=42)...")
@@ -64,7 +64,7 @@ print(f"   - Politique tactique : {len(W['pol_tactique']['regions'])} régions")
 print(f"   - Fiches héraldiques : {len(W.get('fiches_heraldique', {}).get('royaumes', []))} royaumes")
 
 # ===========================================================================
-# 3) CONSTRUCTION DU MONDE DYNAMIQUE (v1.6 : avec rivalités)
+# 3) CONSTRUCTION DU MONDE DYNAMIQUE (v1.7 : rivalités modérées)
 # ===========================================================================
 print(f"\n🏗️  Étape 3 : Construction du monde dynamique...")
 
@@ -79,14 +79,25 @@ print(f"   - Régions : {len(monde['regions'])}")
 print(f"   - Relations : {len(monde['relations'])}")
 print(f"   - Année initiale : {monde['annee']}")
 
-# v1.6 : Vérifier les rivalités structurelles
+# v1.7 : Vérifier les rivalités structurelles (doivent être modérées)
 rivalites = DH.get_rivalites(monde) if hasattr(DH, 'get_rivalites') else []
-print(f"   - Rivalités structurelles : {len(rivalites)}")
+nb_paires = len(monde['relations'])
+pct_rivalites = len(rivalites) * 100 / nb_paires if nb_paires > 0 else 0
+
+print(f"   - Rivalités structurelles : {len(rivalites)} ({pct_rivalites:.1f}%)")
 if rivalites:
     for r1, r2, n1, n2 in rivalites[:3]:
         print(f"      🔥 {n1} ↔ {n2}")
     if len(rivalites) > 3:
         print(f"      ... et {len(rivalites) - 3} autre(s)")
+
+# v1.7 : Validation du taux de rivalités (cible : 5%)
+if 3 <= pct_rivalites <= 8:
+    print(f"   ✅ Taux de rivalités modéré : {pct_rivalites:.1f}% (cible : 3-8%)")
+    rivalites_moderees = True
+else:
+    print(f"   ⚠️  Taux de rivalités hors cible : {pct_rivalites:.1f}% (cible : 3-8%)")
+    rivalites_moderees = False
 
 # Vérifier la structure des régions
 regions_valides = 0
@@ -97,16 +108,37 @@ for rid, region in monde["regions"].items():
 
 print(f"   - Régions valides : {regions_valides}/{len(monde['regions'])}")
 
-# v1.6 : Afficher les tensions initiales
+# ===========================================================================
+# 4) VALIDATION DE L'ÉTAT INITIAL (NOUVEAU v1.7)
+# ===========================================================================
+print(f"\n📊 Étape 4 : Validation de l'état initial...")
+
 tensions_initiales = [r["tension"] for r in monde["regions"].values()]
 moraux_initiaux = [r["moral"] for r in monde["regions"].values()]
-print(f"   - Tension initiale moyenne : {sum(tensions_initiales)/len(tensions_initiales)*100:.0f}%")
-print(f"   - Moral initial moyen : {sum(moraux_initiaux)/len(moraux_initiaux)*100:.0f}%")
+tension_initiale_moyenne = sum(tensions_initiales) / len(tensions_initiales)
+moral_initial_moyen = sum(moraux_initiaux) / len(moraux_initiaux)
+
+print(f"   - Tension initiale moyenne : {tension_initiale_moyenne*100:.0f}%")
+print(f"   - Moral initial moyen : {moral_initial_moyen*100:.0f}%")
+
+# v1.7 : Validation des valeurs initiales
+etat_initial_ok = True
+if 15 <= tension_initiale_moyenne*100 <= 30:
+    print(f"   ✅ Tension initiale dans la cible (15-30%)")
+else:
+    print(f"   ⚠️  Tension initiale hors cible : {tension_initiale_moyenne*100:.0f}% (cible : 15-30%)")
+    etat_initial_ok = False
+
+if 60 <= moral_initial_moyen*100 <= 80:
+    print(f"   ✅ Moral initial dans la cible (60-80%)")
+else:
+    print(f"   ⚠️  Moral initial hors cible : {moral_initial_moyen*100:.0f}% (cible : 60-80%)")
+    etat_initial_ok = False
 
 # ===========================================================================
-# 4) SIMULATION DE 10 ANNÉES
+# 5) SIMULATION DE 10 ANNÉES
 # ===========================================================================
-print(f"\n📅 Étape 4 : Simulation de 10 années...")
+print(f"\n📅 Étape 5 : Simulation de 10 années...")
 
 from rencontres_dyn_hex import precompute_hex
 P = precompute_hex(W['grid_tactique'], W['pol_tactique'], seed=W['seed'])
@@ -147,11 +179,10 @@ print(f"   - Événements de paix : {nb_paix}")
 print(f"   - Guerres globales : {nb_guerres_globales}")
 
 # ===========================================================================
-# 5) VALIDATION DES CHRONIQUES HIÉRARCHIQUES
+# 6) VALIDATION DES CHRONIQUES HIÉRARCHIQUES
 # ===========================================================================
-print(f"\n📜 Étape 5 : Validation des chroniques hiérarchiques...")
+print(f"\n📜 Étape 6 : Validation des chroniques hiérarchiques...")
 
-# 5.1 Chronique régionale
 chronique_region = ""
 if monde["regions"]:
     rid = list(monde["regions"].keys())[0]
@@ -161,7 +192,6 @@ if monde["regions"]:
     else:
         print(f"   ⚠️  Chronique régionale trop courte")
 
-# 5.2 Chronique de royaume
 royaume_ids = list(monde["regions"].keys())[:2]
 chronique_royaume = DH.generer_chronique_royaume(
     monde, "Royaume du Nord", royaume_ids,
@@ -172,7 +202,6 @@ if chronique_royaume and len(chronique_royaume) > 100:
 else:
     print(f"   ⚠️  Chronique de royaume trop courte")
 
-# 5.3 Chronique de continent
 royaumes = {
     "Royaume du Nord": list(monde["regions"].keys())[:2],
     "Royaume du Sud": list(monde["regions"].keys())[2:4] if len(monde["regions"]) >= 4 else [],
@@ -187,9 +216,9 @@ else:
     print(f"   ⚠️  Chronique de continent trop courte")
 
 # ===========================================================================
-# 6) VALIDATION DU NETTOYAGE DES TITRES
+# 7) VALIDATION DU NETTOYAGE DES TITRES
 # ===========================================================================
-print(f"\n🔍 Étape 6 : Validation du nettoyage des titres...")
+print(f"\n🔍 Étape 7 : Validation du nettoyage des titres...")
 
 tests_titres = [
     ("Royaume du Nord", "Royaume", "ROYAUME DU NORD"),
@@ -220,9 +249,9 @@ else:
     print(f"   ✅ Aucune erreur de contraction dans la chronique")
 
 # ===========================================================================
-# 7) VALIDATION DES RELATIONS (v1.6 : inclut rivalités)
+# 8) VALIDATION DES RELATIONS (v1.7 : inclut réconciliation)
 # ===========================================================================
-print(f"\n🤝 Étape 7 : Validation des relations entre régions...")
+print(f"\n🤝 Étape 8 : Validation des relations entre régions...")
 
 nb_alliances = sum(1 for rel in monde["relations"].values() if rel["type"] == "alliance")
 nb_neutres = sum(1 for rel in monde["relations"].values() if rel["type"] == "neutre")
@@ -246,12 +275,12 @@ else:
     print(f"   ℹ️  Aucune guerre active (paix générale)")
 
 # ===========================================================================
-# 8) VALIDATION DES CRISES GLOBALES (NOUVEAU v1.6)
+# 9) VALIDATION DES CRISES ET PAIX
 # ===========================================================================
-print(f"\n💀 Étape 8 : Validation des crises globales (v1.6)...")
+print(f"\n💀 Étape 9 : Validation des crises globales et paix...")
 
-# Compter les crises dans la chronique
 crises_detectees = []
+paix_detectees = []
 for entree in chronique:
     for evt in entree["evenements"]:
         if evt.get("type") == "global_crise":
@@ -260,26 +289,31 @@ for entree in chronique:
                 "nom": evt["nom"],
                 "texte": evt.get("texte_narratif", ""),
             })
+        elif evt.get("type") == "global_paix":
+            paix_detectees.append({
+                "annee": evt["annee"],
+                "nom": evt["nom"],
+                "texte": evt.get("texte_narratif", ""),
+            })
 
 if crises_detectees:
-    print(f"   ✅ {len(crises_detectees)} crise(s) globale(s) détectée(s) sur 10 ans")
-    for crise in crises_detectees[:3]:
+    print(f"   ✅ {len(crises_detectees)} crise(s) globale(s) détectée(s)")
+    for crise in crises_detectees[:2]:
         print(f"      💀 Année {crise['annee']} : {crise['nom']}")
-        if crise['texte']:
-            print(f"         {crise['texte'][:70]}...")
-    crises_ok = True
 else:
-    print(f"   ⚠️  Aucune crise globale détectée (probabilité 15%/an)")
-    crises_ok = False
+    print(f"   ℹ️  Aucune crise globale (statistiquement possible)")
 
-# Vérifier que les crises ont un texte narratif
-crises_avec_texte = sum(1 for c in crises_detectees if c['texte'])
-print(f"   ✅ Crises avec texte narratif : {crises_avec_texte}/{len(crises_detectees)}")
+if paix_detectees:
+    print(f"   ✅ {len(paix_detectees)} événement(s) de paix détecté(s)")
+    for paix in paix_detectees[:2]:
+        print(f"      🕊️ Année {paix['annee']} : {paix['nom']}")
+else:
+    print(f"   ⚠️  Aucun événement de paix (à surveiller)")
 
 # ===========================================================================
-# 9) TEST DES 4 STYLES NARRATIFS
+# 10) TEST DES 4 STYLES NARRATIFS
 # ===========================================================================
-print(f"\n🎨 Étape 9 : Test des 4 styles narratifs...")
+print(f"\n🎨 Étape 10 : Test des 4 styles narratifs...")
 
 styles = ["annales_royales", "journal_paysan", "chant_barde", "lettre_marchand"]
 evenement_test = {
@@ -302,14 +336,15 @@ for style in styles:
 print(f"   ✅ Styles narratifs valides : {styles_ok}/{len(styles)}")
 
 # ===========================================================================
-# 10) SAUVEGARDE ET RECHARGEMENT
+# 11) SAUVEGARDE ET RECHARGEMENT (v1.7 : vérification rivalités)
 # ===========================================================================
-print(f"\n💾 Étape 10 : Sauvegarde et rechargement...")
+print(f"\n💾 Étape 11 : Sauvegarde et rechargement...")
 
 path_save = W["bundle"] / "test_dynamique_hex.json"
 DH.sauvegarder_monde(monde, path_save)
 
 sauvegarde_ok = False
+rivalites_preservees = False
 if path_save.exists():
     print(f"   ✅ Monde sauvegardé : {path_save}")
     print(f"   Taille : {path_save.stat().st_size} octets")
@@ -325,10 +360,17 @@ if path_save.exists():
                     nb_textes += 1
         print(f"   ✅ Textes narratifs préservés : {nb_textes}")
         
-        # v1.6 : Vérifier que les rivalités sont préservées
+        # v1.7 : Vérifier que les rivalités sont préservées
         rivalites_chargees = sum(1 for rel in monde_charge["relations"].values() 
                                  if rel["type"] == "rivalite")
         print(f"   ✅ Rivalités préservées : {rivalites_chargees}")
+        
+        # v1.7 : Vérifier que la liste rivalites est aussi préservée
+        rivalites_list = monde_charge.get("rivalites", [])
+        print(f"   ✅ Liste rivalites préservée : {len(rivalites_list)} entrée(s)")
+        
+        if rivalites_chargees > 0 or rivalites_list:
+            rivalites_preservees = True
         
         sauvegarde_ok = True
     else:
@@ -337,9 +379,9 @@ else:
     print(f"   ❌ Échec de la sauvegarde")
 
 # ===========================================================================
-# 11) VALIDATION DE L'ÉQUILIBRE NARRATIF (NOUVEAU v1.6)
+# 12) VALIDATION DE L'ÉQUILIBRE NARRATIF FINAL
 # ===========================================================================
-print(f"\n🎯 Étape 11 : Validation de l'équilibre narratif (v1.6)...")
+print(f"\n🎯 Étape 12 : Validation de l'équilibre narratif final...")
 
 stats = DH.get_statistiques_monde(monde)
 nb_relations = len(monde["relations"])
@@ -354,9 +396,10 @@ print(f"      Richesse totale : {stats['richesse_totale']:,} po")
 print(f"      Tension moyenne : {tension_pct:.0f}% (cible : 15-35%)")
 print(f"      Guerres actives : {stats['nb_guerres']} ({pct_guerres:.1f}%, cible : 5-15%)")
 print(f"      Rivalités : {stats['nb_rivalites']}")
+print(f"      Paix établies : {stats['nb_paix']}")
 print(f"      Alliances : {stats['nb_alliances']}")
 
-# Validation des cibles v1.6
+# Validation des cibles v1.7
 equilibre_ok = True
 messages_equilibre = []
 
@@ -391,7 +434,7 @@ for msg in messages_equilibre:
     print(f"   {msg}")
 
 # ===========================================================================
-# 12) RÉSUMÉ GLOBAL
+# RÉSUMÉ GLOBAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
 print("RÉSUMÉ DU TEST")
@@ -405,74 +448,72 @@ if W:
     tests_reussis += 1
     print(f"✅  1. Monde chargé")
 
-# Test 2 : Monde dynamique construit avec rivalités
-if regions_valides == len(monde["regions"]):
+# Test 2 : Monde dynamique construit avec rivalités modérées
+if regions_valides == len(monde["regions"]) and rivalites_moderees:
     tests_reussis += 1
-    print(f"✅  2. Monde dynamique : {regions_valides} régions valides")
+    print(f"✅  2. Monde dynamique : {regions_valides} régions, rivalités modérées")
 
-# Test 3 : Simulation réussie
+# Test 3 : État initial équilibré
+if etat_initial_ok:
+    tests_reussis += 1
+    print(f"✅  3. État initial : tension {tension_initiale_moyenne*100:.0f}%, moral {moral_initial_moyen*100:.0f}%")
+
+# Test 4 : Simulation réussie
 if len(chronique) == 10 and total_evenements > 0:
     tests_reussis += 1
-    print(f"✅  3. Simulation : {total_evenements} événements sur 10 ans")
+    print(f"✅  4. Simulation : {total_evenements} événements sur 10 ans")
 
-# Test 4 : Chroniques hiérarchiques
+# Test 5 : Chroniques hiérarchiques
 if chronique_region and chronique_royaume and chronique_continent:
     tests_reussis += 1
-    print(f"✅  4. Chroniques hiérarchiques : 3/3 générées")
+    print(f"✅  5. Chroniques hiérarchiques : 3/3 générées")
 
-# Test 5 : Nettoyage des titres
+# Test 6 : Nettoyage des titres
 if titres_ok == len(tests_titres):
     tests_reussis += 1
-    print(f"✅  5. Titres : {titres_ok}/{len(tests_titres)} sans erreur")
+    print(f"✅  6. Titres : {titres_ok}/{len(tests_titres)} sans erreur")
 
-# Test 6 : Relations (incluant rivalités)
-if nb_alliances > 0 or nb_neutres > 0 or nb_rivalites > 0:
+# Test 7 : Relations
+if nb_alliances > 0 or nb_neutres > 0:
     tests_reussis += 1
-    print(f"✅  6. Relations : alliances={nb_alliances}, neutres={nb_neutres}, rivalités={nb_rivalites}")
+    print(f"✅  7. Relations : alliances={nb_alliances}, neutres={nb_neutres}, rivalités={nb_rivalites}")
 
-# Test 7 : Crises globales (tolérant : pas obligatoire mais valorisé)
-if crises_ok:
+# Test 8 : Crises et paix
+if nb_crises > 0 or nb_paix > 0:
     tests_reussis += 1
-    print(f"✅  7. Crises globales : {len(crises_detectees)} crise(s) détectée(s)")
-else:
-    print(f"⚠️  7. Crises globales : aucune (statistiquement possible)")
+    print(f"✅  8. Crises : {nb_crises}, Paix : {nb_paix}")
 
-# Test 8 : Styles narratifs
+# Test 9 : Styles narratifs
 if styles_ok == len(styles):
     tests_reussis += 1
-    print(f"✅  8. Styles narratifs : {styles_ok}/{len(styles)}")
+    print(f"✅  9. Styles narratifs : {styles_ok}/{len(styles)}")
 
-# Test 9 : Sauvegarde/rechargement
-if sauvegarde_ok:
+# Test 10 : Sauvegarde/rechargement avec rivalités
+if sauvegarde_ok and rivalites_preservees:
     tests_reussis += 1
-    print(f"✅  9. Sauvegarde/rechargement OK")
+    print(f"✅ 10. Sauvegarde/rechargement OK, rivalités préservées")
+elif sauvegarde_ok:
+    print(f"⚠️ 10. Sauvegarde OK mais rivalités non préservées")
 
-# Test 10 : Textes narratifs
+# Test 11 : Textes narratifs
 if total_textes_narratifs > 0:
     tests_reussis += 1
-    print(f"✅ 10. Textes narratifs : {total_textes_narratifs} générés")
+    print(f"✅ 11. Textes narratifs : {total_textes_narratifs} générés")
 
-# Test 11 : Équilibre narratif
+# Test 12 : Équilibre narratif final
 if equilibre_ok:
     tests_reussis += 1
-    print(f"✅ 11. Équilibre narratif : dans les cibles v1.6")
+    print(f"✅ 12. Équilibre narratif : dans les cibles v1.7")
 else:
-    print(f"⚠️ 11. Équilibre narratif : hors cibles (à ajuster)")
-
-# Test 12 : Rivalités structurelles
-if nb_rivalites > 0:
-    tests_reussis += 1
-    print(f"✅ 12. Rivalités structurelles : {nb_rivalites} créée(s)")
-else:
-    print(f"⚠️ 12. Rivalités structurelles : aucune (statistiquement possible)")
+    print(f"⚠️ 12. Équilibre narratif : hors cibles (à ajuster)")
 
 print(f"\n{'='*70}")
 print(f"✅ Tests réussis : {tests_reussis}/{total_tests}")
 
-if tests_reussis >= 10:
-    print("🎉 TEST GLOBAL : SUCCÈS — Dynamique hexagonale v1.6 validée")
-elif tests_reussis >= 8:
-    print("✅ TEST GLOBAL : RÉUSSITE PARTIELLE — v1.6 fonctionnelle avec ajustements")
+if tests_reussis >= 11:
+    print("🎉 TEST GLOBAL : SUCCÈS — Dynamique hexagonale v1.7 validée (stabilité systémique)")
+elif tests_reussis >= 9:
+    print("✅ TEST GLOBAL : RÉUSSITE PARTIELLE — v1.7 fonctionnelle avec ajustements mineurs")
 else:
     print(f"⚠️  TEST GLOBAL : {total_tests - tests_reussis} test(s) à améliorer")
 
@@ -492,10 +533,10 @@ for ligne in lignes:
             break
 
 # Afficher les paramètres d'équilibre utilisés
-print(f"\n📐 PARAMÈTRES D'ÉQUILIBRE UTILISÉS (v1.6)")
+print(f"\n📐 PARAMÈTRES D'ÉQUILIBRE UTILISÉS (v1.7)")
 print("-" * 70)
 if hasattr(DH, 'PARAMS_EQUILIBRE'):
     for k, v in DH.PARAMS_EQUILIBRE.items():
         print(f"   {k:35s} = {v}")
 
-sys.exit(0 if tests_reussis >= 8 else 1)
+sys.exit(0 if tests_reussis >= 9 else 1)
