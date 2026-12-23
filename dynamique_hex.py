@@ -444,11 +444,23 @@ def _generer_resume_annee(evenements):
     return ". ".join(phrases) + "." if phrases else "Année calme."
 
 # ===========================================================================
-# 8) CHRONIQUES ET UTILITAIRES
+# 8) CHRONIQUES ET UTILITAIRES (CORRIGÉ v1.8)
 # ===========================================================================
 def chronique_hex(monde, annees=5, seed=42, P=None, style_narratif="annales_royales"):
-    return [{"annee": annee, "evenements": pas_annee_hex(monde, P, annee, seed, style_narratif) if P else [], 
-             "resume": ""} for annee in range(1, annees + 1)]
+    """Génère une chronique narrative sur plusieurs années."""
+    chronique = []
+    for annee in range(1, annees + 1):
+        if P:
+            evenements = pas_annee_hex(monde, P, annee, seed, style_narratif)
+        else:
+            evenements = []
+        entree = {
+            "annee": annee,
+            "evenements": evenements,
+            "resume": _generer_resume_annee(evenements),
+        }
+        chronique.append(entree)
+    return chronique
 
 def generer_chronique_regionale(monde, region_id, style="annales_royales", seed=42):
     if region_id not in monde["regions"]: return ""
@@ -512,28 +524,90 @@ def charger_monde(path):
             "annee": data["annee"], "evenements_globaux": evenements_globaux, "chronique": data["chronique"], "seed": data.get("seed", 42)}
 
 def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
-    lignes = [f"{'='*70}\nCHRONIQUE DU MONDE — Année {monde['annee']}\n{'='*70}\n"]
+    """
+    Génère une chronique textuelle lisible du monde.
+    CORRECTIF : évite les backslashes dans les f-strings (interdit en Python)
+    """
+    emojis_contexte = {
+        "zone_guerre": "⚔️", "frontiere": "🗺️", "peage": "🛂",
+        "capitale_proche": "👑", "interieur_royaume": "🏡",
+    }
+    
+    lignes = []
+    lignes.append("=" * 70)
+    lignes.append(f"CHRONIQUE DU MONDE — Année {monde['annee']}")
+    lignes.append("=" * 70)
+    lignes.append("")
+    
     for entree in monde["chronique"]:
-        lignes.append(f"📆 ANNÉE {entree['annee']}\n{'-'*70}\n   Résumé : {entree['resume']}\n")
-        evenements_locaux = [e for e in entree["evenements"] if e.get("type") not in ("global", "global_paix", "global_crise")]
-        evenements_globaux = [e for e in entree["evenements"] if e.get("type") in ("global", "global_paix", "global_crise")]
+        lignes.append(f"📆 ANNÉE {entree['annee']}")
+        lignes.append("-" * 70)
+        lignes.append(f"   Résumé : {entree['resume']}")
+        lignes.append("")
+        
+        evenements_locaux = [e for e in entree["evenements"] 
+                            if e.get("type") not in ("global", "global_paix", "global_crise")]
+        evenements_globaux = [e for e in entree["evenements"] 
+                             if e.get("type") in ("global", "global_paix", "global_crise")]
+        
+        # Événements globaux (crises, paix, guerres)
         for evt in evenements_globaux[:3]:
-            emoji = "🕊️" if evt.get("type") == "global_paix" else "💀" if evt.get("type") == "global_crise" else "⚔️"
-            lignes.append(f"   {emoji} {evt.get('texte_narratif') or evt['nom']}")
+            type_evt = evt.get("type")
+            if type_evt == "global_paix":
+                emoji = "🕊️"
+            elif type_evt == "global_crise":
+                emoji = "💀"
+            else:
+                emoji = "⚔️"
+            
+            texte = evt.get("texte_narratif")
+            if texte:
+                lignes.append(f"   {emoji} {texte}")
+            else:
+                lignes.append(f"   {emoji} {evt['nom']}")
+                lignes.append(f"      {evt['narration']}")
+        
+        if evenements_globaux:
+            lignes.append("")
+        
+        # Événements régionaux
         if evenements_locaux:
             lignes.append("   📍 Événements régionaux :")
             for evt in evenements_locaux[:max_evenements_par_annee]:
-                emoji = {"zone_guerre": "⚔️", "frontiere": "🗺️", "peage": "🛂", "capitale_proche": "👑", "interieur_royaume": "🏡"}.get(evt.get("contexte", ""), "📍")
-                lignes.append(f"      {emoji} {evt.get('texte_narratif') or f\"{evt.get('region_nom', '?')} : {evt['nom']}\"}")
+                contexte = evt.get("contexte", "")
+                emoji = emojis_contexte.get(contexte, "📍")
+                
+                # CORRECTIF : extraire le texte dans une variable locale
+                texte = evt.get("texte_narratif")
+                if texte:
+                    lignes.append(f"      {emoji} {texte}")
+                else:
+                    region_nom = evt.get("region_nom", "?")
+                    evt_nom = evt.get("nom", "?")
+                    narration = evt.get("narration", "")
+                    lignes.append(f"      {emoji} {region_nom} : {evt_nom}")
+                    lignes.append(f"         {narration}")
+            
             if len(evenements_locaux) > max_evenements_par_annee:
-                lignes.append(f"      ... et {len(evenements_locaux) - max_evenements_par_annee} autre(s)")
-        lignes.append("")
+                reste = len(evenements_locaux) - max_evenements_par_annee
+                lignes.append(f"      ... et {reste} autre(s) événement(s)")
+            lignes.append("")
+    
+    # Statistiques finales
     stats = get_statistiques_monde(monde)
-    lignes.extend([f"{'='*70}\nSTATISTIQUES FINALES\n{'='*70}",
-                   f"   Population totale : {stats['population_totale']:,}", f"   Moral moyen : {stats['moral_moyen']*100:.0f}%",
-                   f"   Richesse totale : {stats['richesse_totale']:,} po", f"   Tension moyenne : {stats['tension_moyenne']*100:.0f}%",
-                   f"   Guerres actives : {stats['nb_guerres']}", f"   Paix établies : {stats['nb_paix']}",
-                   f"   Rivalités : {stats['nb_rivalites']}", f"   Alliances : {stats['nb_alliances']}\n{'='*70}"])
+    lignes.append("=" * 70)
+    lignes.append("STATISTIQUES FINALES")
+    lignes.append("=" * 70)
+    lignes.append(f"   Population totale : {stats['population_totale']:,}")
+    lignes.append(f"   Moral moyen : {stats['moral_moyen']*100:.0f}%")
+    lignes.append(f"   Richesse totale : {stats['richesse_totale']:,} po")
+    lignes.append(f"   Tension moyenne : {stats['tension_moyenne']*100:.0f}%")
+    lignes.append(f"   Guerres actives : {stats['nb_guerres']}")
+    lignes.append(f"   Paix établies : {stats['nb_paix']}")
+    lignes.append(f"   Rivalités : {stats['nb_rivalites']}")
+    lignes.append(f"   Alliances : {stats['nb_alliances']}")
+    lignes.append("=" * 70)
+    
     return "\n".join(lignes)
 
 if __name__ == "__main__":
