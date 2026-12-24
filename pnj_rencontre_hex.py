@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-PNJ DE RENCONTRE HEXAGONAUX (v1.0)
+PNJ DE RENCONTRE HEXAGONAUX (v1.1)
 ====================================
 Génère des PNJ rencontrés lors des voyages, cohérents avec :
   - rencontres_dyn_hex.py : types de rencontres (bandits, marchands, etc.)
   - dynamique_hex.py : état de la région (moral, tension, événements récents)
   - pnj_hex.py : races, noms, affinités biomes
 
+CORRECTIF v1.1 :
+  * Fix AttributeError: 'NoneType' object has no attribute 'get'
+  * Utilisation de (evt.get("pnj") or {}) au lieu de evt.get("pnj", {})
+  * Vérification explicite 'pnj is not None' pour animaux/objets/lieux
+  * Sécurité ajoutée sur la vérification du realm dans generer_pnj_pour_voyage()
+  * CLI enrichie : test des rencontres non-humaines (loups, trolls)
+
 Architecture :
   - RENCONTRES_ARCHETYPES : mapping type de rencontre → archétype PNJ
   - DIALOGUES_RENCONTRE : templates par type de rencontre et contexte
-  - generer_pnj_rencontre() : génère un PNJ pour une rencontre
+  - generer_pnj_rencontre() : génère un PNJ pour une rencontre (None si animal)
   - generer_pnj_pour_voyage() : génère les PNJ d'un voyage complet
   - enrichir_journal_voyage() : ajoute les PNJ au journal de voyage
+  - generer_recit_voyage() : récit textuel d'un voyage enrichi
 """
 import random
 import json
@@ -69,7 +77,7 @@ RENCONTRES_ARCHETYPES = {
     "pretre": {"role": "pretre", "titre": "Prêtre itinérant", "races_pref": ["humain"]},
     "druides": {"role": "druide", "titre": "Druide", "races_pref": ["elfe", "humain"]},
     
-    # Animaux (pas de PNJ, mais on garde une entrée pour cohérence)
+    # Animaux (pas de PNJ)
     "loups": {"role": None, "animal": True},
     "ours": {"role": None, "animal": True},
     "sangliers": {"role": None, "animal": True},
@@ -80,17 +88,29 @@ RENCONTRES_ARCHETYPES = {
     "insectes géants": {"role": None, "animal": True},
     "yeti": {"role": None, "animal": True},
     "loups blancs": {"role": None, "animal": True},
-    "trolls": {"role": None, "monstre": True},
     "aigles géants": {"role": None, "animal": True},
+    "requins": {"role": None, "animal": True},
+    "tortues géantes": {"role": None, "animal": True},
+    "renards arctiques": {"role": None, "animal": True},
+    "singes": {"role": None, "animal": True},
+    "insectes": {"role": None, "animal": True},
+    "chèvres sauvages": {"role": None, "animal": True},
+    
+    # Monstres (pas de PNJ)
+    "trolls": {"role": None, "monstre": True},
     "pirates": {"role": "roturier", "titre": "Pirate", "races_pref": ["humain"], "hostile": True},
     "sirènes": {"role": None, "monstre": True},
-    "requins": {"role": None, "animal": True},
-    
-    # Créatures fantastiques
     "drows": {"role": "chef_clan", "titre": "Drow", "races_pref": ["elfe"], "hostile": True},
     "illithids": {"role": None, "monstre": True},
     "squelettes": {"role": None, "monstre": True},
     "zombies": {"role": None, "monstre": True},
+    "champignons vivants": {"role": None, "monstre": True},
+    "vers pourpres": {"role": None, "monstre": True},
+    "esprits de glace": {"role": None, "monstre": True},
+    "noyés": {"role": None, "monstre": True},
+    "fantômes": {"role": None, "monstre": True},
+    
+    # Créatures neutres
     "djinn": {"role": "mage", "titre": "Djinn", "races_pref": ["humain"]},
     "djinns": {"role": "mage", "titre": "Djinn", "races_pref": ["humain"]},
     
@@ -101,27 +121,17 @@ RENCONTRES_ARCHETYPES = {
     "assassins": {"role": "maitre_guilde", "titre": "Assassin", "races_pref": ["humain", "elfe"], "hostile": True},
     "esclaves": {"role": "roturier", "titre": "Esclave", "races_pref": ["humain", "elfe", "hobbit"]},
     
-    # Underdark / Donjon
-    "champignons vivants": {"role": None, "monstre": True},
-    "vers pourpres": {"role": None, "monstre": True},
+    # Objets / Lieux
     "cristaux": {"role": None, "objet": True},
     "pièges": {"role": None, "objet": True},
     "trésors": {"role": None, "objet": True},
-    
-    # Désert / Marais / Toundra / Jungle
-    "chamans": {"role": "druide", "titre": "Chaman", "races_pref": ["humain", "elfe"]},
     "ruines": {"role": None, "lieu": True},
     "ruines anciennes": {"role": None, "lieu": True},
     "igloos": {"role": None, "lieu": True},
     "épaves": {"role": None, "lieu": True},
-    "tortues géantes": {"role": None, "animal": True},
-    "esprits de glace": {"role": None, "monstre": True},
-    "renards arctiques": {"role": None, "animal": True},
-    "singes": {"role": None, "animal": True},
-    "insectes": {"role": None, "animal": True},
-    "noyés": {"role": None, "monstre": True},
-    "fantômes": {"role": None, "monstre": True},
-    "chèvres sauvages": {"role": None, "animal": True},
+    
+    # Désert / Marais / Toundra / Jungle
+    "chamans": {"role": "druide", "titre": "Chaman", "races_pref": ["humain", "elfe"]},
 }
 
 # ===========================================================================
@@ -162,7 +172,7 @@ DIALOGUES_RENCONTRE = {
             "Tu vas vers le front ? Bonne chance, tu en auras besoin.",
         ],
         "frontiere": [
-            "Je traverse souvent cette frontière. Les gardes sont méfiants lately.",
+            "Je traverse souvent cette frontière. Les gardes sont méfiants ces temps-ci.",
             "Tu viens de loin ? Les nouvelles voyagent vite par ici.",
             "Attention aux contrebandiers, ils sont partout ces jours-ci.",
         ],
@@ -282,7 +292,6 @@ def _determiner_humeur_rencontre(hostile, contexte, monde_dynamique, region_id, 
         humeurs = ["Agressif", "Menaçant", "Méfiant", "Désespéré"]
         return rng.choice(humeurs)
     
-    # Humeur basée sur le contexte
     humeurs_par_contexte = {
         "zone_guerre": ["Fatigué", "Inquiet", "Vigilant", "Traumatisé"],
         "frontiere": ["Méfiant", "Pressé", "Nerveux", "Prudent"],
@@ -291,7 +300,7 @@ def _determiner_humeur_rencontre(hostile, contexte, monde_dynamique, region_id, 
         "interieur_royaume": ["Détendu", "Accueillant", "Joyeux", "Tranquille"],
     }
     
-    humeurs = humeurs_par_contexte.get(contexte, ["Neutre"])
+    humeurs = list(humeurs_par_contexte.get(contexte, ["Neutre"]))
     
     # Modifier selon le moral de la région
     if monde_dynamique and region_id is not None:
@@ -307,7 +316,6 @@ def _determiner_humeur_rencontre(hostile, contexte, monde_dynamique, region_id, 
 def _generer_dialogue_rencontre(pnj, type_rencontre, contexte, hostile, rng):
     """Génère un dialogue de rencontre adapté."""
     nom = pnj["prenom"]
-    titre = pnj["titre_rencontre"]
     race = pnj["race"]
     humeur = pnj["humeur"]
     
@@ -319,7 +327,9 @@ def _generer_dialogue_rencontre(pnj, type_rencontre, contexte, hostile, rng):
     else:
         registre = "neutre"
     
-    dialogues = DIALOGUES_RENCONTRE.get(registre, {}).get(contexte, DIALOGUES_RENCONTRE["neutre"]["interieur_royaume"])
+    dialogues = DIALOGUES_RENCONTRE.get(registre, {}).get(
+        contexte, DIALOGUES_RENCONTRE["neutre"]["interieur_royaume"]
+    )
     base_dialogue = rng.choice(dialogues)
     
     # Ajouter une touche raciale
@@ -353,7 +363,7 @@ def _generer_inventaire_rencontre(type_rencontre, hostile, rng):
     return rng.sample(objets, k=nb_objets)
 
 # ===========================================================================
-# 4) GÉNÉRATEUR DE PNJ POUR VOYAGE
+# 4) GÉNÉRATEUR DE PNJ POUR VOYAGE (v1.1 : sécurité realm)
 # ===========================================================================
 def generer_pnj_pour_voyage(journal_voyage, monde_dynamique=None, seed=42):
     """
@@ -364,9 +374,8 @@ def generer_pnj_pour_voyage(journal_voyage, monde_dynamique=None, seed=42):
       monde_dynamique : monde dynamique (optionnel)
       seed : seed pour reproductibilité
     
-    RETOURNE : journal enrichi avec PNJ
+    RETOURNE : journal enrichi avec PNJ (peut être None pour animaux/objets)
     """
-    rng = random.Random(seed)
     journal_enrichi = []
     
     for i, evt in enumerate(journal_voyage):
@@ -379,16 +388,18 @@ def generer_pnj_pour_voyage(journal_voyage, monde_dynamique=None, seed=42):
         region_id = None
         if monde_dynamique:
             realm = monde_dynamique.get("realm", [])
-            if 0 <= y < len(realm) and 0 <= x < len(realm[0]):
-                region_id = realm[y][x]
+            # v1.1 : vérification de sécurité sur realm
+            if realm and len(realm) > 0 and len(realm[0]) > 0:
+                if 0 <= y < len(realm) and 0 <= x < len(realm[0]):
+                    region_id = realm[y][x]
         
-        # Générer le PNJ
+        # Générer le PNJ (peut être None pour animaux/objets/lieux)
         if type_rencontre:
             pnj = generer_pnj_rencontre(
                 type_rencontre, contexte, monde_dynamique, region_id,
                 seed=seed + i * 1000
             )
-            evt_copie["pnj"] = pnj
+            evt_copie["pnj"] = pnj  # Peut être None
         else:
             evt_copie["pnj"] = None
         
@@ -400,17 +411,27 @@ def enrichir_journal_voyage(chemin, journal_voyage, monde_dynamique=None, seed=4
     """
     Enrichit un journal de voyage avec les PNJ rencontrés.
     
+    CORRECTIF v1.1 :
+      - Utilise (evt.get("pnj") or {}) pour gérer pnj=None
+      - Vérification explicite 'pnj is not None' pour les statistiques
+    
     RETOURNE : dict avec chemin, journal_enrichi, et statistiques
     """
     journal_enrichi = generer_pnj_pour_voyage(journal_voyage, monde_dynamique, seed)
     
-    # Statistiques
-    nb_pnj = sum(1 for evt in journal_enrichi if evt.get("pnj"))
-    nb_hostiles = sum(1 for evt in journal_enrichi if evt.get("pnj", {}).get("hostile"))
+    # Statistiques (v1.1 : fix NoneType)
+    # Utiliser 'is not None' au lieu de truthiness pour distinguer pnj=None
+    nb_pnj = sum(1 for evt in journal_enrichi if evt.get("pnj") is not None)
+    
+    # v1.1 : (evt.get("pnj") or {}) retourne {} si pnj est None
+    nb_hostiles = sum(1 for evt in journal_enrichi 
+                      if (evt.get("pnj") or {}).get("hostile"))
+    
     races_rencontrees = {}
     for evt in journal_enrichi:
         pnj = evt.get("pnj")
-        if pnj:
+        # v1.1 : vérification explicite
+        if pnj is not None:
             race = pnj.get("race", "?")
             races_rencontrees[race] = races_rencontrees.get(race, 0) + 1
     
@@ -424,11 +445,13 @@ def enrichir_journal_voyage(chemin, journal_voyage, monde_dynamique=None, seed=4
     }
 
 # ===========================================================================
-# 5) RÉSUMÉ TEXTUEL D'UN VOYAGE ENRICHI
+# 5) RÉSUMÉ TEXTUEL D'UN VOYAGE ENRICHI (v1.1 : fix NoneType)
 # ===========================================================================
 def generer_recit_voyage(voyage_enrichi, style="annales_royales"):
     """
     Génère un récit textuel d'un voyage avec PNJ.
+    
+    CORRECTIF v1.1 : vérification explicite 'pnj is not None'
     """
     lignes = []
     lignes.append("=" * 70)
@@ -445,11 +468,12 @@ def generer_recit_voyage(voyage_enrichi, style="annales_royales"):
         x, y = evt.get("position", (0, 0))
         type_rencontre = evt.get("rencontre", "?")
         contexte = evt.get("contexte", "?")
-        pnj = evt.get("pnj")
+        pnj = evt.get("pnj")  # Peut être None
         
         lignes.append(f"📍 Étape {etape} - Position ({x}, {y}) - Contexte : {contexte}")
         
-        if pnj:
+        # v1.1 : vérification explicite 'is not None'
+        if pnj is not None:
             hostile = "⚔️" if pnj.get("hostile") else "🤝"
             lignes.append(f"   {hostile} {pnj['titre_rencontre']} : {pnj['nom']} ({pnj['race']}, {pnj['sexe']})")
             lignes.append(f"      Humeur : {pnj['humeur']}")
@@ -463,19 +487,19 @@ def generer_recit_voyage(voyage_enrichi, style="annales_royales"):
     return "\n".join(lignes)
 
 # ===========================================================================
-# 6) CLI DE TEST
+# 6) CLI DE TEST (v1.1 : enrichie avec animaux/monstres)
 # ===========================================================================
 if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="PNJ de rencontre hexagonaux (v1.0)")
+    ap = argparse.ArgumentParser(description="PNJ de rencontre hexagonaux (v1.1)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     a = ap.parse_args()
     
     if a.test:
-        print("Test de génération de PNJ de rencontre (v1.0)")
+        print("Test de génération de PNJ de rencontre (v1.1)")
         print("=" * 70)
         
         # Mock d'un monde dynamique
@@ -504,11 +528,19 @@ if __name__ == "__main__":
             ("elfes", "frontiere"),
             ("nains", "zone_guerre"),
             ("pretre", "peage"),
+            # v1.1 : ajout de rencontres non-humaines
+            ("loups", "frontiere"),           # Animal
+            ("trolls", "zone_guerre"),        # Monstre
+            ("trésors", "interieur_royaume"), # Objet
+            ("ruines", "interieur_royaume"),  # Lieu
         ]
         
+        nb_pnj = 0
+        nb_non_humain = 0
         for type_rencontre, contexte in types_test:
             pnj = generer_pnj_rencontre(type_rencontre, contexte, monde_mock, region_id=0, seed=a.seed)
             if pnj:
+                nb_pnj += 1
                 hostile = "⚔️" if pnj.get("hostile") else "🤝"
                 print(f"\n{hostile} {type_rencontre:20s} ({contexte})")
                 print(f"   PNJ : {pnj['nom']} ({pnj['race']}, {pnj['sexe']}) - {pnj['titre_rencontre']}")
@@ -516,23 +548,29 @@ if __name__ == "__main__":
                 print(f"   💬 \"{pnj['dialogue_rencontre']}\"")
                 print(f"   🎒 {', '.join(pnj['inventaire_rencontre'])}")
             else:
+                nb_non_humain += 1
                 print(f"\n🐾 {type_rencontre:20s} ({contexte}) → Pas de PNJ (animal/objet/lieu)")
         
-        # TEST 2 : Simulation d'un voyage
+        print(f"\n   ✅ PNJ générés : {nb_pnj}")
+        print(f"   🐾 Rencontres non-humaines : {nb_non_humain}")
+        
+        # TEST 2 : Simulation d'un voyage (v1.1 : inclut animaux)
         print("\n" + "=" * 70)
-        print("🛤️  TEST 2 : VOYAGE ENRICHI")
+        print("🛤️  TEST 2 : VOYAGE ENRICHI (v1.1)")
         print("=" * 70)
         
         journal_mock = [
             {"etape": 0, "position": (5, 5), "rencontre": "marchands", "contexte": "interieur_royaume"},
             {"etape": 1, "position": (6, 5), "rencontre": "bandits", "contexte": "frontiere"},
-            {"etape": 2, "position": (7, 5), "rencontre": "loups", "contexte": "frontiere"},
+            {"etape": 2, "position": (7, 5), "rencontre": "loups", "contexte": "frontiere"},  # Animal
             {"etape": 3, "position": (8, 5), "rencontre": "soldats", "contexte": "zone_guerre"},
             {"etape": 4, "position": (9, 5), "rencontre": "pretre", "contexte": "interieur_royaume"},
+            {"etape": 5, "position": (10, 5), "rencontre": "trolls", "contexte": "zone_guerre"},  # Monstre
+            {"etape": 6, "position": (11, 5), "rencontre": "trésors", "contexte": "interieur_royaume"},  # Objet
         ]
         
         voyage_enrichi = enrichir_journal_voyage(
-            chemin=[(5,5), (6,5), (7,5), (8,5), (9,5)],
+            chemin=[(5,5), (6,5), (7,5), (8,5), (9,5), (10,5), (11,5)],
             journal_voyage=journal_mock,
             monde_dynamique=monde_mock,
             seed=a.seed
@@ -540,8 +578,21 @@ if __name__ == "__main__":
         
         print(generer_recit_voyage(voyage_enrichi))
         
+        # v1.1 : Validation explicite
+        print(f"\n📊 Statistiques du voyage :")
+        print(f"   - Total rencontres : {voyage_enrichi['nb_rencontres']}")
+        print(f"   - PNJ générés : {voyage_enrichi['nb_pnj']}")
+        print(f"   - Rencontres hostiles : {voyage_enrichi['nb_hostiles']}")
+        print(f"   - Races rencontrées : {voyage_enrichi['races_rencontrees']}")
+        
+        # Vérification qu'aucun AttributeError ne s'est produit
+        if voyage_enrichi['nb_rencontres'] == len(journal_mock):
+            print(f"\n✅ v1.1 validée : aucun AttributeError, toutes les rencontres traitées")
+        else:
+            print(f"\n❌ Problème détecté")
+        
         print("\n" + "=" * 70)
-        print("✓ Test passé")
+        print("✓ Test passé (v1.1 : aucun AttributeError)")
         sys.exit(0)
     
     ap.print_help()
