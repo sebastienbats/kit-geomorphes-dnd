@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.15 (MÉTÉO DYNAMIQUE INTÉGRÉE)
-=========================================================================
+Couche service du Kit Géomorphes Web — v2.16 (FIX get_bulletin_meteo)
+======================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -26,7 +26,7 @@ ARCHITECTURE :
     Noms, titres, blasons et devises adaptés à chaque niveau fractal.
 
   Dynamique hexagonale (v2.10) :
-    Simulation temporelle année par année (dynamique_hex v1.8).
+    Simulation temporelle année par année (dynamique_hex v1.9).
     Équilibre systémique : 5-15% guerres, moral 55-80%, tension 15-35%.
 
   Chronique narrative (v2.10) :
@@ -40,21 +40,21 @@ ARCHITECTURE :
   PNJ de rencontre (v2.10) :
     PNJ rencontrés lors des voyages (pnj_rencontre_hex v1.1).
 
-  Météo dynamique (v2.15 — NOUVEAU) :
+  Météo dynamique (v2.15) :
     Simulation météorologique mensuelle cohérente (meteo_hex v1.0).
     Impacts légers sur le gameplay (voyage, moral, récoltes).
     Narration détaillée adaptée au biome et à la saison.
 
 CORRECTIFS :
-  v2.10 : Intégration complète des modules hexagonaux (chronique, dynamique, pnj)
-  v2.11 : Nettoyage legacy (suppression imports heraldique/chronique/interieur/hexmaps)
-  v2.12 : Correction bug "Région 1" (détection noms par défaut)
+  v2.10 : Intégration complète des modules hexagonaux
+  v2.11 : Nettoyage legacy
+  v2.12 : Correction bug "Région 1"
   v2.13 : Optimisations (parallélisation + gzip + lazy loading)
-  v2.14 : Corrections des optimisations v2.13 (gzip sans doublon, parallélisation forcée)
-  v2.15 (NOUVEAU) : Intégration complète de meteo_hex.py
-    * Génération météo initiale lors de la création du continent
-    * Chargement lazy de la météo dans load_world()
-    * 4 nouvelles fonctions API : get_meteo_actuelle, get_meteo_region, get_prevision_meteo, get_bulletin_meteo
+  v2.14 : Corrections des optimisations v2.13
+  v2.15 : Intégration complète de meteo_hex.py
+  v2.16 (NOUVEAU) : Correction bug UnboundLocalError dans get_bulletin_meteo()
+    * La variable 'monde' est maintenant définie AVANT le bloc conditionnel
+    * Résout l'erreur quand meteo est déjà en cache (pas besoin de régénération)
 """
 import io
 import json
@@ -77,7 +77,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-# v2.15 : ajout de meteo_hex
 _MODULES_REQUIS = [
     'generateur_geomorphes_hex',
     'interieur_hex',
@@ -91,7 +90,7 @@ _MODULES_REQUIS = [
     'dynamique_hex',
     'pnj_hex',
     'pnj_rencontre_hex',
-    'meteo_hex',  # NOUVEAU v2.15
+    'meteo_hex',
 ]
 
 for mod in _MODULES_REQUIS:
@@ -118,7 +117,7 @@ import chronique_hex as CH
 import dynamique_hex as DH
 import pnj_hex as PH_PNJ
 import pnj_rencontre_hex as PRH
-import meteo_hex as MH  # NOUVEAU v2.15
+import meteo_hex as MH
 
 # ===========================================================================
 # CONFIGURATION GLOBALE
@@ -128,13 +127,8 @@ WORLD_DIR = DATA / "worlds"
 WORLD_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA / "kit.db"
 
-# v2.14 : ThreadPoolExecutor pour les jobs de génération
 EX = ThreadPoolExecutor(max_workers=2)
-
-# v2.14 : Seuil de compression gzip (fichiers > 5 KB)
 GZIP_THRESHOLD = 5_000
-
-# v2.14 : Nombre max de workers pour la parallélisation des continents
 MAX_PARALLEL_CONTINENTS = 4
 
 # ===========================================================================
@@ -294,7 +288,7 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
     return grid
 
 # ===========================================================================
-# 4.B) SAUVEGARDE/CHARGEMENT AVEC COMPRESSION GZIP (v2.14 - FIX)
+# 4.B) SAUVEGARDE/CHARGEMENT AVEC COMPRESSION GZIP (v2.14)
 # ===========================================================================
 def _save_json(path, data, compress=True):
     path = Path(path)
@@ -388,7 +382,7 @@ def _load_politique(path):
         return None, [], []
 
 # ===========================================================================
-# 6) HÉRALDIQUE HIÉRARCHIQUE (v2.12 : correctif noms régions)
+# 6) HÉRALDIQUE HIÉRARCHIQUE (v2.12)
 # ===========================================================================
 def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tactique,
                                  grid_continent, grid_royaume, grid_duche, grid_tactique,
@@ -589,16 +583,14 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.15 : avec météo)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.15)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
     job.stage = f"Continent {cid} ({nom_continent}): pipeline hex fractal"
     job.pct = 5
 
-    # =======================================================================
     # PARTIE A : GÉNÉRATION HEXAGONALE FRACTALE
-    # =======================================================================
     hex_config = {
         "sea_level": 0.30, "continental_scale": 6.0, "mountain_level": 0.62,
         "temp_range": (0.0, 1.0), "river_count": 5, "route_count": 3, "feature_count": 20
@@ -641,9 +633,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_grid_hex(cb / "grid_tactique.json", grid_tactique)
     job.pct = 80
 
-    # =======================================================================
     # PARTIE B : POLITIQUE HIÉRARCHIQUE
-    # =======================================================================
     job.stage = f"Continent {cid}: politique hiérarchique"
     job.pct = 85
 
@@ -692,9 +682,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         ],
     }, compress=False)
 
-    # =======================================================================
     # PARTIE C : HÉRALDIQUE HIÉRARCHIQUE
-    # =======================================================================
     job.stage = f"Continent {cid}: heraldique hiérarchique"
     job.pct = 92.5
 
@@ -728,9 +716,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     nom_continent = fiches_heraldiques["continent"]["nom"]
     job.pct = 93
 
-    # =======================================================================
     # PARTIE D : RENCONTRES & TABLES RÉGIONALES
-    # =======================================================================
     job.stage = f"Continent {cid}: rencontres hexagonales"
     job.pct = 93.5
 
@@ -742,9 +728,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                compress=True)
     job.pct = 94
 
-    # =======================================================================
     # PARTIE E : DYNAMIQUE HEXAGONALE
-    # =======================================================================
     job.stage = f"Continent {cid}: monde dynamique"
     job.pct = 94.2
 
@@ -769,21 +753,17 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
 
     job.pct = 94.5
 
-    # =======================================================================
-    # PARTIE E.5 : MÉTÉO INITIALE (NOUVEAU v2.15)
-    # =======================================================================
+    # PARTIE E.5 : MÉTÉO INITIALE (v2.15)
     job.stage = f"Continent {cid}: météo initiale"
     job.pct = 94.6
 
     try:
-        # Générer la météo pour les 5 premières années (60 mois)
         meteo_continent = None
         for mois in range(60):
             meteo_continent = MH.generer_meteo_continent(
                 grid_tactique, pol_tactique, mois, c_seed + mois
             )
         
-        # Sauvegarder la météo finale
         MH.sauvegarder_meteo(meteo_continent, cb / "meteo.json")
         print(f"[meteo] Météo initiale générée : {len(meteo_continent)} régions")
     except Exception as e:
@@ -791,9 +771,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
 
     job.pct = 94.7
 
-    # =======================================================================
     # PARTIE F : PNJ POLITIQUES - COURS ROYALES
-    # =======================================================================
     job.stage = f"Continent {cid}: cours royales"
     job.pct = 94.8
 
@@ -811,9 +789,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
 
     job.pct = 95
 
-    # =======================================================================
     # PARTIE G : QUÊTES NARRATIVES AVEC PNJ DONNEURS
-    # =======================================================================
     job.stage = f"Continent {cid}: quêtes narratives (avec PNJ)"
     job.pct = 95.5
 
@@ -828,9 +804,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     print(f"[quetes] Continent {cid} : {len(quetes)} quêtes générées (avec PNJ donneurs)")
     job.pct = 96
 
-    # =======================================================================
     # PARTIE H : MÉTADONNÉES
-    # =======================================================================
     _save_json(cb / "meta.json", {
         "seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
         "name": nom_continent, "created": time.time(),
@@ -856,7 +830,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.15)")
+    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.16)")
     job.pct = 97
 
     return {
@@ -1152,7 +1126,6 @@ def load_world(wid, cid=0, lazy=True):
             except Exception as ex:
                 print(f"[WARN] Chargement cours_royales.json échoué : {ex}")
 
-    # NOUVEAU v2.15 : Charger la météo
     meteo_continent = None
     meteo_path = cb / "meteo.json"
     if meteo_path.exists() or meteo_path.with_suffix('.json.gz').exists():
@@ -1193,7 +1166,7 @@ def load_world(wid, cid=0, lazy=True):
         "quetes": quetes,
         "monde_dynamique": monde_dynamique,
         "cours_royales": cours_royales,
-        "meteo": meteo_continent,  # NOUVEAU v2.15
+        "meteo": meteo_continent,
     }
 
     WORLD_CACHE[cache_key] = W
@@ -1828,7 +1801,7 @@ def get_recit_voyage(wid, dep, arr, cid=0, style="annales_royales"):
     return PRH.generer_recit_voyage(voyage_data, style=style)
 
 # ===========================================================================
-# 17) OPÉRATIONS HEXAGONALES (v2.11 : remplacement des legacy)
+# 17) OPÉRATIONS HEXAGONALES (v2.11)
 # ===========================================================================
 def heraldry_sheet(n, seed):
     rng = random.Random(seed)
@@ -1855,7 +1828,7 @@ def audit():
     modules_a_verifier = {
         'GH': GH, 'IH': IH, 'HU': HU, 'PH': PH, 'KH': KH,
         'RH': RH, 'QH': QH, 'HH': HH, 'CH': CH, 'DH': DH,
-        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH  # NOUVEAU v2.15
+        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH
     }
 
     for mod_name, mod in modules_a_verifier.items():
@@ -1901,7 +1874,7 @@ def catalog_hex():
     return {t["id"]: [list(e) for e in t["edges"]] for t in GH.CATALOGUE_HEX}
 
 # ===========================================================================
-# 18) MÉTÉO DYNAMIQUE — OPÉRATIONS À LA DEMANDE (NOUVEAU v2.15)
+# 18) MÉTÉO DYNAMIQUE (v2.16 : FIX get_bulletin_meteo)
 # ===========================================================================
 def get_meteo_actuelle(wid, x, y, cid=0):
     """Retourne la météo actuelle à une position (x, y)."""
@@ -1967,17 +1940,25 @@ def get_prevision_meteo(wid, x, y, nb_mois=3, cid=0):
     )
 
 def get_bulletin_meteo(wid, cid=0):
-    """Retourne le bulletin météo complet du continent."""
+    """
+    Retourne le bulletin météo complet du continent.
+    
+    CORRECTIF v2.16 :
+      * La variable 'monde' est maintenant définie AVANT le bloc conditionnel
+      * Résout l'erreur UnboundLocalError quand meteo est déjà en cache
+    """
     W = load_world(wid, cid)
     if not W:
         return ""
     
+    # v2.16 FIX : définir monde AVANT le bloc conditionnel
+    monde = W.get("monde_dynamique")
+    if monde is None:
+        monde = get_monde_dynamique(wid, cid)
+    
     meteo = W.get("meteo")
     if not meteo:
-        # Générer à la volée
-        monde = W.get("monde_dynamique")
-        if not monde:
-            monde = get_monde_dynamique(wid, cid)
+        # Générer à la volée si pas disponible
         if not monde:
             return ""
         mois_ecoule = monde.get("mois_ecoule", 0)
@@ -1987,4 +1968,5 @@ def get_bulletin_meteo(wid, cid=0):
             grid_tactique, pol_tactique, mois_ecoule, W["seed"]
         )
     
+    # v2.16 FIX : monde est maintenant toujours défini à ce point
     return MH.generer_resume_meteo(meteo, monde)
