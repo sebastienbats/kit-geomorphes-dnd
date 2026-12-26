@@ -482,6 +482,16 @@ def get_rivalites(monde):
 def get_regions_en_guerre(monde):
     return [(r1, r2, monde["regions"][r1]["nom"], monde["regions"][r2]["nom"]) for (r1, r2), rel in monde["relations"].items() if rel["type"] == "guerre"]
 
+def get_alliances(monde):
+    """Retourne la liste des alliances."""
+    alliances = []
+    for (r1, r2), rel in monde["relations"].items():
+        if rel["type"] == "alliance":
+            alliances.append((r1, r2, 
+                             monde["regions"][r1]["nom"], 
+                             monde["regions"][r2]["nom"]))
+    return alliances
+
 def get_statistiques_monde(monde):
     regions = monde["regions"]
     return {
