@@ -46,7 +46,7 @@ wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}],
 print(f"   ✅ World: {wid}, Job: {jid}, Seed: {seed}")
 
 # Attendre que le job soit terminé
-time.sleep(15)
+time.sleep(20)
 
 # ===========================================================================
 # 2) CHARGEMENT DU MONDE
@@ -273,6 +273,13 @@ if guerres:
         print(f"      ⚔️  {n1} ↔ {n2}")
 else:
     print(f"   ℹ️  Aucune guerre active (paix générale)")
+
+# Récupérer les alliances (vérification explicite de la fonction ajoutée)
+alliances = DH.get_alliances(monde)
+if alliances:
+    print(f"   ✅ Alliances détectées : {len(alliances)} paire(s)")
+else:
+    print(f"   ℹ️  Aucune alliance détectée")
 
 # ===========================================================================
 # 9) VALIDATION DES CRISES ET PAIX
