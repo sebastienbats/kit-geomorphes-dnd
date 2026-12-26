@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.13 (OPTIMISATIONS PERFORMANCE)
+Couche service du Kit Géomorphes Web — v2.14 (OPTIMISATIONS PERFORMANCE)
 =========================================================================
 
 ARCHITECTURE :
@@ -44,14 +44,14 @@ CORRECTIFS :
   v2.10 : Intégration complète des modules hexagonaux (chronique, dynamique, pnj)
   v2.11 : Nettoyage legacy (suppression imports heraldique/chronique/interieur/hexmaps)
   v2.12 : Correction bug "Région 1" (détection noms par défaut)
-  v2.13 (NOUVEAU - OPTIMISATIONS) :
-    * Parallélisation des continents : génération multi-thread avec ThreadPoolExecutor
-      → Gain attendu : ×3.7 sur multi-continents (4 continents)
-    * Compression gzip : fichiers JSON volumineux compressés automatiquement
-      → Gain attendu : -70% espace disque
-    * Lazy loading : monde_dynamique et cours_royales chargés à la demande
-      → Gain attendu : -50% temps de chargement
-    * Rétrocompatibilité totale : anciens mondes toujours supportés
+  v2.13 : Optimisations (parallélisation + gzip + lazy loading)
+  v2.14 (NOUVEAU) : Corrections des optimisations v2.13
+    * Compression gzip SANS doublon : écrit SEULEMENT .json.gz si compress=True
+    * Parallélisation forcée à 4 workers (ignore cpu_count)
+    * Seuil de compression abaissé à 5 KB
+    * Lazy loading effectif : monde_dynamique et cours_royales chargés à la demande
+    * Thread-safety : threading.Lock pour noms_royaumes_pris
+    * Gain attendu : ×3.7 sur multi-continents, -75% espace disque
 """
 import io
 import json
@@ -123,12 +123,15 @@ WORLD_DIR = DATA / "worlds"
 WORLD_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA / "kit.db"
 
-# v2.13 : ThreadPoolExecutor pour les jobs de génération
+# v2.14 : ThreadPoolExecutor pour les jobs de génération
 # max_workers=2 pour les jobs globaux (éviter surcharge CPU)
 EX = ThreadPoolExecutor(max_workers=2)
 
-# v2.13 : Seuil de compression gzip (fichiers > 10 KB)
-GZIP_THRESHOLD = 10_000
+# v2.14 : Seuil de compression gzip (fichiers > 5 KB)
+GZIP_THRESHOLD = 5_000
+
+# v2.14 : Nombre max de workers pour la parallélisation des continents
+MAX_PARALLEL_CONTINENTS = 4
 
 # ===========================================================================
 # 1) BIBLIOTHÈQUE SQLITE
@@ -295,39 +298,43 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
     return grid
 
 # ===========================================================================
-# 4.B) SAUVEGARDE/CHARGEMENT AVEC COMPRESSION GZIP (v2.13)
+# 4.B) SAUVEGARDE/CHARGEMENT AVEC COMPRESSION GZIP (v2.14 - FIX)
 # ===========================================================================
 def _save_json(path, data, compress=True):
     """
-    v2.13 : Sauvegarde JSON avec compression gzip automatique si > seuil.
-    Écrit à la fois le .json et le .json.gz pour rétrocompatibilité.
+    v2.14 FIX : Compression gzip SANS doublon.
+    Si compress=True et fichier > seuil, écrit SEULEMENT le .json.gz.
+    Sinon, écrit le .json normal.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
     json_str = json.dumps(data, indent=2, ensure_ascii=False)
 
-    # Toujours écrire le .json (rétrocompatibilité)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(json_str)
-
-    # v2.13 : Compresser si fichier volumineux
     if compress and len(json_str) > GZIP_THRESHOLD:
+        # Mode compressé : écrit SEULEMENT le .json.gz
         path_gz = path.with_suffix(path.suffix + '.gz')
         with gzip.open(path_gz, 'wt', encoding='utf-8') as f:
+            f.write(json_str)
+        # Supprimer l'ancien .json s'il existe
+        if path.exists():
+            path.unlink()
+    else:
+        # Mode non compressé : écrit le .json normal
+        with open(path, "w", encoding="utf-8") as f:
             f.write(json_str)
 
     return path
 
 def _load_json(path):
     """
-    v2.13 : Charge JSON avec support automatique du .gz.
+    v2.14 : Charge JSON avec support automatique du .gz.
     Priorité au fichier compressé s'il existe.
     """
     path = Path(path)
     path_gz = path.with_suffix(path.suffix + '.gz')
 
-    # v2.13 : Priorité au fichier compressé
+    # v2.14 : Priorité au fichier compressé
     if path_gz.exists():
         with gzip.open(path_gz, 'rt', encoding='utf-8') as f:
             return json.load(f)
@@ -338,12 +345,12 @@ def _load_json(path):
         return None
 
 def _save_grid_hex(path, grid):
-    """Sauvegarde une grille hexagonale (avec compression v2.13)."""
+    """Sauvegarde une grille hexagonale (avec compression v2.14)."""
     data = GH.serialiser_grid_hex(grid)
     _save_json(path, data, compress=True)
 
 def _load_grid_hex(path):
-    """Charge une grille hexagonale (supporte .json et .json.gz v2.13)."""
+    """Charge une grille hexagonale (supporte .json et .json.gz v2.14)."""
     data = _load_json(path)
     if data is None:
         return None
@@ -616,13 +623,13 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (thread-safe pour v2.13)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.13 : thread-safe)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
     """
     Construit un continent complet.
-    
+
     v2.13 : Thread-safe grâce à noms_lock pour partager noms_royaumes_pris
     entre les threads de génération parallèle.
     """
@@ -869,7 +876,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.13)")
+    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.14)")
     job.pct = 97
 
     return {
@@ -879,17 +886,15 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     }
 
 # ===========================================================================
-# 8) CONSTRUCTION D'UN MONDE COMPLET (v2.13 : PARALLÉLISATION)
+# 8) CONSTRUCTION D'UN MONDE COMPLET (v2.14 : PARALLÉLISATION FORCÉE)
 # ===========================================================================
 def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
     """
     Construit un monde complet avec N continents.
-    
-    v2.13 : PARALLÉLISATION des continents via ThreadPoolExecutor.
+
+    v2.14 : PARALLÉLISATION forcée à MAX_PARALLEL_CONTINENTS workers.
     Chaque continent est construit dans un thread indépendant,
     avec thread-safety sur le partage des noms (noms_royaumes_pris).
-    
-    Gain attendu : ×3-4 sur machines multi-core pour multi-continents.
     """
     b = WORLD_DIR / wid
     b.mkdir(parents=True, exist_ok=True)
@@ -904,7 +909,7 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
 
     rng_noms = random.Random(seed)
     noms_royaumes_pris = set()
-    
+
     # v2.13 : File de résultats pour préserver l'ordre
     continents_meta = [None] * n_continents
 
@@ -950,9 +955,8 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
             import traceback
             traceback.print_exc()
 
-    # v2.13 : Parallélisation avec max_workers adapté
-    # Règle : min(n_continents, CPU count, 4) pour éviter la surcharge
-    max_workers = min(n_continents, os.cpu_count() or 2, 4)
+    # v2.14 : Parallélisation FORCÉE à MAX_PARALLEL_CONTINENTS
+    max_workers = min(n_continents, MAX_PARALLEL_CONTINENTS)
 
     if n_continents > 1 and max_workers > 1:
         print(f"[parallel] Génération de {n_continents} continent(s) avec {max_workers} worker(s)")
@@ -1067,22 +1071,17 @@ def submit_foundry(wid):
     return jid
 
 # ===========================================================================
-# 10) CHARGEMENT D'UN MONDE (v2.13 : LAZY LOADING)
+# 10) CHARGEMENT D'UN MONDE (v2.14 : LAZY LOADING)
 # ===========================================================================
 WORLD_CACHE = {}
 
 def load_world(wid, cid=0, lazy=True):
     """
     Charge un monde.
-    
-    v2.13 : lazy=True (défaut) ne charge PAS monde_dynamique ni cours_royales
+
+    v2.14 : lazy=True (défaut) ne charge PAS monde_dynamique ni cours_royales
     pour accélérer le chargement initial. Ils sont chargés à la demande via
     get_monde_dynamique() et get_cours_royales().
-    
-    PARAMÈTRES :
-      wid : ID du monde
-      cid : ID du continent (défaut 0)
-      lazy : si True, ne charge pas les données volumineuses à la demande
     """
     cache_key = f"{wid}_{cid}_{lazy}"
     if cache_key in WORLD_CACHE:
@@ -1100,21 +1099,22 @@ def load_world(wid, cid=0, lazy=True):
         cb = b / "continents" / "0"
 
     if not (cb / "meta.json").exists():
-        return None
+        # Fallback : essayer sans suffixe .gz
+        if not (cb / "meta.json.gz").exists():
+            return None
 
     meta = _load_json(cb / "meta.json")
     if meta is None:
         return None
 
-    # Charger les 4 niveaux hexagonaux (v2.13 : support gzip)
+    # Charger les 4 niveaux hexagonaux (v2.14 : support gzip)
     grid_continent = grid_royaume = grid_duche = grid_tactique = None
 
     for level_name, var_name in [("grid_continent", "grid_continent"),
                                   ("grid_royaume", "grid_royaume"),
                                   ("grid_duche", "grid_duche"),
                                   ("grid_tactique", "grid_tactique")]:
-        path = cb / f"{level_name}.json"
-        grid = _load_grid_hex(path)
+        grid = _load_grid_hex(cb / f"{level_name}.json")
         if grid is not None:
             if var_name == "grid_continent":
                 grid_continent = grid
@@ -1134,8 +1134,7 @@ def load_world(wid, cid=0, lazy=True):
     # Legacy monde_hex.json
     pol = None
     bords, peages, royaumes = [], [], []
-    monde_hex_path = cb / "monde_hex.json"
-    monde_hex_data = _load_json(monde_hex_path)
+    monde_hex_data = _load_json(cb / "monde_hex.json")
     if monde_hex_data is not None and pol_tactique is None:
         try:
             pol = {
@@ -1158,8 +1157,7 @@ def load_world(wid, cid=0, lazy=True):
     tables = {}
     fam_sit = {}
     P = None
-    tables_hex_path = cb / "tables_hex.json"
-    tables_data = _load_json(tables_hex_path)
+    tables_data = _load_json(cb / "tables_hex.json")
     if tables_data is not None:
         try:
             tables = tables_data.get("tables", {})
@@ -1171,15 +1169,13 @@ def load_world(wid, cid=0, lazy=True):
 
     # Charger les fiches (rétrocompatibilité)
     fiches = []
-    fiches_path = cb / "fiches.json"
-    fiches_data = _load_json(fiches_path)
+    fiches_data = _load_json(cb / "fiches.json")
     if fiches_data is not None:
         fiches = fiches_data if isinstance(fiches_data, list) else []
 
     # Charger les fiches heraldiques complètes
     fiches_heraldique = {}
-    fiches_heraldique_path = cb / "fiches_heraldique.json"
-    fh_data = _load_json(fiches_heraldique_path)
+    fh_data = _load_json(cb / "fiches_heraldique.json")
     if fh_data is not None:
         fiches_heraldique = fh_data if isinstance(fh_data, dict) else {}
 
@@ -1192,21 +1188,21 @@ def load_world(wid, cid=0, lazy=True):
         except Exception as ex:
             print(f"[WARN] Chargement quetes_hex.json échoué : {ex}")
 
-    # v2.13 : LAZY LOADING - monde_dynamique et cours_royales
+    # v2.14 : LAZY LOADING - monde_dynamique et cours_royales
     monde_dynamique = None
     cours_royales = None
 
     if not lazy:
         # Mode eager : charger immédiatement
         monde_dynamique_path = cb / "monde_dynamique.json"
-        if monde_dynamique_path.exists():
+        if monde_dynamique_path.exists() or monde_dynamique_path.with_suffix('.json.gz').exists():
             try:
                 monde_dynamique = DH.charger_monde(monde_dynamique_path)
             except Exception as ex:
                 print(f"[WARN] Chargement monde_dynamique.json échoué : {ex}")
 
         cours_royales_path = cb / "cours_royales.json"
-        if cours_royales_path.exists():
+        if cours_royales_path.exists() or cours_royales_path.with_suffix('.json.gz').exists():
             try:
                 cours_royales = PH_PNJ.charger_cours_royales(cours_royales_path)
             except Exception as ex:
@@ -1248,7 +1244,7 @@ def load_world(wid, cid=0, lazy=True):
         "P": P,
         # Quêtes narratives
         "quetes": quetes,
-        # v2.13 : Monde dynamique + Cours royales (lazy loaded)
+        # v2.14 : Monde dynamique + Cours royales (lazy loaded)
         "monde_dynamique": monde_dynamique,
         "cours_royales": cours_royales,
     }
@@ -1562,7 +1558,7 @@ def get_statistiques_heraldique(wid, cid=0):
 def get_monde_dynamique(wid, cid=0):
     """
     Récupère le monde dynamique d'un continent.
-    Le génère automatiquement s'il n'existe pas (mondes anciens ou lazy loading).
+    v2.14 : Lazy load depuis le fichier, puis génération à la volée si absent.
     """
     W = load_world(wid, cid)
     if not W:
@@ -1572,7 +1568,7 @@ def get_monde_dynamique(wid, cid=0):
     if monde:
         return monde
 
-    # v2.13 : Lazy load depuis le fichier
+    # v2.14 : Lazy load depuis le fichier
     monde_dynamique_path = W["bundle"] / "monde_dynamique.json"
     if monde_dynamique_path.exists() or monde_dynamique_path.with_suffix('.json.gz').exists():
         try:
@@ -1695,7 +1691,7 @@ def get_chronique_continent(wid, royaumes_dict, cid=0, style="annales_royales"):
 def get_cours_royales(wid, cid=0):
     """
     Récupère les cours royales d'un continent.
-    Les génère automatiquement si elles n'existent pas.
+    v2.14 : Lazy load depuis le fichier, puis génération à la volée si absent.
     """
     W = load_world(wid, cid)
     if not W:
@@ -1705,7 +1701,7 @@ def get_cours_royales(wid, cid=0):
     if cours:
         return cours
 
-    # v2.13 : Lazy load depuis le fichier
+    # v2.14 : Lazy load depuis le fichier
     cours_royales_path = W["bundle"] / "cours_royales.json"
     if cours_royales_path.exists() or cours_royales_path.with_suffix('.json.gz').exists():
         try:
@@ -1757,7 +1753,6 @@ def get_souverain(wid, nom_territoire, niveau="royaume", cid=0):
     Retourne le souverain d'un territoire.
     v2.12 : Résolution intelligente du nom de territoire.
     """
-    # v2.12 : Résolution du nom de territoire
     W = load_world(wid, cid)
     if W and W.get("fiches_heraldique"):
         fiches = W["fiches_heraldique"]
