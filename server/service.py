@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.11 (NETTOYAGE LEGACY)
-=================================================================
+Couche service du Kit Géomorphes Web — v2.12 (CORRECTIF NOMS RÉGIONS)
+=====================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -40,12 +40,14 @@ ARCHITECTURE :
   PNJ de rencontre (v2.10) :
     PNJ rencontrés lors des voyages (pnj_rencontre_hex v1.1).
 
-CORRECTIFS v2.11 :
-  * Suppression des imports legacy : heraldique, chronique, interieur, hexmaps
-  * Remplacement de HM.gen_name() par HH.generer_nom_royaume()
-  * Remplacement de heraldry_sheet() par une version hexagonale
-  * Remplacement de audit() par une version hexagonale
-  * Tous les appels passent maintenant par les modules hexagonaux
+CORRECTIFS :
+  v2.10 : Intégration complète des modules hexagonaux
+  v2.11 : Nettoyage legacy (HM, H, C, I supprimés)
+  v2.12 (NOUVEAU) :
+    * Correction du bug "Région 1" : détection des noms par défaut
+    * Nouvelle fonction _est_nom_par_defaut() pour identifier les noms génériques
+    * Les régions avec noms "Région X", "Zone X", etc. reçoivent un nom fantasy
+    * Cohérence assurée entre pol_continent, fiches_heraldique et monde_dynamique
 """
 import io, json, os, random, shutil, sqlite3, sys, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -185,6 +187,40 @@ def _dedupliquer_noms_royaumes(fiches, noms_royaumes_pris, cid, rng_nom):
     return fiches
 
 # ===========================================================================
+# 3.B) DÉTECTION DES NOMS PAR DÉFAUT (NOUVEAU v2.12)
+# ===========================================================================
+def _est_nom_par_defaut(nom):
+    """
+    v2.12 : Détecte si un nom est un nom par défaut généré automatiquement.
+    Exemples : "Région 1", "Region 2", "Zone 3", "Secteur 4", etc.
+    
+    PARAMÈTRES :
+      nom : le nom à vérifier
+    
+    RETOURNE : True si c'est un nom par défaut, False sinon
+    """
+    if not nom:
+        return True
+    
+    nom_lower = nom.lower().strip()
+    
+    # Patterns de noms par défaut (français + anglais)
+    patterns_par_defaut = [
+        "région ", "region ", "zone ", "area ", "secteur ", "sector ",
+        "territoire ", "territory ", "lieu ", "place ", "hex ",
+        "cellule ", "cell ", "tuile ", "tile ",
+    ]
+    
+    for pattern in patterns_par_defaut:
+        if nom_lower.startswith(pattern):
+            # Vérifier qu'il y a un numéro après
+            reste = nom_lower[len(pattern):].strip()
+            if reste.isdigit() or (reste and reste[0].isdigit()):
+                return True
+    
+    return False
+
+# ===========================================================================
 # 4) HÉRITAGE FRACTAL (biomes)
 # ===========================================================================
 def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
@@ -300,14 +336,29 @@ def _load_politique(path):
         return None, [], []
 
 # ===========================================================================
-# 6) HÉRALDIQUE HIÉRARCHIQUE
+# 6) HÉRALDIQUE HIÉRARCHIQUE (v2.12 : CORRECTIF noms régions)
 # ===========================================================================
 def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tactique,
                                  grid_continent, grid_royaume, grid_duche, grid_tactique,
                                  c_seed, noms_royaumes_pris):
-    """Génère les fiches heraldiques pour les 4 niveaux hiérarchiques."""
+    """
+    Génère les fiches heraldiques pour les 4 niveaux hiérarchiques.
+    
+    CORRECTIF v2.12 :
+      * Détecte les noms par défaut ("Région X", "Zone Y", etc.)
+      * Génère des noms fantasy aléatoires pour ces régions
+      * Assure la cohérence entre pol_continent, fiches_heraldique et monde_dynamique
+    
+    RETOURNE : dict avec :
+      - continent : fiche du continent
+      - royaumes : liste de fiches des royaumes
+      - duches : liste de fiches des duchés
+      - baronnies : liste de fiches des baronnies
+      - fiches_simples : liste de fiches pour rétrocompatibilité
+    """
     print(f"[heraldique] Génération des fiches hiérarchiques (seed={c_seed})...")
     
+    # 1. FICHE CONTINENT (niveau 1)
     fiche_continent = HH.generer_fiche_region(
         niveau="continent",
         nom=None,
@@ -317,6 +368,7 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
     )
     noms_royaumes_pris.add(fiche_continent["nom"])
     
+    # 2. FICHES ROYAUMES (niveau 2)
     fiches_royaumes = []
     parent_blason_royaume = fiche_continent["blason"]
     
@@ -326,9 +378,14 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
         contexte = _contexte_dominant_region(pol_continent["realm"], rid, 
                                               _precompute_contexte(grid_continent, pol_continent, c_seed))
         
+        # CORRECTIF v2.12 : détecter les noms par défaut
+        nom_region = region.get("nom")
+        if nom_region and _est_nom_par_defaut(nom_region):
+            nom_region = None  # Générer un nom fantasy aléatoire
+        
         fiche = HH.generer_fiche_region(
             niveau="royaume",
-            nom=region.get("nom"),
+            nom=nom_region,  # v2.12 : None si nom par défaut
             biome_dominant=biome,
             contexte=contexte,
             seed=c_seed + 100 + rid * 10,
@@ -342,6 +399,7 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
             fiche["nom"] = f"{fiche['nom']}-{suffixe}"
         noms_royaumes_pris.add(fiche["nom"])
         
+        # v2.12 : Mettre à jour la région avec le nom héraldique
         region["nom"] = fiche["nom"]
         region["titre"] = fiche["titre"]
         region["blason"] = fiche["blason"]
@@ -349,6 +407,7 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
         
         fiches_royaumes.append(fiche)
     
+    # 3. FICHES DUCHÉS (niveau 3)
     fiches_duches = []
     for fiche_royaume in fiches_royaumes:
         regions_duche = [r for r in pol_royaume.get("regions", []) 
@@ -359,9 +418,14 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
             rid = region_duche["id"]
             biome = _biome_dominant_region(grid_royaume, pol_royaume["realm"], rid)
             
+            # CORRECTIF v2.12 : détecter les noms par défaut
+            nom_region = region_duche.get("nom")
+            if nom_region and _est_nom_par_defaut(nom_region):
+                nom_region = None
+            
             fiche = HH.generer_fiche_region(
                 niveau="duche",
-                nom=None,
+                nom=nom_region,  # v2.12 : None si nom par défaut
                 biome_dominant=biome,
                 contexte="interieur_royaume",
                 seed=c_seed + 2000 + rid * 10,
@@ -376,6 +440,7 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
                 fiche["nom"] = f"{fiche['nom']}-{suffixe}"
             noms_royaumes_pris.add(fiche["nom"])
             
+            # v2.12 : Mettre à jour la région avec le nom héraldique
             region_duche["nom"] = fiche["nom"]
             region_duche["titre"] = fiche["titre"]
             region_duche["blason"] = fiche["blason"]
@@ -383,6 +448,7 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
             
             fiches_duches.append(fiche)
     
+    # 4. FICHES BARONNIES (niveau 4)
     fiches_baronnies = []
     nb_baronnies = min(8, len(pol_tactique.get("regions", [])))
     
@@ -396,9 +462,14 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
         
         parent_duche = fiches_duches[k % len(fiches_duches)] if fiches_duches else None
         
+        # CORRECTIF v2.12 : détecter les noms par défaut
+        nom_region = region_tact.get("nom")
+        if nom_region and _est_nom_par_defaut(nom_region):
+            nom_region = None
+        
         fiche = HH.generer_fiche_region(
             niveau="baronnie",
-            nom=None,
+            nom=nom_region,  # v2.12 : None si nom par défaut
             biome_dominant=biome,
             contexte="interieur_royaume",
             seed=c_seed + 3000 + rid * 10,
@@ -413,6 +484,7 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
             fiche["nom"] = f"{fiche['nom']}-{suffixe}"
         noms_royaumes_pris.add(fiche["nom"])
         
+        # v2.12 : Mettre à jour la région avec le nom héraldique
         region_tact["nom"] = fiche["nom"]
         region_tact["titre"] = fiche["titre"]
         region_tact["blason"] = fiche["blason"]
@@ -420,6 +492,7 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
         
         fiches_baronnies.append(fiche)
     
+    # 5. Fiches simples pour rétrocompatibilité
     fiches_simples = []
     for fiche in fiches_royaumes:
         fiches_simples.append({
@@ -585,7 +658,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
         ],
     }, open(cb / "monde_hex.json", "w"))
 
-    # PARTIE C : HÉRALDIQUE HIÉRARCHIQUE
+    # PARTIE C : HÉRALDIQUE HIÉRARCHIQUE (v2.12 : correctif noms)
     job.stage = f"Continent {cid}: heraldique hiérarchique"
     job.pct = 92.5
     
@@ -706,7 +779,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent, n
         },
     }, open(cb / "meta.json", "w"))
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.11)")
+    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.12)")
     job.pct = 97
 
     return {
@@ -1447,7 +1520,38 @@ def get_cour_baronnie(wid, nom_baronnie, cid=0):
     return cours.get("baronnies", {}).get(nom_baronnie)
 
 def get_souverain(wid, nom_territoire, niveau="royaume", cid=0):
-    """Retourne le souverain d'un territoire."""
+    """
+    Retourne le souverain d'un territoire.
+    v2.12 : Résolution intelligente du nom de territoire.
+    """
+    # v2.12 : Résolution du nom de territoire
+    # Si nom_territoire est un nom de région dynamique (ex: "Région 1"),
+    # essayer de trouver le nom héraldique correspondant
+    W = load_world(wid, cid)
+    if W and W.get("fiches_heraldique"):
+        fiches = W["fiches_heraldique"]
+        niveau_map = {
+            "royaume": "royaumes",
+            "duche": "duches",
+            "baronnie": "baronnies",
+        }
+        cle = niveau_map.get(niveau)
+        if cle and cle in fiches:
+            # Chercher une fiche dont le nom correspond
+            for fiche in fiches[cle]:
+                if fiche.get("nom") == nom_territoire:
+                    break
+            else:
+                # Sinon, essayer de résoudre via le monde dynamique
+                monde_dyn = W.get("monde_dynamique")
+                if monde_dyn:
+                    for rid, region in monde_dyn.get("regions", {}).items():
+                        if region.get("nom") == nom_territoire:
+                            # Trouver la fiche correspondante par index
+                            if cle in fiches and rid < len(fiches[cle]):
+                                nom_territoire = fiches[cle][rid].get("nom", nom_territoire)
+                            break
+    
     if niveau == "royaume":
         cour = get_cour_royaume(wid, nom_territoire, cid)
     elif niveau == "duche":
