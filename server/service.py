@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.14 (OPTIMISATIONS PERFORMANCE)
+Couche service du Kit Géomorphes Web — v2.15 (MÉTÉO DYNAMIQUE INTÉGRÉE)
 =========================================================================
 
 ARCHITECTURE :
@@ -40,18 +40,21 @@ ARCHITECTURE :
   PNJ de rencontre (v2.10) :
     PNJ rencontrés lors des voyages (pnj_rencontre_hex v1.1).
 
+  Météo dynamique (v2.15 — NOUVEAU) :
+    Simulation météorologique mensuelle cohérente (meteo_hex v1.0).
+    Impacts légers sur le gameplay (voyage, moral, récoltes).
+    Narration détaillée adaptée au biome et à la saison.
+
 CORRECTIFS :
   v2.10 : Intégration complète des modules hexagonaux (chronique, dynamique, pnj)
   v2.11 : Nettoyage legacy (suppression imports heraldique/chronique/interieur/hexmaps)
   v2.12 : Correction bug "Région 1" (détection noms par défaut)
   v2.13 : Optimisations (parallélisation + gzip + lazy loading)
-  v2.14 (NOUVEAU) : Corrections des optimisations v2.13
-    * Compression gzip SANS doublon : écrit SEULEMENT .json.gz si compress=True
-    * Parallélisation forcée à 4 workers (ignore cpu_count)
-    * Seuil de compression abaissé à 5 KB
-    * Lazy loading effectif : monde_dynamique et cours_royales chargés à la demande
-    * Thread-safety : threading.Lock pour noms_royaumes_pris
-    * Gain attendu : ×3.7 sur multi-continents, -75% espace disque
+  v2.14 : Corrections des optimisations v2.13 (gzip sans doublon, parallélisation forcée)
+  v2.15 (NOUVEAU) : Intégration complète de meteo_hex.py
+    * Génération météo initiale lors de la création du continent
+    * Chargement lazy de la météo dans load_world()
+    * 4 nouvelles fonctions API : get_meteo_actuelle, get_meteo_region, get_prevision_meteo, get_bulletin_meteo
 """
 import io
 import json
@@ -74,7 +77,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-# v2.11 : uniquement les modules hexagonaux (legacy supprimés)
+# v2.15 : ajout de meteo_hex
 _MODULES_REQUIS = [
     'generateur_geomorphes_hex',
     'interieur_hex',
@@ -88,6 +91,7 @@ _MODULES_REQUIS = [
     'dynamique_hex',
     'pnj_hex',
     'pnj_rencontre_hex',
+    'meteo_hex',  # NOUVEAU v2.15
 ]
 
 for mod in _MODULES_REQUIS:
@@ -114,6 +118,7 @@ import chronique_hex as CH
 import dynamique_hex as DH
 import pnj_hex as PH_PNJ
 import pnj_rencontre_hex as PRH
+import meteo_hex as MH  # NOUVEAU v2.15
 
 # ===========================================================================
 # CONFIGURATION GLOBALE
@@ -124,7 +129,6 @@ WORLD_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA / "kit.db"
 
 # v2.14 : ThreadPoolExecutor pour les jobs de génération
-# max_workers=2 pour les jobs globaux (éviter surcharge CPU)
 EX = ThreadPoolExecutor(max_workers=2)
 
 # v2.14 : Seuil de compression gzip (fichiers > 5 KB)
@@ -192,9 +196,6 @@ def _find_tile_hex(tid):
     return fallback
 
 def _dedupliquer_noms_royaumes(fiches, noms_royaumes_pris, cid, rng_nom):
-    """
-    v2.11 : Utilise HH au lieu de HM (legacy supprimé).
-    """
     for f in fiches:
         base_nom = f.get("nom", "")
         tentatives = 0
@@ -215,15 +216,10 @@ def _dedupliquer_noms_royaumes(fiches, noms_royaumes_pris, cid, rng_nom):
 # 3.B) DÉTECTION DES NOMS PAR DÉFAUT (v2.12)
 # ===========================================================================
 def _est_nom_par_defaut(nom):
-    """
-    v2.12 : Détecte si un nom est un nom par défaut généré automatiquement.
-    Exemples : "Région 1", "Region 2", "Zone 3", "Secteur 4", etc.
-    """
     if not nom:
         return True
 
     nom_lower = nom.lower().strip()
-
     patterns_par_defaut = [
         "région ", "region ", "zone ", "area ", "secteur ", "sector ",
         "territoire ", "territory ", "lieu ", "place ", "hex ",
@@ -301,40 +297,27 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
 # 4.B) SAUVEGARDE/CHARGEMENT AVEC COMPRESSION GZIP (v2.14 - FIX)
 # ===========================================================================
 def _save_json(path, data, compress=True):
-    """
-    v2.14 FIX : Compression gzip SANS doublon.
-    Si compress=True et fichier > seuil, écrit SEULEMENT le .json.gz.
-    Sinon, écrit le .json normal.
-    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
     json_str = json.dumps(data, indent=2, ensure_ascii=False)
 
     if compress and len(json_str) > GZIP_THRESHOLD:
-        # Mode compressé : écrit SEULEMENT le .json.gz
         path_gz = path.with_suffix(path.suffix + '.gz')
         with gzip.open(path_gz, 'wt', encoding='utf-8') as f:
             f.write(json_str)
-        # Supprimer l'ancien .json s'il existe
         if path.exists():
             path.unlink()
     else:
-        # Mode non compressé : écrit le .json normal
         with open(path, "w", encoding="utf-8") as f:
             f.write(json_str)
 
     return path
 
 def _load_json(path):
-    """
-    v2.14 : Charge JSON avec support automatique du .gz.
-    Priorité au fichier compressé s'il existe.
-    """
     path = Path(path)
     path_gz = path.with_suffix(path.suffix + '.gz')
 
-    # v2.14 : Priorité au fichier compressé
     if path_gz.exists():
         with gzip.open(path_gz, 'rt', encoding='utf-8') as f:
             return json.load(f)
@@ -345,12 +328,10 @@ def _load_json(path):
         return None
 
 def _save_grid_hex(path, grid):
-    """Sauvegarde une grille hexagonale (avec compression v2.14)."""
     data = GH.serialiser_grid_hex(grid)
     _save_json(path, data, compress=True)
 
 def _load_grid_hex(path):
-    """Charge une grille hexagonale (supporte .json et .json.gz v2.14)."""
     data = _load_json(path)
     if data is None:
         return None
@@ -386,7 +367,7 @@ def _save_politique(path, pol, bords, peages):
             for p in peages
         ],
     }
-    _save_json(path, data, compress=False)  # Politique : petits fichiers
+    _save_json(path, data, compress=False)
 
 def _load_politique(path):
     path = Path(path)
@@ -412,16 +393,8 @@ def _load_politique(path):
 def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tactique,
                                  grid_continent, grid_royaume, grid_duche, grid_tactique,
                                  c_seed, noms_royaumes_pris):
-    """
-    Génère les fiches heraldiques pour les 4 niveaux hiérarchiques.
-
-    CORRECTIF v2.12 :
-      * Détecte les noms par défaut ("Région X") et génère des noms aléatoires
-      * Assure la cohérence entre fiches héraldiques et monde dynamique
-    """
     print(f"[heraldique] Génération des fiches hiérarchiques (seed={c_seed})...")
 
-    # 1. FICHE CONTINENT (niveau 1)
     fiche_continent = HH.generer_fiche_region(
         niveau="continent",
         nom=None,
@@ -431,7 +404,6 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
     )
     noms_royaumes_pris.add(fiche_continent["nom"])
 
-    # 2. FICHES ROYAUMES (niveau 2)
     fiches_royaumes = []
     parent_blason_royaume = fiche_continent["blason"]
 
@@ -441,7 +413,6 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
         contexte = _contexte_dominant_region(pol_continent["realm"], rid,
                                               _precompute_contexte(grid_continent, pol_continent, c_seed))
 
-        # v2.12 : détecter les noms par défaut
         nom_region = region.get("nom")
         if nom_region and _est_nom_par_defaut(nom_region):
             nom_region = None
@@ -469,7 +440,6 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
 
         fiches_royaumes.append(fiche)
 
-    # 3. FICHES DUCHÉS (niveau 3)
     fiches_duches = []
     for fiche_royaume in fiches_royaumes:
         regions_duche = [r for r in pol_royaume.get("regions", [])
@@ -480,7 +450,6 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
             rid = region_duche["id"]
             biome = _biome_dominant_region(grid_royaume, pol_royaume["realm"], rid)
 
-            # v2.12 : détecter les noms par défaut
             nom_region = region_duche.get("nom")
             if nom_region and _est_nom_par_defaut(nom_region):
                 nom_region = None
@@ -509,7 +478,6 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
 
             fiches_duches.append(fiche)
 
-    # 4. FICHES BARONNIES (niveau 4)
     fiches_baronnies = []
     nb_baronnies = min(8, len(pol_tactique.get("regions", [])))
 
@@ -523,7 +491,6 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
 
         parent_duche = fiches_duches[k % len(fiches_duches)] if fiches_duches else None
 
-        # v2.12 : détecter les noms par défaut
         nom_region = region_tact.get("nom")
         if nom_region and _est_nom_par_defaut(nom_region):
             nom_region = None
@@ -552,7 +519,6 @@ def _generer_fiches_heraldiques(pol_continent, pol_royaume, pol_duche, pol_tacti
 
         fiches_baronnies.append(fiche)
 
-    # 5. Fiches simples pour rétrocompatibilité
     fiches_simples = []
     for fiche in fiches_royaumes:
         fiches_simples.append({
@@ -623,16 +589,10 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.13 : thread-safe)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.15 : avec météo)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
-    """
-    Construit un continent complet.
-
-    v2.13 : Thread-safe grâce à noms_lock pour partager noms_royaumes_pris
-    entre les threads de génération parallèle.
-    """
     job.stage = f"Continent {cid} ({nom_continent}): pipeline hex fractal"
     job.pct = 5
 
@@ -738,7 +698,6 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.stage = f"Continent {cid}: heraldique hiérarchique"
     job.pct = 92.5
 
-    # v2.13 : Thread-safe access to noms_royaumes_pris
     if noms_lock is not None:
         with noms_lock:
             local_noms = set(noms_royaumes_pris)
@@ -753,7 +712,6 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         c_seed, local_noms
     )
 
-    # v2.13 : Merge back the names
     if noms_lock is not None:
         with noms_lock:
             noms_royaumes_pris.update(local_noms)
@@ -793,7 +751,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     monde_dynamique = None
     try:
         monde_dynamique = DH.construire_monde_hex(
-            pol_tactique, fiches_heraldiques, seed=c_seed
+            pol_tactique, fiches_heraldiques, seed=c_seed, grid_tactique=grid_tactique
         )
         DH.chronique_hex(
             monde_dynamique, annees=5, seed=c_seed, P=P,
@@ -812,10 +770,32 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.pct = 94.5
 
     # =======================================================================
+    # PARTIE E.5 : MÉTÉO INITIALE (NOUVEAU v2.15)
+    # =======================================================================
+    job.stage = f"Continent {cid}: météo initiale"
+    job.pct = 94.6
+
+    try:
+        # Générer la météo pour les 5 premières années (60 mois)
+        meteo_continent = None
+        for mois in range(60):
+            meteo_continent = MH.generer_meteo_continent(
+                grid_tactique, pol_tactique, mois, c_seed + mois
+            )
+        
+        # Sauvegarder la météo finale
+        MH.sauvegarder_meteo(meteo_continent, cb / "meteo.json")
+        print(f"[meteo] Météo initiale générée : {len(meteo_continent)} régions")
+    except Exception as e:
+        print(f"[WARN] Météo initiale échoué : {e}")
+
+    job.pct = 94.7
+
+    # =======================================================================
     # PARTIE F : PNJ POLITIQUES - COURS ROYALES
     # =======================================================================
     job.stage = f"Continent {cid}: cours royales"
-    job.pct = 94.7
+    job.pct = 94.8
 
     cours_royales = None
     try:
@@ -876,7 +856,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.14)")
+    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.15)")
     job.pct = 97
 
     return {
@@ -889,13 +869,6 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
 # 8) CONSTRUCTION D'UN MONDE COMPLET (v2.14 : PARALLÉLISATION FORCÉE)
 # ===========================================================================
 def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
-    """
-    Construit un monde complet avec N continents.
-
-    v2.14 : PARALLÉLISATION forcée à MAX_PARALLEL_CONTINENTS workers.
-    Chaque continent est construit dans un thread indépendant,
-    avec thread-safety sur le partage des noms (noms_royaumes_pris).
-    """
     b = WORLD_DIR / wid
     b.mkdir(parents=True, exist_ok=True)
     job.world = wid
@@ -910,17 +883,13 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
     rng_noms = random.Random(seed)
     noms_royaumes_pris = set()
 
-    # v2.13 : File de résultats pour préserver l'ordre
     continents_meta = [None] * n_continents
-
-    # v2.13 : Lock pour thread-safety sur noms_royaumes_pris
     noms_lock = threading.Lock()
 
     job.stage = f"Construction de {n_continents} continent(s) en parallèle"
     job.pct = 10
 
     def build_continent_thread(cid):
-        """Thread worker pour construire un continent."""
         c_seed = seed + cid * 7919
         cb = b / "continents" / str(cid)
         cb.mkdir(parents=True, exist_ok=True)
@@ -930,7 +899,6 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
         c_h = cs.get("h", 14)
         c_royaumes = cs.get("royaumes", 4)
 
-        # Job thread-local pour le suivi
         thread_job = Job()
         thread_job.world = wid
 
@@ -942,10 +910,8 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
                 noms_lock=noms_lock
             )
 
-            # Stocker le résultat
             continents_meta[cid] = meta_c
 
-            # Update main job progress (thread-safe)
             done_count = sum(1 for m in continents_meta if m is not None)
             job.pct = 10 + int(done_count / n_continents * 80)
             job.stage = f"Continent {done_count}/{n_continents} terminé"
@@ -955,7 +921,6 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
             import traceback
             traceback.print_exc()
 
-    # v2.14 : Parallélisation FORCÉE à MAX_PARALLEL_CONTINENTS
     max_workers = min(n_continents, MAX_PARALLEL_CONTINENTS)
 
     if n_continents > 1 and max_workers > 1:
@@ -964,19 +929,15 @@ def _build(wid, seed, continents_sizes, ans, job, name=None, n_continents=None):
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = [executor.submit(build_continent_thread, cid)
                        for cid in range(n_continents)]
-            # Attendre tous les threads
             for future in futures:
                 future.result()
     else:
-        # Mode séquentiel (1 continent ou 1 worker)
         for cid in range(n_continents):
             build_continent_thread(cid)
 
-    # Finalisation
     job.stage = "Finalisation"
     job.pct = 95
 
-    # Filtrer les None (continents en erreur)
     continents_meta_valid = [m for m in continents_meta if m is not None]
 
     _save_json(b / "meta.json", {
@@ -1071,18 +1032,11 @@ def submit_foundry(wid):
     return jid
 
 # ===========================================================================
-# 10) CHARGEMENT D'UN MONDE (v2.14 : LAZY LOADING)
+# 10) CHARGEMENT D'UN MONDE (v2.15 : LAZY LOADING + MÉTÉO)
 # ===========================================================================
 WORLD_CACHE = {}
 
 def load_world(wid, cid=0, lazy=True):
-    """
-    Charge un monde.
-
-    v2.14 : lazy=True (défaut) ne charge PAS monde_dynamique ni cours_royales
-    pour accélérer le chargement initial. Ils sont chargés à la demande via
-    get_monde_dynamique() et get_cours_royales().
-    """
     cache_key = f"{wid}_{cid}_{lazy}"
     if cache_key in WORLD_CACHE:
         cached = WORLD_CACHE[cache_key]
@@ -1099,7 +1053,6 @@ def load_world(wid, cid=0, lazy=True):
         cb = b / "continents" / "0"
 
     if not (cb / "meta.json").exists():
-        # Fallback : essayer sans suffixe .gz
         if not (cb / "meta.json.gz").exists():
             return None
 
@@ -1107,7 +1060,6 @@ def load_world(wid, cid=0, lazy=True):
     if meta is None:
         return None
 
-    # Charger les 4 niveaux hexagonaux (v2.14 : support gzip)
     grid_continent = grid_royaume = grid_duche = grid_tactique = None
 
     for level_name, var_name in [("grid_continent", "grid_continent"),
@@ -1125,13 +1077,11 @@ def load_world(wid, cid=0, lazy=True):
             elif var_name == "grid_tactique":
                 grid_tactique = grid
 
-    # Charger les 4 politiques hiérarchiques
     pol_continent, bords_continent, peages_continent = _load_politique(cb / "pol_continent.json")
     pol_royaume, bords_royaume, peages_royaume = _load_politique(cb / "pol_royaume.json")
     pol_duche, bords_duche, peages_duche = _load_politique(cb / "pol_duche.json")
     pol_tactique, bords_tactique, peages_tactique = _load_politique(cb / "pol_tactique.json")
 
-    # Legacy monde_hex.json
     pol = None
     bords, peages, royaumes = [], [], []
     monde_hex_data = _load_json(cb / "monde_hex.json")
@@ -1153,7 +1103,6 @@ def load_world(wid, cid=0, lazy=True):
         peages = peages_tactique
         royaumes = pol_tactique.get("regions", [])
 
-    # Charger les tables de rencontres hex
     tables = {}
     fam_sit = {}
     P = None
@@ -1167,19 +1116,16 @@ def load_world(wid, cid=0, lazy=True):
         except Exception as ex:
             print(f"[WARN] Chargement tables_hex.json échoué : {ex}")
 
-    # Charger les fiches (rétrocompatibilité)
     fiches = []
     fiches_data = _load_json(cb / "fiches.json")
     if fiches_data is not None:
         fiches = fiches_data if isinstance(fiches_data, list) else []
 
-    # Charger les fiches heraldiques complètes
     fiches_heraldique = {}
     fh_data = _load_json(cb / "fiches_heraldique.json")
     if fh_data is not None:
         fiches_heraldique = fh_data if isinstance(fh_data, dict) else {}
 
-    # Charger les quêtes
     quetes = []
     quetes_path = cb / "quetes_hex.json"
     if quetes_path.exists():
@@ -1188,12 +1134,10 @@ def load_world(wid, cid=0, lazy=True):
         except Exception as ex:
             print(f"[WARN] Chargement quetes_hex.json échoué : {ex}")
 
-    # v2.14 : LAZY LOADING - monde_dynamique et cours_royales
     monde_dynamique = None
     cours_royales = None
 
     if not lazy:
-        # Mode eager : charger immédiatement
         monde_dynamique_path = cb / "monde_dynamique.json"
         if monde_dynamique_path.exists() or monde_dynamique_path.with_suffix('.json.gz').exists():
             try:
@@ -1208,19 +1152,25 @@ def load_world(wid, cid=0, lazy=True):
             except Exception as ex:
                 print(f"[WARN] Chargement cours_royales.json échoué : {ex}")
 
+    # NOUVEAU v2.15 : Charger la météo
+    meteo_continent = None
+    meteo_path = cb / "meteo.json"
+    if meteo_path.exists() or meteo_path.with_suffix('.json.gz').exists():
+        try:
+            meteo_continent = MH.charger_meteo(meteo_path)
+        except Exception as ex:
+            print(f"[WARN] Chargement meteo.json échoué : {ex}")
+
     W = {
         "meta": meta, "seed": meta["seed"],
         "fiches": fiches,
         "fiches_heraldique": fiches_heraldique,
         "bundle": cb, "cid": cid,
-        # Grilles hexagonales
         "grid_continent": grid_continent,
         "grid_royaume": grid_royaume,
         "grid_duche": grid_duche,
         "grid_tactique": grid_tactique,
-        # Rétrocompatibilité : exposer grid_tactique comme "grid"
         "grid": grid_tactique,
-        # Politiques hiérarchiques
         "pol_continent": pol_continent,
         "bords_continent": bords_continent,
         "peages_continent": peages_continent,
@@ -1233,20 +1183,17 @@ def load_world(wid, cid=0, lazy=True):
         "pol_tactique": pol_tactique,
         "bords_tactique": bords_tactique,
         "peages_tactique": peages_tactique,
-        # Legacy
         "pol": pol,
         "bords": bords,
         "peages": peages,
         "royaumes": royaumes,
-        # Rencontres hex
         "tables": tables,
         "fam_sit": fam_sit,
         "P": P,
-        # Quêtes narratives
         "quetes": quetes,
-        # v2.14 : Monde dynamique + Cours royales (lazy loaded)
         "monde_dynamique": monde_dynamique,
         "cours_royales": cours_royales,
+        "meteo": meteo_continent,  # NOUVEAU v2.15
     }
 
     WORLD_CACHE[cache_key] = W
@@ -1314,7 +1261,6 @@ def table_locale(wid, x, y, cid=0):
     return tab, sits
 
 def voyage(wid, dep, arr, cid=0):
-    """Voyage simple (sans PNJ). Pour voyage enrichi, utiliser voyage_enrichi()."""
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None or W.get("P") is None or W.get("tables") is None:
         return None
@@ -1328,10 +1274,6 @@ def voyage(wid, dep, arr, cid=0):
 # 12) QUÊTES NARRATIVES
 # ===========================================================================
 def generer_quetes_continent(wid, cid=0, nombre=20, seed_offset=5000, repartition=None):
-    """
-    Génère un lot de quêtes avec PNJ donneurs automatiques (v2.10).
-    Utilise le monde dynamique si disponible pour cohérence.
-    """
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None or W.get("P") is None:
         print(f"[quetes] Monde {wid} cid={cid} invalide ou contexte manquant")
@@ -1389,7 +1331,6 @@ def get_quete_par_id(wid, quete_id, cid=0):
     return None
 
 def get_quete_avec_pnj(wid, quete_id, cid=0):
-    """Récupère une quête avec son PNJ donneur complet."""
     quete = get_quete_par_id(wid, quete_id, cid)
     if not quete:
         return None
@@ -1441,7 +1382,6 @@ def get_quetes_par_difficulte(wid, cid=0):
     return QH.quetes_par_difficulte(quetes)
 
 def get_quetes_par_race_donneur(wid, race, cid=0):
-    """Filtre les quêtes par race du PNJ donneur."""
     quetes = get_quetes(wid, cid)
     return QH.filtrer_quetes_par_race_donneur(quetes, race)
 
@@ -1556,10 +1496,6 @@ def get_statistiques_heraldique(wid, cid=0):
 # 14) DYNAMIQUE HEXAGONALE
 # ===========================================================================
 def get_monde_dynamique(wid, cid=0):
-    """
-    Récupère le monde dynamique d'un continent.
-    v2.14 : Lazy load depuis le fichier, puis génération à la volée si absent.
-    """
     W = load_world(wid, cid)
     if not W:
         return None
@@ -1568,7 +1504,6 @@ def get_monde_dynamique(wid, cid=0):
     if monde:
         return monde
 
-    # v2.14 : Lazy load depuis le fichier
     monde_dynamique_path = W["bundle"] / "monde_dynamique.json"
     if monde_dynamique_path.exists() or monde_dynamique_path.with_suffix('.json.gz').exists():
         try:
@@ -1578,7 +1513,6 @@ def get_monde_dynamique(wid, cid=0):
         except Exception as ex:
             print(f"[WARN] Chargement monde_dynamique.json échoué : {ex}")
 
-    # Générer à la volée si pas disponible
     if not W.get("grid_tactique") or not W.get("pol_tactique"):
         return None
 
@@ -1590,7 +1524,8 @@ def get_monde_dynamique(wid, cid=0):
         monde = DH.construire_monde_hex(
             W["pol_tactique"],
             W.get("fiches_heraldique", {}),
-            seed=W["seed"]
+            seed=W["seed"],
+            grid_tactique=W["grid_tactique"]
         )
 
         DH.chronique_hex(monde, annees=5, seed=W["seed"], P=P,
@@ -1605,7 +1540,6 @@ def get_monde_dynamique(wid, cid=0):
         return None
 
 def simuler_annees_supplementaires(wid, cid=0, annees=5, style="annales_royales"):
-    """Simule N années supplémentaires sur le monde dynamique existant."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return None
@@ -1627,49 +1561,42 @@ def simuler_annees_supplementaires(wid, cid=0, annees=5, style="annales_royales"
     return monde
 
 def get_statistiques_dynamique(wid, cid=0):
-    """Retourne les statistiques du monde dynamique."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return {}
     return DH.get_statistiques_monde(monde)
 
 def get_regions_en_guerre(wid, cid=0):
-    """Retourne la liste des régions actuellement en guerre."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return []
     return DH.get_regions_en_guerre(monde)
 
 def get_rivalites(wid, cid=0):
-    """Retourne la liste des rivalités structurelles."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return []
     return DH.get_rivalites(monde)
 
 def get_alliances(wid, cid=0):
-    """Retourne la liste des alliances."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return []
     return DH.get_alliances(monde)
 
 def get_chronique_textuelle(wid, cid=0, style="annales_royales"):
-    """Retourne la chronique sous forme de texte narratif."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return ""
     return DH.generer_chronique_textuelle(monde)
 
 def get_chronique_region(wid, region_id, cid=0, style="annales_royales"):
-    """Retourne la chronique d'une région spécifique."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return ""
     return DH.generer_chronique_regionale(monde, region_id, style=style, seed=monde.get("seed", 42))
 
 def get_chronique_royaume(wid, royaume_nom, regions_ids, cid=0, style="annales_royales"):
-    """Retourne la chronique d'un royaume (plusieurs régions)."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return ""
@@ -1677,7 +1604,6 @@ def get_chronique_royaume(wid, royaume_nom, regions_ids, cid=0, style="annales_r
                                         style=style, seed=monde.get("seed", 42))
 
 def get_chronique_continent(wid, royaumes_dict, cid=0, style="annales_royales"):
-    """Retourne la chronique d'un continent."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return ""
@@ -1689,10 +1615,6 @@ def get_chronique_continent(wid, royaumes_dict, cid=0, style="annales_royales"):
 # 15) PNJ POLITIQUES
 # ===========================================================================
 def get_cours_royales(wid, cid=0):
-    """
-    Récupère les cours royales d'un continent.
-    v2.14 : Lazy load depuis le fichier, puis génération à la volée si absent.
-    """
     W = load_world(wid, cid)
     if not W:
         return None
@@ -1701,7 +1623,6 @@ def get_cours_royales(wid, cid=0):
     if cours:
         return cours
 
-    # v2.14 : Lazy load depuis le fichier
     cours_royales_path = W["bundle"] / "cours_royales.json"
     if cours_royales_path.exists() or cours_royales_path.with_suffix('.json.gz').exists():
         try:
@@ -1749,10 +1670,6 @@ def get_cour_baronnie(wid, nom_baronnie, cid=0):
     return cours.get("baronnies", {}).get(nom_baronnie)
 
 def get_souverain(wid, nom_territoire, niveau="royaume", cid=0):
-    """
-    Retourne le souverain d'un territoire.
-    v2.12 : Résolution intelligente du nom de territoire.
-    """
     W = load_world(wid, cid)
     if W and W.get("fiches_heraldique"):
         fiches = W["fiches_heraldique"]
@@ -1791,7 +1708,6 @@ def get_souverain(wid, nom_territoire, niveau="royaume", cid=0):
     return cour.get("souverain")
 
 def get_conseillers(wid, nom_territoire, niveau="royaume", cid=0):
-    """Retourne les conseillers d'un territoire."""
     if niveau == "royaume":
         cour = get_cour_royaume(wid, nom_territoire, cid)
     elif niveau == "duche":
@@ -1807,7 +1723,6 @@ def get_conseillers(wid, nom_territoire, niveau="royaume", cid=0):
 
 def generer_pnj_politique(wid, niveau_hierarchique, nom_territoire, cid=0,
                            race=None, sexe=None):
-    """Génère un PNJ politique à la volée (souverain hiérarchique)."""
     W = load_world(wid, cid)
     if not W:
         return None
@@ -1851,7 +1766,6 @@ def generer_pnj_politique(wid, niveau_hierarchique, nom_territoire, cid=0,
     )
 
 def get_resume_cours_royales(wid, cid=0):
-    """Retourne un résumé textuel des cours royales."""
     cours = get_cours_royales(wid, cid)
     if not cours:
         return ""
@@ -1861,7 +1775,6 @@ def get_resume_cours_royales(wid, cid=0):
 # 16) PNJ DE RENCONTRE
 # ===========================================================================
 def voyage_enrichi(wid, dep, arr, cid=0):
-    """Voyage avec PNJ rencontrés (enrichi)."""
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None or W.get("P") is None or W.get("tables") is None:
         return None
@@ -1881,7 +1794,6 @@ def voyage_enrichi(wid, dep, arr, cid=0):
     return voyage_data
 
 def get_pnj_rencontre(wid, x, y, type_rencontre, cid=0):
-    """Génère un PNJ pour une rencontre à une position donnée."""
     W = load_world(wid, cid)
     if not W:
         return None
@@ -1910,7 +1822,6 @@ def get_pnj_rencontre(wid, x, y, type_rencontre, cid=0):
     )
 
 def get_recit_voyage(wid, dep, arr, cid=0, style="annales_royales"):
-    """Retourne le récit textuel d'un voyage enrichi."""
     voyage_data = voyage_enrichi(wid, dep, arr, cid)
     if not voyage_data:
         return ""
@@ -1920,10 +1831,6 @@ def get_recit_voyage(wid, dep, arr, cid=0, style="annales_royales"):
 # 17) OPÉRATIONS HEXAGONALES (v2.11 : remplacement des legacy)
 # ===========================================================================
 def heraldry_sheet(n, seed):
-    """
-    v2.11 : Version hexagonale de heraldry_sheet.
-    Génère une feuille de blasons avec n royaumes aléatoires.
-    """
     rng = random.Random(seed)
 
     fiches = []
@@ -1942,17 +1849,13 @@ def heraldry_sheet(n, seed):
     return out_path
 
 def audit():
-    """
-    v2.11 : Version hexagonale de audit.
-    Vérifie la cohérence des modules hexagonaux.
-    """
     checks = []
     modules_ok = True
 
     modules_a_verifier = {
         'GH': GH, 'IH': IH, 'HU': HU, 'PH': PH, 'KH': KH,
         'RH': RH, 'QH': QH, 'HH': HH, 'CH': CH, 'DH': DH,
-        'PH_PNJ': PH_PNJ, 'PRH': PRH
+        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH  # NOUVEAU v2.15
     }
 
     for mod_name, mod in modules_a_verifier.items():
@@ -1961,7 +1864,7 @@ def audit():
             modules_ok = False
 
     if modules_ok:
-        checks.append("✅ Tous les modules hexagonaux chargés (12/12)")
+        checks.append("✅ Tous les modules hexagonaux chargés (13/13)")
 
     try:
         nb_tuiles = len(GH.CATALOGUE_HEX)
@@ -1995,7 +1898,93 @@ def audit():
     }
 
 def catalog_hex():
-    """
-    v2.11 : Catalogue des tuiles hexagonales.
-    """
     return {t["id"]: [list(e) for e in t["edges"]] for t in GH.CATALOGUE_HEX}
+
+# ===========================================================================
+# 18) MÉTÉO DYNAMIQUE — OPÉRATIONS À LA DEMANDE (NOUVEAU v2.15)
+# ===========================================================================
+def get_meteo_actuelle(wid, x, y, cid=0):
+    """Retourne la météo actuelle à une position (x, y)."""
+    W = load_world(wid, cid)
+    if not W:
+        return None
+    
+    monde = W.get("monde_dynamique")
+    if not monde:
+        monde = get_monde_dynamique(wid, cid)
+        if not monde:
+            return None
+    
+    mois_ecoule = monde.get("mois_ecoule", 0)
+    grid_tactique = monde.get("grid_tactique") or W.get("grid_tactique")
+    pol_tactique = monde.get("pol_tactique") or W.get("pol_tactique")
+    
+    return MH.get_meteo_actuelle(
+        grid_tactique, pol_tactique, x, y,
+        mois_ecoule, W["seed"]
+    )
+
+def get_meteo_region(wid, region_id, cid=0):
+    """Retourne la météo actuelle d'une région."""
+    W = load_world(wid, cid)
+    if not W:
+        return None
+    
+    monde = W.get("monde_dynamique")
+    if not monde:
+        monde = get_monde_dynamique(wid, cid)
+        if not monde:
+            return None
+    
+    mois_ecoule = monde.get("mois_ecoule", 0)
+    grid_tactique = monde.get("grid_tactique") or W.get("grid_tactique")
+    pol_tactique = monde.get("pol_tactique") or W.get("pol_tactique")
+    
+    return MH.generer_meteo_region(
+        region_id, grid_tactique, pol_tactique,
+        mois_ecoule, W["seed"]
+    )
+
+def get_prevision_meteo(wid, x, y, nb_mois=3, cid=0):
+    """Retourne les prévisions météo pour les N prochains mois."""
+    W = load_world(wid, cid)
+    if not W:
+        return []
+    
+    monde = W.get("monde_dynamique")
+    if not monde:
+        monde = get_monde_dynamique(wid, cid)
+        if not monde:
+            return []
+    
+    mois_ecoule = monde.get("mois_ecoule", 0)
+    grid_tactique = monde.get("grid_tactique") or W.get("grid_tactique")
+    pol_tactique = monde.get("pol_tactique") or W.get("pol_tactique")
+    
+    return MH.get_prevision_meteo(
+        grid_tactique, pol_tactique, x, y,
+        mois_ecoule, W["seed"], nb_mois
+    )
+
+def get_bulletin_meteo(wid, cid=0):
+    """Retourne le bulletin météo complet du continent."""
+    W = load_world(wid, cid)
+    if not W:
+        return ""
+    
+    meteo = W.get("meteo")
+    if not meteo:
+        # Générer à la volée
+        monde = W.get("monde_dynamique")
+        if not monde:
+            monde = get_monde_dynamique(wid, cid)
+        if not monde:
+            return ""
+        mois_ecoule = monde.get("mois_ecoule", 0)
+        grid_tactique = monde.get("grid_tactique") or W.get("grid_tactique")
+        pol_tactique = monde.get("pol_tactique") or W.get("pol_tactique")
+        meteo = MH.generer_meteo_continent(
+            grid_tactique, pol_tactique, mois_ecoule, W["seed"]
+        )
+    
+    return MH.generer_resume_meteo(meteo, monde)
