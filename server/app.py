@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — v2.11 (NARRATION + PNJ INTÉGRÉS)
+API FastAPI du Kit Géomorphes Web — v2.15 (MÉTÉO DYNAMIQUE INTÉGRÉE)
 =====================================================================
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
@@ -19,15 +19,12 @@ CORRECTIFS :
   v1.12 : Endpoints Royaume : GET /api/worlds/{wid}/royaumes
   v2.0  : Multi-continents (endpoints /continent/{cid}/...)
   v2.1  : Tailles individuelles par continent
-  v2.11 : Intégration narration + PNJ :
-          * /api/worlds/{wid}/dynamique (monde dynamique)
-          * /api/worlds/{wid}/chronique (chronique narrative)
-          * /api/worlds/{wid}/cours (cours royales)
-          * /api/worlds/{wid}/quetes/{id} (quête avec PNJ)
-          * /api/worlds/{wid}/voyage (voyage enrichi avec PNJ)
-          * /api/worlds/{wid}/pnj/{x}/{y}/{type} (PNJ à position)
-          * /api/worlds/{wid}/heraldique (fiches héraldiques)
-          * Nettoyage : suppression des références aux modules legacy
+  v2.11 : Intégration narration + PNJ
+  v2.15 : Intégration météo dynamique (meteo_hex.py) :
+          * /api/worlds/{wid}/meteo/{x}/{y} (météo actuelle à une position)
+          * /api/worlds/{wid}/meteo/region/{region_id} (météo d'une région)
+          * /api/worlds/{wid}/meteo/prevision/{x}/{y} (prévisions sur N mois)
+          * /api/worlds/{wid}/meteo/bulletin (bulletin météo complet du continent)
 """
 import json as _json
 import zipfile
@@ -46,8 +43,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 app = FastAPI(
     title="Kit Géomorphes D&D — API",
-    description="API REST pour la génération de mondes hexagonaux fractals avec narration et PNJ",
-    version="2.11",
+    description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ et météo dynamique",
+    version="2.15",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -101,8 +98,8 @@ def root():
     """Page d'accueil de l'API."""
     return {
         "name": "Kit Géomorphes Web API",
-        "version": "2.11",
-        "description": "API REST pour la génération de mondes hexagonaux fractals avec narration et PNJ",
+        "version": "2.15",
+        "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ et météo dynamique",
         "endpoints": {
             "mondes": ["GET /api/worlds", "POST /api/worlds", "GET /api/worlds/{wid}"],
             "grilles": ["GET /api/worlds/{wid}/hexmap/{level}", "GET /api/worlds/{wid}/tuile/{x}/{y}"],
@@ -113,6 +110,7 @@ def root():
             "voyages": ["POST /api/worlds/{wid}/voyage", "GET /api/worlds/{wid}/voyage/recit"],
             "pnj": ["GET /api/worlds/{wid}/pnj/{x}/{y}/{type}"],
             "heraldique": ["GET /api/worlds/{wid}/heraldique", "GET /api/worlds/{wid}/heraldique/blasons"],
+            "meteo": ["GET /api/worlds/{wid}/meteo/{x}/{y}", "GET /api/worlds/{wid}/meteo/bulletin"],  # NOUVEAU v2.15
         },
     }
 
@@ -328,7 +326,7 @@ def continent_data(wid: str, cid: int, key: str):
     allowed = {
         "meta", "grid", "grid_continent", "grid_royaume", "grid_duche", "grid_tactique",
         "monde", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
-        "bords", "monde_dynamique", "cours_royales",
+        "bords", "monde_dynamique", "cours_royales", "meteo",
     }
     if key not in allowed:
         raise HTTPException(400, f"clé inconnue : {key}")
@@ -545,6 +543,41 @@ def get_pnj_rencontre(wid: str, x: int, y: int, type_rencontre: str, cid: int = 
     return pnj
 
 # ===========================================================================
+# ENDPOINTS : MÉTÉO DYNAMIQUE (NOUVEAU v2.15)
+# ===========================================================================
+@app.get("/api/worlds/{wid}/meteo/{x}/{y}")
+def get_meteo_position(wid: str, x: int, y: int, cid: int = 0):
+    """Météo actuelle à une position (x, y)."""
+    meteo = S.get_meteo_actuelle(wid, x, y, cid)
+    if not meteo:
+        raise HTTPException(404, "Météo non disponible")
+    return meteo
+
+@app.get("/api/worlds/{wid}/meteo/region/{region_id}")
+def get_meteo_region(wid: str, region_id: int, cid: int = 0):
+    """Météo actuelle d'une région."""
+    meteo = S.get_meteo_region(wid, region_id, cid)
+    if not meteo:
+        raise HTTPException(404, "Météo non disponible")
+    return meteo
+
+@app.get("/api/worlds/{wid}/meteo/prevision/{x}/{y}")
+def get_prevision_meteo(wid: str, x: int, y: int, nb_mois: int = Query(3, ge=1, le=12), cid: int = 0):
+    """Prévisions météo pour les N prochains mois (1 à 12)."""
+    previsions = S.get_prevision_meteo(wid, x, y, nb_mois, cid)
+    if not previsions:
+        raise HTTPException(404, "Prévisions non disponibles")
+    return previsions
+
+@app.get("/api/worlds/{wid}/meteo/bulletin")
+def get_bulletin_meteo(wid: str, cid: int = 0):
+    """Bulletin météo complet du continent."""
+    bulletin = S.get_bulletin_meteo(wid, cid)
+    if not bulletin:
+        raise HTTPException(404, "Bulletin non disponible")
+    return {"bulletin": bulletin}
+
+# ===========================================================================
 # ENDPOINTS : HÉRALDIQUE
 # ===========================================================================
 @app.get("/api/worlds/{wid}/heraldique")
@@ -650,7 +683,7 @@ def data(wid: str, key: str):
     allowed = {
         "meta", "grid", "grid_continent", "grid_royaume", "grid_duche", "grid_tactique",
         "monde", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
-        "bords", "monde_dynamique", "cours_royales",
+        "bords", "monde_dynamique", "cours_royales", "meteo",
     }
     if key not in allowed:
         raise HTTPException(400, "clé inconnue")
