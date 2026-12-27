@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DYNAMIQUE HEXAGONALE FRACTALE (v1.9)
+DYNAMIQUE HEXAGONALE FRACTALE (v1.10)
 =====================================
 Simule l'évolution d'un monde hexagonal année par année avec narration intégrée.
 
@@ -15,11 +15,17 @@ CORRECTIFS v1.8 (Véritable stabilité) :
   * Événements de paix puissants : -0.15 de tension pour casser les spirales.
   * Cible : 5-15% guerres, moral 60-80%, tension 15-35%.
 
-CORRECTIFS v1.9 (NOUVEAU - Intégration Météo) :
+CORRECTIFS v1.9 (Intégration Météo) :
   * Import de meteo_hex pour la simulation météorologique mensuelle.
   * Application des impacts météo (voyage, moral, récolte) dans pas_annee_hex().
   * Stockage de meteo_courante et mois_ecoule dans le monde dynamique.
   * Mise à jour de construire_monde_hex pour inclure grid_tactique et pol_tactique.
+
+CORRECTIFS v1.10 (Intégration Combats) :
+  * Import de combats_hex pour la simulation des batailles.
+  * Génération automatique des batailles entre régions en guerre dans pas_annee_hex().
+  * Mise à jour des occupations temporaires à la fin de chaque année.
+  * Ajout de "batailles" dans monde_to_dict et charger_monde.
 """
 import random
 import json
@@ -27,7 +33,8 @@ from pathlib import Path
 from collections import defaultdict
 
 import chronique_hex as CH
-import meteo_hex as MH  # NOUVEAU v1.9
+import meteo_hex as MH
+import combats_hex as CB  # NOUVEAU v1.10
 
 # ===========================================================================
 # 1) PARAMÈTRES D'ÉQUILIBRE (v1.8 - Stabilité garantie)
@@ -189,7 +196,7 @@ CRISES_GLOBALES = {
 }
 
 # ===========================================================================
-# 5) CONSTRUCTION DU MONDE HEX (v1.9 : ajout grid/pol pour météo)
+# 5) CONSTRUCTION DU MONDE HEX
 # ===========================================================================
 def _generer_nom_region_derive(nom_base, suffixe_num, rng):
     suffixes_geo = ["Nord", "Sud", "Est", "Ouest", "Centre",
@@ -277,10 +284,10 @@ def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42, grid_tactique
         "relations": relations,
         "rivalites": [list(r) for r in rivalites],
         "annee": 0, 
-        "mois_ecoule": 0,           # NOUVEAU v1.9
-        "meteo_courante": None,     # NOUVEAU v1.9
-        "grid_tactique": grid_tactique,  # NOUVEAU v1.9
-        "pol_tactique": pol_tactique,    # NOUVEAU v1.9
+        "mois_ecoule": 0,
+        "meteo_courante": None,
+        "grid_tactique": grid_tactique,
+        "pol_tactique": pol_tactique,
         "evenements_globaux": [], 
         "chronique": [], 
         "seed": seed,
@@ -347,7 +354,7 @@ def _get_contexte_dominant(P, region_id):
     return max(contextes_count, key=contextes_count.get) if contextes_count else "interieur_royaume"
 
 # ===========================================================================
-# 7) PAS D'ANNÉE (v1.9 : Intégration Météo mensuelle)
+# 7) PAS D'ANNÉE (v1.10 : Intégration Météo + Combats)
 # ===========================================================================
 def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
     rng = random.Random(seed + annee * 7777)
@@ -410,7 +417,7 @@ def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
         region["tension"] = max(0.0, region["tension"] + params["derive_tension_par_an"])
         region["moral"] = min(1.0, region["moral"] + params["derive_moral_par_an"])
     
-    # 5. NOUVEAU v1.9 : Application de la météo mensuelle
+    # 5. Application de la météo mensuelle (v1.9)
     grid_tactique = monde.get("grid_tactique")
     pol_tactique = monde.get("pol_tactique")
     if grid_tactique and pol_tactique:
@@ -430,7 +437,38 @@ def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
             except Exception as e:
                 print(f"[WARN] Météo mois {mois_total} échoué : {e}")
     
-    # 6. Fatigue de guerre (v1.8 : RÉDUIT la tension pour permettre la paix)
+    # 6. NOUVEAU v1.10 : Batailles automatiques entre régions en guerre
+    try:
+        batailles_annee = CB.generer_batailles_automatiques(monde, annee, seed)
+        if batailles_annee:
+            for bataille in batailles_annee:
+                # Créer un événement global pour la chronique
+                recit = CB.generer_recit_bataille_narratif(bataille, style=style_narratif)
+                evenement_bataille = {
+                    "annee": annee,
+                    "type": "global_bataille",
+                    "regions": (bataille["region_att_id"], bataille["region_def_id"]),
+                    "nom": bataille["type_nom"],
+                    "narration": recit,
+                    "texte_narratif": recit,
+                    "bataille_id": bataille["id"],
+                }
+                evenements.append(evenement_bataille)
+                monde["evenements_globaux"].append(evenement_bataille)
+            
+            print(f"[combats] Année {annee} : {len(batailles_annee)} bataille(s) automatique(s)")
+    except Exception as e:
+        print(f"[WARN] Batailles automatiques échoué : {e}")
+    
+    # 7. NOUVEAU v1.10 : Mise à jour des occupations temporaires
+    try:
+        occupations_terminees = CB.mettre_a_jour_occupations(monde, annee)
+        if occupations_terminees:
+            print(f"[combats] Année {annee} : {len(occupations_terminees)} occupation(s) terminée(s)")
+    except Exception as e:
+        print(f"[WARN] Mise à jour occupations échoué : {e}")
+    
+    # 8. Fatigue de guerre (v1.8 : RÉDUIT la tension pour permettre la paix)
     for (r1, r2), relation in monde["relations"].items():
         if relation["type"] == "guerre":
             for rid in (r1, r2):
@@ -438,7 +476,7 @@ def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
                     monde["regions"][rid]["moral"] = max(0.0, monde["regions"][rid]["moral"] + params["fatigue_guerre_moral"])
                     monde["regions"][rid]["tension"] = max(0.0, monde["regions"][rid]["tension"] + params["fatigue_guerre_tension"])
     
-    # 7. Mise à jour des relations
+    # 9. Mise à jour des relations
     for (r1, r2), relation in monde["relations"].items():
         if r1 in monde["regions"] and r2 in monde["regions"]:
             tension_moyenne = (monde["regions"][r1]["tension"] + monde["regions"][r2]["tension"]) / 2
@@ -550,7 +588,8 @@ def monde_to_dict(monde):
         "relations": {f"{r1},{r2}": {"type": rel["type"], "force": rel["force"]} for (r1, r2), rel in monde["relations"].items()},
         "rivalites": monde.get("rivalites", []), 
         "annee": monde["annee"],
-        "mois_ecoule": monde.get("mois_ecoule", 0),  # NOUVEAU v1.9
+        "mois_ecoule": monde.get("mois_ecoule", 0),
+        "batailles": monde.get("batailles", []),  # NOUVEAU v1.10
         "evenements_globaux": [{**e, "regions": list(e["regions"]) if "regions" in e else []} for e in monde["evenements_globaux"]],
         "chronique": monde["chronique"], 
         "seed": monde.get("seed", 42),
@@ -574,10 +613,11 @@ def charger_monde(path):
         "relations": relations, 
         "rivalites": [tuple(r) for r in data.get("rivalites", [])],
         "annee": data["annee"], 
-        "mois_ecoule": data.get("mois_ecoule", 0),  # NOUVEAU v1.9
-        "meteo_courante": None,                      # Sera rechargé séparément via service.py
-        "grid_tactique": None,                       # Sera fourni par service.py
-        "pol_tactique": None,                        # Sera fourni par service.py
+        "mois_ecoule": data.get("mois_ecoule", 0),
+        "batailles": data.get("batailles", []),  # NOUVEAU v1.10
+        "meteo_courante": None,                      
+        "grid_tactique": None,                       
+        "pol_tactique": None,                        
         "evenements_globaux": evenements_globaux, 
         "chronique": data["chronique"], 
         "seed": data.get("seed", 42)
@@ -672,13 +712,13 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
 
 if __name__ == "__main__":
     import argparse, sys
-    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.9)")
+    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.10)")
     ap.add_argument("--test", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--annees", type=int, default=10)
     a = ap.parse_args()
     if a.test:
-        print("Test de dynamique hexagonale fractale (v1.9 — Stabilité + Météo)")
+        print("Test de dynamique hexagonale fractale (v1.10 — Stabilité + Météo + Combats)")
         print("=" * 70)
         print(f"Paramètres : tension_initiale_rivalite={PARAMS_EQUILIBRE['tension_initiale_rivalite']}, derive_tension={PARAMS_EQUILIBRE['derive_tension_par_an']}, fatigue_guerre_tension={PARAMS_EQUILIBRE['fatigue_guerre_tension']}")
         
@@ -696,7 +736,7 @@ if __name__ == "__main__":
         grid_hex = [[({"id": "H001", "fam": "PL", "nom": "plaine"}, 0, (("PL", None),) * 6)] * w for _ in range(h)]
         P = precompute_hex(grid_hex, pol_tactique, seed=a.seed)
         
-        # v1.9 : passage de grid_hex pour la météo
+        # v1.9/v1.10 : passage de grid_hex pour la météo et les combats
         monde = construire_monde_hex(pol_tactique, fiches_heraldique, seed=a.seed, grid_tactique=grid_hex)
         print(f"\n✅ Monde construit : {len(monde['regions'])} régions, {len(get_rivalites(monde))} rivalités")
         
@@ -706,10 +746,11 @@ if __name__ == "__main__":
         nb_relations = len(monde["relations"])
         pct_guerres = stats['nb_guerres'] * 100 / nb_relations if nb_relations > 0 else 0
         
-        print(f"\n📊 ÉQUILIBRE FINAL (v1.9)")
+        print(f"\n📊 ÉQUILIBRE FINAL (v1.10)")
         print(f"   Guerres : {stats['nb_guerres']} ({pct_guerres:.1f}%) | Rivalités : {stats['nb_rivalites']} | Paix : {stats['nb_paix']}")
         print(f"   Moral : {stats['moral_moyen']*100:.0f}% | Tension : {stats['tension_moyenne']*100:.0f}%")
         print(f"   Mois écoulés : {monde.get('mois_ecoule', 0)}")
+        print(f"   Batailles enregistrées : {len(monde.get('batailles', []))}")
         
         if 5 <= pct_guerres <= 15 and 55 <= stats['moral_moyen']*100 <= 80 and 15 <= stats['tension_moyenne']*100 <= 35:
             print("   ✅ ÉQUILIBRE PARFAIT ATTEINT")
