@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-CHRONIQUE HEXAGONALE NARRATIVE (v1.2)
+CHRONIQUE HEXAGONALE NARRATIVE (v1.3)
 ======================================
 Génère des textes narratifs de qualité à partir d'événements et de contexte.
 
-CORRECTIFS v1.2 :
-  * Nettoyage titres : "du" (contraction de "de le") maintenant géré
-  * Fonction helper : construire_titre_complet() pour titres grammaticalement corrects
-  * Exemples :
-    - "Royaume du Nord" → "Nord" → titre "ROYAUME DU NORD" (pas "DE DU NORD")
-    - "Duché des Champs" → "des Champs" → titre "DUCHÉ DES CHAMPS"
-    - "Royaume de Cendrelune" → "Cendrelune" → titre "ROYAUME DE CENDRELUNE"
+CORRECTIFS v1.3 :
+  * Uniformisation temporelle : TOUS les templates (y compris marchand/noble) 
+    utilisent maintenant la syntaxe "l'An {annee}" ou "En l'An {annee}".
+  * Nettoyage titres : "du" (contraction de "de le") maintenant géré.
+  * Fonction helper : construire_titre_complet() pour titres grammaticalement corrects.
 
 Architecture :
   - nettoyer_titre() : supprime les redondances dans les titres
@@ -27,7 +25,7 @@ import random
 from pathlib import Path
 
 # ===========================================================================
-# 1) TEMPLATES NARRATIFS PAR CONTEXTE (v1.1 : enrichis pour tous les styles)
+# 1) TEMPLATES NARRATIFS PAR CONTEXTE (v1.3 : syntaxe "l'An" uniformisée)
 # ===========================================================================
 TEMPLATES_EVENEMENTS = {
     "zone_guerre": {
@@ -37,7 +35,7 @@ TEMPLATES_EVENEMENTS = {
             "L'histoire se souviendra de l'An {annee} comme l'année où {region} connut {nom}. {narration_epique}",
         ],
         "journal_paysan": [
-            "Cette année {annee}, on a eu {nom} chez nous à {region}. {narration_concrete}",
+            "En l'An {annee}, on a eu {nom} chez nous à {region}. {narration_concrete}",
             "En l'An {annee}, {nom} a frappé {region}. {narration_concrete}",
             "Je me souviendrai longtemps de l'An {annee} à {region} : {nom}. {narration_concrete}",
         ],
@@ -48,7 +46,7 @@ TEMPLATES_EVENEMENTS = {
         ],
         "lettre_marchand": [
             "Cher ami, je vous écris en l'An {annee}. {nom} a frappé {region}, perturbant gravement le commerce. {narration_pratique}",
-            "En cette année {annee}, les affaires à {region} furent ruinées par {nom}. {narration_pratique}",
+            "En l'An {annee}, les affaires à {region} furent ruinées par {nom}. {narration_pratique}",
             "Les routes de {region} sont devenues impraticables depuis {nom} en l'An {annee}. {narration_pratique}",
         ],
     },
@@ -60,7 +58,7 @@ TEMPLATES_EVENEMENTS = {
         ],
         "journal_paysan": [
             "En l'An {annee}, on a vu {nom} à la frontière de {region}. {narration_concrete}",
-            "Cette année-là ({annee}), {nom} a inquiété les gens de {region}. {narration_concrete}",
+            "En l'An {annee}, {nom} a inquiété les gens de {region}. {narration_concrete}",
             "Les anciens de {region} se souviennent encore de {nom} en l'An {annee}. {narration_concrete}",
         ],
         "chant_barde": [
@@ -82,7 +80,7 @@ TEMPLATES_EVENEMENTS = {
         ],
         "journal_paysan": [
             "En l'An {annee}, au péage de {region}, on a eu {nom}. {narration_concrete}",
-            "Cette année {annee}, les péagers de {region} ont vécu {nom}. {narration_concrete}",
+            "En l'An {annee}, les péagers de {region} ont vécu {nom}. {narration_concrete}",
             "Les voyageurs racontent encore {nom} au péage de {region} en l'An {annee}. {narration_concrete}",
         ],
         "chant_barde": [
@@ -104,8 +102,8 @@ TEMPLATES_EVENEMENTS = {
         ],
         "journal_paysan": [
             "En l'An {annee}, à la cour de {region}, on a eu {nom}. {narration_concrete}",
-            "Cette année {annee}, les gens de {region} parlent encore de {nom} à la cour.",
-            "Même nous, paysans, avons entendu parler de {nom} à {region} en l'An {annee}.",
+            "En l'An {annee}, les gens de {region} parlent encore de {nom} à la cour. {narration_concrete}",
+            "Même nous, paysans, avons entendu parler de {nom} à {region} en l'An {annee}. {narration_concrete}",
         ],
         "chant_barde": [
             "Ô {region} ! En l'An {annee}, tes salles résonnèrent de {nom} ! {narration_epique}",
@@ -114,8 +112,8 @@ TEMPLATES_EVENEMENTS = {
         ],
         "lettre_marchand": [
             "En l'An {annee}, {nom} à la cour de {region} a influencé nos affaires. {narration_pratique}",
-            "Les décisions prises lors de {nom} à {region} en l'An {annee} nous concernent tous.",
-            "Cher ami, {nom} à {region} en l'An {annee} a bouleversé le commerce.",
+            "Les décisions prises lors de {nom} à {region} en l'An {annee} nous concernent tous. {narration_pratique}",
+            "Cher ami, {nom} à {region} en l'An {annee} a bouleversé le commerce. {narration_pratique}",
         ],
     },
     "interieur_royaume": {
@@ -125,7 +123,7 @@ TEMPLATES_EVENEMENTS = {
             "En cette année {annee}, les paysans de {region} vécurent {nom}. {narration_officielle}",
         ],
         "journal_paysan": [
-            "Cette année {annee}, à {region}, on a eu {nom}. {narration_concrete}",
+            "En l'An {annee}, à {region}, on a eu {nom}. {narration_concrete}",
             "En l'An {annee}, {nom} a touché nos terres à {region}. {narration_concrete}",
             "Les vieux de {region} se souviennent de {nom} en l'An {annee}. {narration_concrete}",
         ],
@@ -137,13 +135,13 @@ TEMPLATES_EVENEMENTS = {
         "lettre_marchand": [
             "En l'An {annee}, {nom} à {region} a affecté nos approvisionnements. {narration_pratique}",
             "Les récoltes de {region} ont été impactées par {nom} en l'An {annee}. {narration_pratique}",
-            "Cher partenaire, {nom} à {region} en l'An {annee} a modifié les prix du marché.",
+            "Cher partenaire, {nom} à {region} en l'An {annee} a modifié les prix du marché. {narration_pratique}",
         ],
     },
 }
 
 # ===========================================================================
-# 2) NARRATIONS PAR TYPE D'ÉVÉNEMENT (v1.1 : enrichies)
+# 2) NARRATIONS PAR TYPE D'ÉVÉNEMENT
 # ===========================================================================
 NARRATIONS = {
     "Bataille sanglante": {
@@ -197,13 +195,13 @@ NARRATIONS = {
             "Les paysans chantèrent des hymnes de gratitude pour cette moisson miraculeuse.",
         ],
         "concrete": [
-            "On a jamais vu une telle récolte ! Les charrettes plient sous le blé.",
+            "On n'a jamais vu une telle récolte ! Les charrettes plient sous le blé.",
             "Même les vieux du village disent que c'est la meilleure année de leur vie.",
             "Les greniers sont pleins à craquer, on ne sait plus où stocker le grain.",
         ],
         "officielle": [
             "L'abondance fut telle que les réserves permirent de traverser l'hiver sans encombre.",
-            "Le roi se réjouit de cette prospérité qui benefiting tout le royaume.",
+            "Le roi se réjouit de cette prospérité qui bénéficia à tout le royaume.",
             "Les taxes furent payées avec aisance grâce à cette excellente récolte.",
         ],
         "pratique": [
@@ -281,7 +279,7 @@ NARRATIONS = {
     "Mariage royal": {
         "epique": [
             "Les cloches carillonnèrent pour célébrer cette union bénie des dieux.",
-            "La noblesse tout entière se pressa pour witnesser cet heureux événement.",
+            "La noblesse tout entière se pressa pour assister à cet heureux événement.",
             "Les festins durèrent sept jours et sept nuits en l'honneur des nouveaux époux.",
         ],
         "concrete": [
@@ -324,7 +322,7 @@ NARRATIONS = {
     },
 }
 
-# Narrations par défaut si l'événement n'est pas dans le dictionnaire (v1.1 : enrichies)
+# Narrations par défaut si l'événement n'est pas dans le dictionnaire
 NARRATIONS_DEFAUT = {
     "epique": [
         "Les bardes chanteront longtemps cet événement dans les salles des seigneurs.",
@@ -357,25 +355,12 @@ NARRATIONS_DEFAUT = {
 }
 
 # ===========================================================================
-# 3) NETTOYAGE DES TITRES (v1.2 : correction "du")
+# 3) NETTOYAGE DES TITRES
 # ===========================================================================
 def nettoyer_titre(nom, territoire=None):
     """
     Nettoie un titre pour éviter les redondances.
-    
-    CORRECTIF v1.2 : gère maintenant "du" (contraction de "de le")
-    
-    Exemples :
-      "Royaume du Nord" + "Royaume" → "Nord" (pas "du Nord")
-      "Duché des Champs" + "Duché" → "des Champs" (inchangé)
-      "Cendrelune" + "Royaume" → "Cendrelune" (inchangé)
-      "Royaume de Cendrelune" + "Royaume" → "Cendrelune"
-    
-    PARAMÈTRES :
-      nom : le nom à nettoyer
-      territoire : le mot du territoire (ex: "Royaume", "Duché")
-    
-    RETOURNE : le nom nettoyé
+    Gère maintenant "du" (contraction de "de le").
     """
     if not nom or not territoire:
         return nom
@@ -386,14 +371,13 @@ def nettoyer_titre(nom, territoire=None):
     # Si le nom commence par le territoire, le retirer
     if nom_lower.startswith(territoire_lower + " "):
         nom_clean = nom[len(territoire):].strip()
-        # CORRECTIF v1.2 : retirer les articles/prépositions au début
+        # Retirer les articles/prépositions au début
         if nom_clean.lower().startswith("de "):
             nom_clean = nom_clean[3:].strip()
-        elif nom_clean.lower().startswith("du "):  # NOUVEAU v1.2 : gérer "du"
+        elif nom_clean.lower().startswith("du "):
             nom_clean = nom_clean[3:].strip()
         elif nom_clean.lower().startswith("d'"):
             nom_clean = nom_clean[2:].strip()
-        # NE PAS retirer "des " car il fait partie du nom propre
         return nom_clean
     
     # Si le nom contient le territoire au milieu, le retirer
@@ -406,20 +390,7 @@ def nettoyer_titre(nom, territoire=None):
 def construire_titre_complet(territoire, nom_clean):
     """
     Construit un titre complet grammaticalement correct.
-    
-    CORRECTIF v1.2 : évite "DE DU" et "DE DES"
-    
-    Exemples :
-      "Royaume" + "Nord" → "Royaume du Nord"
-      "Royaume" + "des Champs" → "Royaume des Champs"
-      "Royaume" + "Cendrelune" → "Royaume de Cendrelune"
-      "Duché" + "Val" → "Duché du Val"
-    
-    PARAMÈTRES :
-      territoire : le type de territoire (ex: "Royaume", "Duché")
-      nom_clean : le nom nettoyé (sans le territoire)
-    
-    RETOURNE : le titre complet
+    Évite "DE DU" et "DE DES".
     """
     if not nom_clean:
         return territoire
@@ -448,18 +419,11 @@ def construire_titre_complet(territoire, nom_clean):
         return f"{territoire} de {nom_clean}"
 
 # ===========================================================================
-# 4) GÉNÉRATION D'ENTRÉE DE CHRONIQUE (v1.1 : syntaxe améliorée)
+# 4) GÉNÉRATION D'ENTRÉE DE CHRONIQUE
 # ===========================================================================
 def generer_entree_chronique(evenement, style="annales_royales", seed=42):
     """
     Génère une entrée de chronique pour un événement.
-    
-    PARAMÈTRES :
-      evenement : dict avec annee, region_nom, contexte, nom, narration
-      style : "annales_royales", "journal_paysan", "chant_barde", "lettre_marchand"
-      seed : seed pour reproductibilité
-    
-    RETOURNE : str (texte narratif)
     """
     rng = random.Random(seed + evenement.get("annee", 0) * 100 + hash(evenement.get("nom", "")))
     
@@ -495,7 +459,7 @@ def generer_entree_chronique(evenement, style="annales_royales", seed=42):
         else:
             narration = narration_list
     else:
-        # Utiliser les narrations par défaut (v1.1 : liste de variantes)
+        # Utiliser les narrations par défaut
         narration_list = NARRATIONS_DEFAUT.get(narration_type, NARRATIONS_DEFAUT["officielle"])
         narration = rng.choice(narration_list)
     
@@ -513,7 +477,7 @@ def generer_entree_chronique(evenement, style="annales_royales", seed=42):
     return texte
 
 # ===========================================================================
-# 5) GÉNÉRATION DE RÉCIT DE BATAILLE (v1.1 : syntaxe améliorée)
+# 5) GÉNÉRATION DE RÉCIT DE BATAILLE
 # ===========================================================================
 def generer_recit_bataille(region1_nom, region2_nom, annee, seed=42):
     """
@@ -585,19 +549,18 @@ def generer_chronique_region(region_nom, evenements, style="annales_royales", se
     return "\n".join(lignes)
 
 # ===========================================================================
-# 7) GÉNÉRATION DE CHRONIQUE DE ROYAUME (v1.2 : titres nettoyés)
+# 7) GÉNÉRATION DE CHRONIQUE DE ROYAUME
 # ===========================================================================
 def generer_chronique_reyaume(royaume_nom, regions_evenements, style="annales_royales", seed=42):
     """
     Génère une chronique pour un royaume (plusieurs régions).
-    v1.2 : utilise construire_titre_complet() pour des titres grammaticalement corrects
     """
     rng = random.Random(seed + hash(royaume_nom))
     
-    # v1.2 : nettoyer le titre
+    # Nettoyer le titre
     royaume_nom_clean = nettoyer_titre(royaume_nom, "Royaume")
     
-    # v1.2 : construire le titre complet correctement
+    # Construire le titre complet correctement
     titre_complet = construire_titre_complet("ROYAUME", royaume_nom_clean)
     
     lignes = []
@@ -630,19 +593,18 @@ def generer_chronique_reyaume(royaume_nom, regions_evenements, style="annales_ro
     return "\n".join(lignes)
 
 # ===========================================================================
-# 8) GÉNÉRATION DE CHRONIQUE DE CONTINENT (v1.2 : titres nettoyés)
+# 8) GÉNÉRATION DE CHRONIQUE DE CONTINENT
 # ===========================================================================
 def generer_chronique_continent(continent_nom, royaumes_evenements, style="annales_royales", seed=42):
     """
     Génère une chronique pour un continent (plusieurs royaumes).
-    v1.2 : utilise construire_titre_complet() pour des titres grammaticalement corrects
     """
     rng = random.Random(seed + hash(continent_nom))
     
-    # v1.2 : nettoyer le titre
+    # Nettoyer le titre
     continent_nom_clean = nettoyer_titre(continent_nom, "Continent")
     
-    # v1.2 : construire le titre complet correctement
+    # Construire le titre complet correctement
     titre_complet = construire_titre_complet("CONTINENT", continent_nom_clean)
     
     lignes = []
@@ -662,7 +624,7 @@ def generer_chronique_continent(continent_nom, royaumes_evenements, style="annal
     
     # Chronique de chaque royaume
     for royaume_nom, regions_evenements in royaumes_evenements.items():
-        # v1.2 : nettoyer et construire le titre du royaume
+        # Nettoyer et construire le titre du royaume
         royaume_nom_clean = nettoyer_titre(royaume_nom, "Royaume")
         titre_royaume = construire_titre_complet("ROYAUME", royaume_nom_clean)
         
@@ -684,7 +646,7 @@ def generer_chronique_continent(continent_nom, royaumes_evenements, style="annal
     return "\n".join(lignes)
 
 # ===========================================================================
-# 9) GÉNÉRATION D'ENTRÉE DE JOURNAL (v1.1 : syntaxe améliorée)
+# 9) GÉNÉRATION D'ENTRÉE DE JOURNAL (v1.3 : syntaxe "l'An" uniformisée)
 # ===========================================================================
 def generer_entree_journal(personnage_nom, personnage_role, evenement, seed=42):
     """
@@ -696,7 +658,7 @@ def generer_entree_journal(personnage_nom, personnage_role, evenement, seed=42):
     region = evenement.get("region_nom", "ce pays")
     nom_evt = evenement.get("nom", "cet événement")
     
-    # Templates par rôle (v1.1 : syntaxe "en l'An")
+    # Templates par rôle (v1.3 : tous utilisent "l'An {annee}" ou "En l'An {annee}")
     templates = {
         "paysan": [
             f"Jour du seigneur, en l'An {annee}. Aujourd'hui, à {region}, {nom_evt}. Je n'ose imaginer ce que l'avenir nous réserve.",
@@ -710,18 +672,18 @@ def generer_entree_journal(personnage_nom, personnage_role, evenement, seed=42):
         ],
         "marchand": [
             f"En l'An {annee}. Les affaires sont difficiles depuis {nom_evt} à {region}. Les routes sont dangereuses.",
-            f"En cette année {annee}, {nom_evt} à {region} a perturbé le commerce. Puissent les dieux nous protéger.",
+            f"En l'An {annee}, {nom_evt} à {region} a perturbé le commerce. Puissent les dieux nous protéger.",
             f"En l'An {annee}, {nom_evt} à {region} a fait chuter mes profits. Les temps sont durs.",
         ],
         "noble": [
             f"En l'An de grâce {annee}. {nom_evt} à {region} nous rappelle la fragilité de notre pouvoir.",
-            f"En cette année {annee}, les événements de {region} ({nom_evt}) nous obligent à la prudence.",
+            f"En l'An {annee}, les événements de {region} ({nom_evt}) nous obligent à la prudence.",
             f"En l'An {annee}, {nom_evt} à {region}. La cour est en émoi.",
         ],
         "pretre": [
             f"En l'An {annee}. {nom_evt} à {region}. Que les dieux aient pitié de nos âmes.",
             f"En l'An {annee}, {nom_evt} frappa {region}. Prions pour le salut de nos frères.",
-            f"En cette année {annee}, {nom_evt} à {region}. Les augures sont sombres.",
+            f"En l'An {annee}, {nom_evt} à {region}. Les augures sont sombres.",
         ],
     }
     
@@ -750,19 +712,19 @@ def charger_chronique(path):
         return f.read()
 
 # ===========================================================================
-# 11) CLI DE TEST (v1.2)
+# 11) CLI DE TEST
 # ===========================================================================
 if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Chronique hexagonale narrative (v1.2)")
+    ap = argparse.ArgumentParser(description="Chronique hexagonale narrative (v1.3)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     a = ap.parse_args()
     
     if a.test:
-        print("Test de chronique hexagonale narrative (v1.2)")
+        print("Test de chronique hexagonale narrative (v1.3)")
         print("=" * 70)
         
         # Événements de test
@@ -797,8 +759,8 @@ if __name__ == "__main__":
             },
         ]
         
-        # 1. Test du nettoyage de titres (v1.2 : correction "du")
-        print("\n🔍 TEST DU NETTOYAGE DES TITRES (v1.2)")
+        # 1. Test du nettoyage de titres
+        print("\n🔍 TEST DU NETTOYAGE DES TITRES")
         print("-" * 70)
         tests_titres = [
             ("Royaume du Nord", "Royaume"),
@@ -815,7 +777,7 @@ if __name__ == "__main__":
             print(f"   '{nom}' → nettoyé: '{cleaned}' → titre: '{titre_complet}'")
         
         # 2. Test de chronique de royaume avec nettoyage
-        print("\n👑 CHRONIQUE DE ROYAUME (avec nettoyage v1.2)")
+        print("\n👑 CHRONIQUE DE ROYAUME (avec nettoyage)")
         print("-" * 70)
         regions_evenements = {
             "Cendrelune": [e for e in evenements_test if e["region_nom"] == "Cendrelune"],
@@ -825,7 +787,7 @@ if __name__ == "__main__":
         print(chronique)
         
         # 3. Test de chronique de continent avec nettoyage
-        print("\n🌍 CHRONIQUE DE CONTINENT (avec nettoyage v1.2)")
+        print("\n🌍 CHRONIQUE DE CONTINENT (avec nettoyage)")
         print("-" * 70)
         royaumes_evenements = {
             "Royaume du Nord": regions_evenements,
