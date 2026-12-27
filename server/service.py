@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.16 (FIX get_bulletin_meteo)
-======================================================================
+Couche service du Kit Géomorphes Web — v2.17 (COMBATS HEXAGONAUX INTÉGRÉS)
+==========================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -26,11 +26,12 @@ ARCHITECTURE :
     Noms, titres, blasons et devises adaptés à chaque niveau fractal.
 
   Dynamique hexagonale (v2.10) :
-    Simulation temporelle année par année (dynamique_hex v1.9).
+    Simulation temporelle année par année (dynamique_hex v1.10).
     Équilibre systémique : 5-15% guerres, moral 55-80%, tension 15-35%.
+    Batailles automatiques entre régions en guerre.
 
   Chronique narrative (v2.10) :
-    Génération de textes narratifs (chronique_hex v1.2).
+    Génération de textes narratifs (chronique_hex v1.3).
     4 styles : annales_royales, journal_paysan, chant_barde, lettre_marchand.
 
   PNJ politiques (v2.10) :
@@ -43,7 +44,11 @@ ARCHITECTURE :
   Météo dynamique (v2.15) :
     Simulation météorologique mensuelle cohérente (meteo_hex v1.0).
     Impacts légers sur le gameplay (voyage, moral, récoltes).
-    Narration détaillée adaptée au biome et à la saison.
+
+  Combats hexagonaux (v2.17 — NOUVEAU) :
+    Simulation de batailles entre régions en guerre (combats_hex v1.0).
+    Résolution tactique simple, pertes, occupation temporaire, commandants PNJ.
+    Narration détaillée des batailles intégrée aux chroniques.
 
 CORRECTIFS :
   v2.10 : Intégration complète des modules hexagonaux
@@ -52,9 +57,10 @@ CORRECTIFS :
   v2.13 : Optimisations (parallélisation + gzip + lazy loading)
   v2.14 : Corrections des optimisations v2.13
   v2.15 : Intégration complète de meteo_hex.py
-  v2.16 (NOUVEAU) : Correction bug UnboundLocalError dans get_bulletin_meteo()
-    * La variable 'monde' est maintenant définie AVANT le bloc conditionnel
-    * Résout l'erreur quand meteo est déjà en cache (pas besoin de régénération)
+  v2.16 : Correction bug UnboundLocalError dans get_bulletin_meteo()
+  v2.17 (NOUVEAU) : Intégration complète de combats_hex.py
+    * Ajout de simuler_bataille, get_batailles, get_statistiques_batailles, etc.
+    * Mise à jour de dynamique_hex.py pour inclure les batailles automatiques.
 """
 import io
 import json
@@ -91,6 +97,7 @@ _MODULES_REQUIS = [
     'pnj_hex',
     'pnj_rencontre_hex',
     'meteo_hex',
+    'combats_hex',  # NOUVEAU v2.17
 ]
 
 for mod in _MODULES_REQUIS:
@@ -118,6 +125,7 @@ import dynamique_hex as DH
 import pnj_hex as PH_PNJ
 import pnj_rencontre_hex as PRH
 import meteo_hex as MH
+import combats_hex as CB  # NOUVEAU v2.17
 
 # ===========================================================================
 # CONFIGURATION GLOBALE
@@ -830,7 +838,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.16)")
+    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.17)")
     job.pct = 97
 
     return {
@@ -1828,7 +1836,7 @@ def audit():
     modules_a_verifier = {
         'GH': GH, 'IH': IH, 'HU': HU, 'PH': PH, 'KH': KH,
         'RH': RH, 'QH': QH, 'HH': HH, 'CH': CH, 'DH': DH,
-        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH
+        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH, 'CB': CB
     }
 
     for mod_name, mod in modules_a_verifier.items():
@@ -1837,7 +1845,7 @@ def audit():
             modules_ok = False
 
     if modules_ok:
-        checks.append("✅ Tous les modules hexagonaux chargés (13/13)")
+        checks.append("✅ Tous les modules hexagonaux chargés (14/14)")
 
     try:
         nb_tuiles = len(GH.CATALOGUE_HEX)
@@ -1970,3 +1978,67 @@ def get_bulletin_meteo(wid, cid=0):
     
     # v2.16 FIX : monde est maintenant toujours défini à ce point
     return MH.generer_resume_meteo(meteo, monde)
+
+# ===========================================================================
+# 19) COMBATS HEXAGONAUX — OPÉRATIONS À LA DEMANDE (NOUVEAU v2.17)
+# ===========================================================================
+def simuler_bataille(wid, region_att_id, region_def_id, cid=0, 
+                     type_bataille=None, echelle="mixte"):
+    """
+    Simule une bataille entre deux régions.
+    """
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return {"erreur": "Monde dynamique non disponible"}
+    
+    W = load_world(wid, cid)
+    if not W:
+        return {"erreur": "Monde introuvable"}
+    
+    resultat = CB.resoudre_bataille(
+        region_att_id, region_def_id, monde,
+        seed=W["seed"] + int(time.time()) % 100000,
+        type_bataille=type_bataille,
+        echelle=echelle
+    )
+    
+    if "erreur" in resultat:
+        return resultat
+    
+    CB.appliquer_consequences_bataille(resultat, monde)
+    DH.sauvegarder_monde(monde, W["bundle"] / "monde_dynamique.json")
+    
+    return resultat
+
+def get_batailles(wid, cid=0, region_id=None, annee=None):
+    """Retourne l'historique des batailles."""
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return []
+    return CB.get_historique_batailles(monde, region_id=region_id, annee=annee)
+
+def get_statistiques_batailles(wid, cid=0):
+    """Retourne les statistiques globales des batailles."""
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return {}
+    return CB.get_statistiques_batailles(monde)
+
+def get_recit_bataille(wid, bataille_id, cid=0, style="annales_royales"):
+    """Retourne le récit narratif d'une bataille spécifique."""
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return ""
+    
+    for b in monde.get("batailles", []):
+        if b.get("id") == bataille_id:
+            return CB.generer_recit_bataille_narratif(b, style=style)
+    
+    return ""
+
+def get_bulletin_batailles(wid, cid=0, max_batailles=10):
+    """Retourne le bulletin textuel des dernières batailles."""
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return ""
+    return CB.generer_bulletin_batailles(monde, max_batailles=max_batailles)
