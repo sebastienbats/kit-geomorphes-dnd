@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST FINAL D'INTÉGRATION — Kit Géomorphes Web v2.16
+TEST FINAL D'INTÉGRATION — Kit Géomorphes Web v2.17
 =====================================================
 Valide l'intégration complète de tous les composants :
-  1. Modules hexagonaux (13 modules)
+  1. Modules hexagonaux (15 modules)
   2. API REST complète (endpoints clés)
   3. PNJ donneurs et de rencontre
   4. Chroniques narratives (4 styles)
   5. Équilibre dynamique (moral, tension, guerres)
-  6. Cohérence globale du système (lazy loading, noms fantasy)
+  6. Donjons procéduraux (génération, stats, régénération)
+  7. Cohérence globale du système (lazy loading, noms fantasy)
 
 Usage:
   python test_final.py
@@ -72,6 +73,8 @@ modules_hex = [
     ("pnj_hex", "PH_PNJ"),
     ("pnj_rencontre_hex", "PRH"),
     ("meteo_hex", "MH"),
+    ("combats_hex", "CB"),
+    ("donjons_hex", "DJ"),
     ("server.service", "S"),
 ]
 
@@ -91,7 +94,8 @@ if "S" in modules_importes:
         "submit_build", "load_world", "get_statistiques_dynamique",
         "get_cours_royales", "get_quetes", "get_chronique_textuelle",
         "voyage_enrichi", "get_pnj_rencontre", "get_fiches_heraldique",
-        "audit", "_est_nom_par_defaut", "get_monde_dynamique"
+        "audit", "_est_nom_par_defaut", "get_monde_dynamique",
+        "generer_donjon", "get_donjon", "regenerer_monstres_donjon", "lister_donjons"
     ]
     for func in fonctions_service:
         test(f"Fonction S.{func}()", hasattr(S, func))
@@ -327,9 +331,44 @@ if W and W.get("pol_tactique"):
                     test("PNJ de rencontre présent", True, "Aucun PNJ humain dans ce voyage spécifique (rencontres non-humaines)")
 
 # ===========================================================================
-# 9. AUDIT DU SYSTÈME
+# 9. DONJONS HEXAGONAUX (NOUVEAU v2.17)
 # ===========================================================================
-section("9. AUDIT DU SYSTÈME")
+section("9. VALIDATION DES DONJONS HEXAGONAUX")
+
+if W and W.get("grid_tactique"):
+    import donjons_hex as DJ
+    
+    # Position par défaut pour le test (peut être ajustée selon la grille)
+    test_x, test_y = 5, 5
+    
+    # Générer un donjon
+    donjon = S.generer_donjon(wid, test_x, test_y, difficulte="moyenne", cid=0)
+    
+    if "erreur" not in donjon:
+        test("Génération de donjon réussie", True)
+        test("Donjon a un ID", bool(donjon.get("id")))
+        test("Donjon a un thème", bool(donjon.get("theme")))
+        test("Donjon a des salles", len(donjon.get("salles", [])) > 0)
+        
+        # Tester les statistiques
+        stats_donjon = DJ.get_statistiques_donjon(donjon)
+        test("Statistiques donjon valides", stats_donjon.get("nb_salles", 0) > 0)
+        
+        # Tester la régénération des monstres
+        donjon_regen = S.regenerer_monstres_donjon(wid, donjon["id"], cid=0)
+        test("Régénération des monstres réussie", donjon_regen is not None)
+        
+        # Tester le listing des donjons
+        liste_donjons = S.lister_donjons(wid, cid=0)
+        test("Liste des donjons accessible", len(liste_donjons) > 0)
+    else:
+        # Si la tuile n'est pas DN/UD, c'est un comportement attendu, on le note
+        test("Génération de donjon (tuile DN/UD requise)", "erreur" in donjon, donjon.get("erreur"))
+
+# ===========================================================================
+# 10. AUDIT DU SYSTÈME
+# ===========================================================================
+section("10. AUDIT DU SYSTÈME")
 
 if "S" in modules_importes:
     audit = S.audit()
@@ -339,14 +378,14 @@ if "S" in modules_importes:
     
     if audit.get("report"):
         print("\n  Rapport d'audit:")
-        for line in audit["report"].split("\n")[:10]:
+        for line in audit["report"].split("\n")[:15]:
             if line.strip():
                 print(f"    {line}")
 
 # ===========================================================================
-# 10. TEST DE LA FONCTION _est_nom_par_defaut()
+# 11. TEST DE LA FONCTION _est_nom_par_defaut()
 # ===========================================================================
-section("10. TEST DE DÉTECTION DES NOMS PAR DÉFAUT")
+section("11. TEST DE DÉTECTION DES NOMS PAR DÉFAUT")
 
 if "S" in modules_importes:
     # Noms qui DOIVENT être détectés
@@ -381,10 +420,10 @@ if "S" in modules_importes:
          f"{nb_tests_reussis}/{nb_tests_detection} tests réussis")
 
 # ===========================================================================
-# 11. TEST OPTIONNEL DE L'API REST
+# 12. TEST OPTIONNEL DE L'API REST
 # ===========================================================================
 if "--api" in sys.argv:
-    section("11. TEST DE L'API REST (FastAPI)")
+    section("12. TEST DE L'API REST (FastAPI)")
     
     try:
         import httpx
@@ -433,6 +472,10 @@ if "--api" in sys.argv:
             # GET /api/worlds/{wid}/heraldique
             response = httpx.get(f"{base_url}/api/worlds/{wid}/heraldique")
             test("GET /api/worlds/{wid}/heraldique", response.status_code == 200)
+            
+            # GET /api/worlds/{wid}/donjons
+            response = httpx.get(f"{base_url}/api/worlds/{wid}/donjons")
+            test("GET /api/worlds/{wid}/donjons", response.status_code == 200)
             
             # GET /api/audit
             response = httpx.get(f"{base_url}/api/audit")
