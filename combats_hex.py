@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-COMBATS HEXAGONAUX (v1.0)
+COMBATS HEXAGONAUX (v1.1)
 ==========================
 Simule des batailles entre régions avec résolution tactique simple.
+
+CORRECTIFS v1.1 :
+  * Pertes converties en entiers (plus de valeurs décimales comme 5.2)
+  * Minimum 1 perte garantie pour chaque camp
+  * Ajustements vainqueur/perdant également en entiers
 
 CARACTÉRISTIQUES :
   * Résolution simple : jet de dés modifié (forces + modificateurs)
@@ -19,7 +24,7 @@ ARCHITECTURE :
   - calculer_force_militaire() : évaluation d'une région
   - resoudre_bataille() : résolution tactique complète
   - appliquer_consequences() : impact sur le monde dynamique
-  - generer_recit_bataille() : narration détaillée
+  - generer_recit_bataille_narratif() : narration détaillée
   - generer_batailles_automatiques() : batailles entre régions en guerre
   - sauvegarder/charger : persistance JSON
 """
@@ -130,12 +135,6 @@ def calculer_force_militaire(region, echelle="mixte"):
 def get_modificateur_terrain(biome, role):
     """
     Retourne le modificateur tactique pour un biome et un rôle.
-    
-    PARAMÈTRES :
-      biome : code biome (PL, FO, MO, etc.)
-      role : "attaquant" ou "defenseur"
-    
-    RETOURNE : modificateur numérique (-0.30 à +0.30)
     """
     mod = MODIFICATEURS_TERRAIN.get(biome, MODIFICATEURS_TERRAIN["PL"])
     return mod.get(role, 0.0)
@@ -143,7 +142,6 @@ def get_modificateur_terrain(biome, role):
 def get_modificateur_moral(moral_att, moral_def):
     """
     Calcule le modificateur de moral relatif.
-    
     RETOURNE : tuple (mod_att, mod_def)
     """
     diff = moral_att - moral_def
@@ -162,11 +160,6 @@ def get_modificateur_moral(moral_att, moral_def):
 def get_modificateur_commandant(pnj_commandant):
     """
     Calcule le modificateur apporté par un commandant PNJ.
-    
-    PARAMÈTRES :
-      pnj_commandant : dict PNJ (issu de pnj_hex.py)
-    
-    RETOURNE : modificateur numérique (-0.20 à +0.30)
     """
     if not pnj_commandant:
         return 0.0
@@ -210,18 +203,9 @@ def get_modificateur_commandant(pnj_commandant):
 def generer_commandant(region_id, monde_dynamique, camp, seed):
     """
     Génère un commandant PNJ pour une région.
-    
-    PARAMÈTRES :
-      region_id : ID de la région
-      monde_dynamique : monde dynamique
-      camp : "attaquant" ou "defenseur"
-      seed : seed pour reproductibilité
-    
-    RETOURNE : dict PNJ commandant
     """
     rng = random.Random(seed + hash(camp))
     
-    # Déterminer le contexte
     region = monde_dynamique.get("regions", {}).get(region_id)
     if not region:
         return None
@@ -256,22 +240,14 @@ def generer_commandant(region_id, monde_dynamique, camp, seed):
     return pnj
 
 # ===========================================================================
-# 5) RÉSOLUTION DE BATAILLE
+# 5) RÉSOLUTION DE BATAILLE (v1.1 : pertes entières)
 # ===========================================================================
 def resoudre_bataille(region_att_id, region_def_id, monde_dynamique, seed=42,
                       type_bataille=None, echelle="mixte"):
     """
     Résout une bataille entre deux régions.
     
-    PARAMÈTRES :
-      region_att_id : ID de la région attaquante
-      region_def_id : ID de la région défendante
-      monde_dynamique : monde dynamique
-      seed : seed pour reproductibilité
-      type_bataille : type de bataille (auto-sélectionné si None)
-      echelle : "strategique", "operationnelle", "mixte"
-    
-    RETOURNE : dict résultat de bataille complet
+    v1.1 : Les pertes sont maintenant des entiers (plus de décimales).
     """
     rng = random.Random(seed)
     
@@ -285,7 +261,6 @@ def resoudre_bataille(region_att_id, region_def_id, monde_dynamique, seed=42,
     # 1. Sélection du type de bataille
     if type_bataille is None:
         biome_def = region_def.get("biome_dominant", "PL")
-        # Adaptation au terrain
         if biome_def in ("CD", "VI", "DN"):
             type_bataille = "siege"
         elif biome_def in ("EA", "MA"):
@@ -321,17 +296,14 @@ def resoudre_bataille(region_att_id, region_def_id, monde_dynamique, seed=42,
     force_def = force_def_base * (1.0 + mod_terrain_def + mod_moral_def + mod_cmd_def)
     
     # 6. Jet de détermination du vainqueur
-    # Formule : rapport de force + jet aléatoire
     rapport = force_att / (force_att + force_def) if (force_att + force_def) > 0 else 0.5
-    
-    # Jet avec variance (±20%)
     jet = rapport + rng.uniform(-0.20, 0.20)
     jet = max(0.0, min(1.0, jet))
     
     # Détermination du vainqueur
     if jet > 0.55:
         vainqueur = "attaquant"
-        score_victoire = (jet - 0.55) / 0.45  # 0.0 à 1.0
+        score_victoire = (jet - 0.55) / 0.45
     elif jet < 0.45:
         vainqueur = "defenseur"
         score_victoire = (0.45 - jet) / 0.45
@@ -339,7 +311,6 @@ def resoudre_bataille(region_att_id, region_def_id, monde_dynamique, seed=42,
         vainqueur = "nul"
         score_victoire = 0.0
     
-    # Victoire décisive si score > 0.7
     victoire_decisive = score_victoire > 0.7
     
     # 7. Sort des commandants
@@ -347,16 +318,17 @@ def resoudre_bataille(region_att_id, region_def_id, monde_dynamique, seed=42,
         vainqueur, score_victoire, type_data, commandant_att, commandant_def, rng
     )
     
-    # 8. Calcul des pertes
-    pertes_att = int(force_att_base * type_data["pertes_attaquant"] * (1.0 + score_victoire * 0.5))
-    pertes_def = int(force_def_base * type_data["pertes_defenseur"] * (1.0 + score_victoire * 0.5))
+    # 8. Calcul des pertes (v1.1 : TOUJOURS DES ENTIERS)
+    pertes_att = max(1, int(force_att_base * type_data["pertes_attaquant"] * (1.0 + score_victoire * 0.5)))
+    pertes_def = max(1, int(force_def_base * type_data["pertes_defenseur"] * (1.0 + score_victoire * 0.5)))
     
+    # Ajustements vainqueur/perdant (v1.1 : conversion en entiers)
     if vainqueur == "attaquant":
-        pertes_att *= 0.7  # Moins de pertes pour le vainqueur
-        pertes_def *= 1.3
+        pertes_att = max(1, int(pertes_att * 0.7))
+        pertes_def = max(1, int(pertes_def * 1.3))
     elif vainqueur == "defenseur":
-        pertes_att *= 1.3
-        pertes_def *= 0.7
+        pertes_att = max(1, int(pertes_att * 1.3))
+        pertes_def = max(1, int(pertes_def * 0.7))
     
     # 9. Construction du résultat
     resultat = {
@@ -371,10 +343,10 @@ def resoudre_bataille(region_att_id, region_def_id, monde_dynamique, seed=42,
         "biome_def": biome_def,
         "terrain_nom": MODIFICATEURS_TERRAIN.get(biome_def, {}).get("nom", "inconnu"),
         "echelle": echelle,
-        "force_att_base": force_att_base,
-        "force_def_base": force_def_base,
-        "force_att_finale": force_att,
-        "force_def_finale": force_def,
+        "force_att_base": int(force_att_base),
+        "force_def_base": int(force_def_base),
+        "force_att_finale": int(force_att),
+        "force_def_finale": int(force_def),
         "mod_terrain_att": mod_terrain_att,
         "mod_terrain_def": mod_terrain_def,
         "mod_moral_att": mod_moral_att,
@@ -386,8 +358,8 @@ def resoudre_bataille(region_att_id, region_def_id, monde_dynamique, seed=42,
         "vainqueur": vainqueur,
         "victoire_decisive": victoire_decisive,
         "score_victoire": score_victoire,
-        "pertes_att": pertes_att,
-        "pertes_def": pertes_def,
+        "pertes_att": pertes_att,      # v1.1 : entier
+        "pertes_def": pertes_def,      # v1.1 : entier
         "commandant_att": _serialiser_commandant(commandant_att, sort_commandants.get("att")),
         "commandant_def": _serialiser_commandant(commandant_def, sort_commandants.get("def")),
         "duree_mois": type_data["duree_mois"],
@@ -402,7 +374,6 @@ def _determiner_sort_commandants(vainqueur, score, type_data, cmd_att, cmd_def, 
     
     prob_capture = type_data.get("prob_capture", 0.2)
     
-    # Le commandant du camp perdant a plus de risques
     if vainqueur == "attaquant" and cmd_def:
         roll = rng.random()
         if score > 0.7 and roll < prob_capture * 1.5:
@@ -420,7 +391,6 @@ def _determiner_sort_commandants(vainqueur, score, type_data, cmd_att, cmd_def, 
         elif roll < prob_capture:
             sorts["att"] = "blesse"
     elif vainqueur == "nul":
-        # Les deux camps peuvent avoir des blessés
         if rng.random() < 0.2 and cmd_att:
             sorts["att"] = "blesse"
         if rng.random() < 0.2 and cmd_def:
@@ -448,8 +418,6 @@ def _serialiser_commandant(pnj, sort):
 def appliquer_consequences_bataille(resultat, monde_dynamique):
     """
     Applique les conséquences de la bataille sur le monde dynamique.
-    
-    MODIFIE : monde_dynamique (régions, relations, historique)
     """
     regions = monde_dynamique.get("regions", {})
     region_att = regions.get(resultat["region_att_id"])
@@ -486,9 +454,9 @@ def appliquer_consequences_bataille(resultat, monde_dynamique):
     region_att["tension"] = min(1.0, region_att["tension"] + 0.08)
     region_def["tension"] = min(1.0, region_def["tension"] + 0.10)
     
-    # 4. Impacts sur la population (pertes civiles)
-    pertes_civiles_att = int(resultat["pertes_att"] * 0.1)
-    pertes_civiles_def = int(resultat["pertes_def"] * 0.15 if vainqueur == "attaquant" else 0.05)
+    # 4. Impacts sur la population (pertes civiles) - v1.1 : entiers
+    pertes_civiles_att = max(1, int(resultat["pertes_att"] * 0.1))
+    pertes_civiles_def = max(1, int(resultat["pertes_def"] * (0.15 if vainqueur == "attaquant" else 0.05)))
     region_att["population"] = max(100, region_att["population"] - pertes_civiles_att)
     region_def["population"] = max(100, region_def["population"] - pertes_civiles_def)
     
@@ -502,7 +470,6 @@ def appliquer_consequences_bataille(resultat, monde_dynamique):
             "duree_ans": duree_occupation,
             "fin_annee": monde_dynamique.get("annee", 0) + duree_occupation,
         }
-        # Tension maximale en territoire occupé
         region_def["tension"] = 0.95
         region_def["moral"] = max(0.0, region_def["moral"] - 0.20)
     
@@ -512,7 +479,6 @@ def appliquer_consequences_bataille(resultat, monde_dynamique):
     relations = monde_dynamique.get("relations", {})
     
     if pair in relations:
-        # Renforcer l'état de guerre
         relations[pair]["type"] = "guerre"
         relations[pair]["force"] = min(1.0, relations[pair].get("force", 0.5) + 0.15)
     
@@ -538,17 +504,14 @@ def mettre_a_jour_occupations(monde_dynamique, annee_courante):
             occupations_terminees.append((rid, occupation))
             del region["occupation"]
             
-            # Retour progressif à la normale
             region["tension"] = max(0.2, region["tension"] - 0.30)
             region["moral"] = min(1.0, region["moral"] + 0.10)
     
-    # Mettre à jour les relations
     relations = monde_dynamique.get("relations", {})
     for rid, occupation in occupations_terminees:
         r_att = occupation["par_region_id"]
         pair = (min(rid, r_att), max(rid, r_att))
         if pair in relations:
-            # Passage de guerre à paix (avec tension résiduelle)
             relations[pair]["type"] = "paix"
             relations[pair]["force"] = 0.5
     
@@ -560,35 +523,24 @@ def mettre_a_jour_occupations(monde_dynamique, annee_courante):
 def generer_batailles_automatiques(monde_dynamique, annee, seed):
     """
     Génère automatiquement les batailles entre régions en guerre.
-    
-    PARAMÈTRES :
-      monde_dynamique : monde dynamique
-      annee : année courante
-      seed : seed pour reproductibilité
-    
-    RETOURNE : liste des résultats de batailles
     """
     rng = random.Random(seed + annee * 1000)
     batailles = []
     
-    # Trouver toutes les paires en guerre
     relations = monde_dynamique.get("relations", {})
     paires_guerre = [(r1, r2) for (r1, r2), rel in relations.items() if rel.get("type") == "guerre"]
     
     if not paires_guerre:
         return batailles
     
-    # Probabilité de bataille cette année (30% par paire en guerre)
     for r1, r2 in paires_guerre:
         if rng.random() < 0.30:
-            # Déterminer qui attaque (celui avec la tension la plus haute)
             region1 = monde_dynamique["regions"].get(r1)
             region2 = monde_dynamique["regions"].get(r2)
             
             if not region1 or not region2:
                 continue
             
-            # Région occupée ne peut pas attaquer
             if region1.get("occupation"):
                 region_att, region_def = r2, r1
             elif region2.get("occupation"):
@@ -598,7 +550,6 @@ def generer_batailles_automatiques(monde_dynamique, annee, seed):
             else:
                 region_att, region_def = r2, r1
             
-            # Résoudre la bataille
             resultat = resoudre_bataille(
                 region_att, region_def, monde_dynamique,
                 seed=seed + annee * 1000 + r1 * 100 + r2
@@ -616,12 +567,6 @@ def generer_batailles_automatiques(monde_dynamique, annee, seed):
 def generer_recit_bataille_narratif(resultat, style="annales_royales"):
     """
     Génère un récit narratif détaillé de la bataille.
-    
-    PARAMÈTRES :
-      resultat : dict résultat de bataille
-      style : style narratif (annales_royales, journal_paysan, etc.)
-    
-    RETOURNE : str (texte narratif)
     """
     annee = resultat.get("annee", "?")
     type_nom = resultat.get("type_nom", "Bataille")
@@ -634,7 +579,6 @@ def generer_recit_bataille_narratif(resultat, style="annales_royales"):
     cmd_att = resultat.get("commandant_att")
     cmd_def = resultat.get("commandant_def")
     
-    # Templates par style
     if style == "annales_royales":
         intro = f"En l'An {annee}, {type_nom} opposa les armées de {region_att} à celles de {region_def}."
         
@@ -725,13 +669,6 @@ def generer_recit_bataille_narratif(resultat, style="annales_royales"):
 def get_historique_batailles(monde_dynamique, region_id=None, annee=None):
     """
     Retourne l'historique des batailles, éventuellement filtré.
-    
-    PARAMÈTRES :
-      monde_dynamique : monde dynamique
-      region_id : filtrer par région (attaquante ou défendante)
-      annee : filtrer par année
-    
-    RETOURNE : liste de résultats de batailles
     """
     batailles = monde_dynamique.get("batailles", [])
     
@@ -889,13 +826,13 @@ if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Combats hexagonaux (v1.0)")
+    ap = argparse.ArgumentParser(description="Combats hexagonaux (v1.1)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     a = ap.parse_args()
     
     if a.test:
-        print("Test de combats hexagonaux (v1.0)")
+        print("Test de combats hexagonaux (v1.1 — pertes entières)")
         print("=" * 70)
         
         # Mock d'un monde dynamique
@@ -927,9 +864,14 @@ if __name__ == "__main__":
         print(f"   Type : {resultat['type_nom']} ({resultat['type_bataille']})")
         print(f"   {resultat['region_att_nom']} (attaquant) vs {resultat['region_def_nom']} (défenseur)")
         print(f"   Terrain : {resultat['terrain_nom']}")
-        print(f"   Forces : {resultat['force_att_finale']:.0f} vs {resultat['force_def_finale']:.0f}")
+        print(f"   Forces : {resultat['force_att_finale']} vs {resultat['force_def_finale']}")
         print(f"   Vainqueur : {resultat['vainqueur']} {'(décisive)' if resultat['victoire_decisive'] else ''}")
         print(f"   Pertes : {resultat['pertes_att']} att / {resultat['pertes_def']} def")
+        
+        # v1.1 : Vérifier que les pertes sont des entiers
+        assert isinstance(resultat['pertes_att'], int), f"❌ pertes_att n'est pas un entier : {resultat['pertes_att']}"
+        assert isinstance(resultat['pertes_def'], int), f"❌ pertes_def n'est pas un entier : {resultat['pertes_def']}"
+        print(f"   ✅ Pertes entières validées (v1.1)")
         
         if resultat.get("commandant_att"):
             cmd = resultat["commandant_att"]
@@ -945,7 +887,7 @@ if __name__ == "__main__":
         appliquer_consequences_bataille(resultat, monde_mock)
         
         for rid, region in monde_mock["regions"].items():
-            print(f"   {region['nom']} : moral={region['moral']:.2f}, tension={region['tension']:.2f}, richesse={region['richesse']}")
+            print(f"   {region['nom']} : moral={region['moral']:.2f}, tension={region['tension']:.2f}, richesse={region['richesse']}, population={region['population']}")
             if region.get("occupation"):
                 print(f"      ⚠️  OCCUPÉE par {region['occupation']['par_region_nom']} jusqu'à l'an {region['occupation']['fin_annee']}")
         
@@ -967,6 +909,9 @@ if __name__ == "__main__":
         
         for b in batailles_auto:
             print(f"   - {generer_resume_bataille(b)}")
+            # v1.1 : Vérifier que les pertes sont des entiers
+            assert isinstance(b['pertes_att'], int), f"❌ pertes_att auto n'est pas un entier"
+            assert isinstance(b['pertes_def'], int), f"❌ pertes_def auto n'est pas un entier"
         
         # TEST 5 : Statistiques globales
         print("\n📊 TEST 5 : Statistiques globales")
@@ -974,10 +919,14 @@ if __name__ == "__main__":
         
         stats = get_statistiques_batailles(monde_mock)
         print(f"   Total batailles : {stats['total']}")
-        print(f"   Pertes totales : {stats['pertes_totales']:,}")
+        print(f"   Pertes totales : {stats['pertes_totales']}")
         print(f"   Commandants tués : {stats['commandants_tues']}")
         print(f"   Commandants capturés : {stats['commandants_captures']}")
         print(f"   Par vainqueur : {stats['par_vainqueur']}")
+        
+        # v1.1 : Vérifier que pertes_totales est un entier
+        assert isinstance(stats['pertes_totales'], int), f"❌ pertes_totales n'est pas un entier"
+        print(f"   ✅ Pertes totales entières validées (v1.1)")
         
         # TEST 6 : Bulletin
         print("\n📰 TEST 6 : Bulletin des batailles")
@@ -996,7 +945,7 @@ if __name__ == "__main__":
         for rid, occ in occupations_terminees:
             print(f"   - {monde_mock['regions'][rid]['nom']} libérée (occupée par {occ['par_region_nom']})")
         
-        print("\n✓ Test passé")
+        print("\n✓ Test passé (v1.1 : pertes entières validées)")
         sys.exit(0)
     
     ap.print_help()
