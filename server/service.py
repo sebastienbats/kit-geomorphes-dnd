@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.17 (COMBATS HEXAGONAUX INTÉGRÉS)
+Couche service du Kit Géomorphes Web — v2.18 (DONJONS HEXAGONAUX INTÉGRÉS)
 ==========================================================================
 
 ARCHITECTURE :
@@ -45,10 +45,17 @@ ARCHITECTURE :
     Simulation météorologique mensuelle cohérente (meteo_hex v1.0).
     Impacts légers sur le gameplay (voyage, moral, récoltes).
 
-  Combats hexagonaux (v2.17 — NOUVEAU) :
-    Simulation de batailles entre régions en guerre (combats_hex v1.0).
+  Combats hexagonaux (v2.17) :
+    Simulation de batailles entre régions en guerre (combats_hex v1.1).
     Résolution tactique simple, pertes, occupation temporaire, commandants PNJ.
     Narration détaillée des batailles intégrée aux chroniques.
+
+  Donjons hexagonaux (v2.18 — NOUVEAU) :
+    Génération procédurale de donjons (donjons_hex v1.0).
+    8 types × 10 biomes = 80 thèmes uniques.
+    Semi-persistants : salles conservées, monstres régénérés.
+    PNJ spéciaux : gardien, prisonnier, marchand.
+    Trésors proportionnels à la difficulté.
 
 CORRECTIFS :
   v2.10 : Intégration complète des modules hexagonaux
@@ -58,9 +65,10 @@ CORRECTIFS :
   v2.14 : Corrections des optimisations v2.13
   v2.15 : Intégration complète de meteo_hex.py
   v2.16 : Correction bug UnboundLocalError dans get_bulletin_meteo()
-  v2.17 (NOUVEAU) : Intégration complète de combats_hex.py
-    * Ajout de simuler_bataille, get_batailles, get_statistiques_batailles, etc.
-    * Mise à jour de dynamique_hex.py pour inclure les batailles automatiques.
+  v2.17 : Intégration complète de combats_hex.py
+  v2.18 (NOUVEAU) : Intégration complète de donjons_hex.py
+    * Ajout de generer_donjon, get_donjon, regenerer_monstres_donjon, lister_donjons
+    * Mise à jour de audit() pour inclure le module donjons_hex (15/15)
 """
 import io
 import json
@@ -97,7 +105,8 @@ _MODULES_REQUIS = [
     'pnj_hex',
     'pnj_rencontre_hex',
     'meteo_hex',
-    'combats_hex',  # NOUVEAU v2.17
+    'combats_hex',
+    'donjons_hex',  # NOUVEAU v2.18
 ]
 
 for mod in _MODULES_REQUIS:
@@ -125,7 +134,8 @@ import dynamique_hex as DH
 import pnj_hex as PH_PNJ
 import pnj_rencontre_hex as PRH
 import meteo_hex as MH
-import combats_hex as CB  # NOUVEAU v2.17
+import combats_hex as CB
+import donjons_hex as DJ  # NOUVEAU v2.18
 
 # ===========================================================================
 # CONFIGURATION GLOBALE
@@ -838,7 +848,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.17)")
+    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.18)")
     job.pct = 97
 
     return {
@@ -1836,7 +1846,7 @@ def audit():
     modules_a_verifier = {
         'GH': GH, 'IH': IH, 'HU': HU, 'PH': PH, 'KH': KH,
         'RH': RH, 'QH': QH, 'HH': HH, 'CH': CH, 'DH': DH,
-        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH, 'CB': CB
+        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH, 'CB': CB, 'DJ': DJ  # NOUVEAU v2.18
     }
 
     for mod_name, mod in modules_a_verifier.items():
@@ -1845,7 +1855,7 @@ def audit():
             modules_ok = False
 
     if modules_ok:
-        checks.append("✅ Tous les modules hexagonaux chargés (14/14)")
+        checks.append("✅ Tous les modules hexagonaux chargés (15/15)")
 
     try:
         nb_tuiles = len(GH.CATALOGUE_HEX)
@@ -1980,13 +1990,11 @@ def get_bulletin_meteo(wid, cid=0):
     return MH.generer_resume_meteo(meteo, monde)
 
 # ===========================================================================
-# 19) COMBATS HEXAGONAUX — OPÉRATIONS À LA DEMANDE (NOUVEAU v2.17)
+# 19) COMBATS HEXAGONAUX (v2.17)
 # ===========================================================================
 def simuler_bataille(wid, region_att_id, region_def_id, cid=0, 
                      type_bataille=None, echelle="mixte"):
-    """
-    Simule une bataille entre deux régions.
-    """
+    """Simule une bataille entre deux régions."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return {"erreur": "Monde dynamique non disponible"}
@@ -2042,3 +2050,113 @@ def get_bulletin_batailles(wid, cid=0, max_batailles=10):
     if not monde:
         return ""
     return CB.generer_bulletin_batailles(monde, max_batailles=max_batailles)
+
+# ===========================================================================
+# 20) DONJONS HEXAGONAUX — OPÉRATIONS À LA DEMANDE (NOUVEAU v2.18)
+# ===========================================================================
+def generer_donjon(wid, x, y, difficulte="moyenne", type_donjon=None, cid=0):
+    """
+    Génère un donjon à une position donnée.
+    
+    PARAMÈTRES :
+      wid : ID du monde
+      x, y : position de la tuile DN/UD
+      difficulte : "facile", "moyenne", "élevée", "légendaire"
+      type_donjon : type spécifique (auto si None)
+      cid : ID du continent
+    
+    RETOURNE : dict donjon complet
+    """
+    W = load_world(wid, cid)
+    if not W or W.get("grid_tactique") is None:
+        return {"erreur": "Monde ou grille non disponible"}
+    
+    grid_tact = W["grid_tactique"]
+    if not (0 <= y < len(grid_tact) and 0 <= x < len(grid_tact[0])):
+        return {"erreur": "Position hors limites"}
+    
+    tile_hex, k, e = grid_tact[y][x]
+    biome = tile_hex.get("fam", "PL")
+    
+    # Vérifier que la tuile est un donjon ou underdark
+    if biome not in ("DN", "UD"):
+        return {"erreur": f"La tuile ({x}, {y}) n'est pas un donjon (biome: {biome})"}
+    
+    monde_dynamique = W.get("monde_dynamique")
+    if monde_dynamique is None:
+        monde_dynamique = get_monde_dynamique(wid, cid)
+    
+    # Déterminer la région
+    region_id = None
+    if monde_dynamique and W.get("pol_tactique"):
+        realm = W["pol_tactique"].get("realm", [])
+        if realm and 0 <= y < len(realm) and 0 <= x < len(realm[0]):
+            region_id = realm[y][x]
+    
+    # Générer le donjon
+    donjon = DJ.generer_donjon(
+        x=x, y=y, biome=biome, difficulte=difficulte,
+        seed=W["seed"] + x * 31 + y * 17,
+        type_donjon=type_donjon,
+        monde_dynamique=monde_dynamique,
+        region_id=region_id
+    )
+    
+    # Sauvegarder le donjon
+    donjons_dir = W["bundle"] / "donjons"
+    donjons_dir.mkdir(parents=True, exist_ok=True)
+    DJ.sauvegarder_donjon(donjon, donjons_dir / f"{donjon['id']}.json")
+    
+    return donjon
+
+def get_donjon(wid, donjon_id, cid=0):
+    """Récupère un donjon existant par son ID."""
+    W = load_world(wid, cid)
+    if not W:
+        return None
+    
+    donjons_dir = W["bundle"] / "donjons"
+    path = donjons_dir / f"{donjon_id}.json"
+    
+    return DJ.charger_donjon(path)
+
+def regenerer_monstres_donjon(wid, donjon_id, cid=0):
+    """Régénère les monstres d'un donjon existant."""
+    donjon = get_donjon(wid, donjon_id, cid)
+    if not donjon:
+        return None
+    
+    donjon = DJ.regenerer_monstres(donjon)
+    
+    # Sauvegarder
+    W = load_world(wid, cid)
+    if W:
+        donjons_dir = W["bundle"] / "donjons"
+        DJ.sauvegarder_donjon(donjon, donjons_dir / f"{donjon_id}.json")
+    
+    return donjon
+
+def lister_donjons(wid, cid=0):
+    """Liste tous les donjons générés pour un monde."""
+    W = load_world(wid, cid)
+    if not W:
+        return []
+    
+    donjons_dir = W["bundle"] / "donjons"
+    if not donjons_dir.exists():
+        return []
+    
+    donjons = []
+    for path in donjons_dir.glob("*.json"):
+        donjon = DJ.charger_donjon(path)
+        if donjon:
+            donjons.append({
+                "id": donjon.get("id"),
+                "theme": donjon.get("theme"),
+                "type": donjon.get("type"),
+                "difficulte": donjon.get("difficulte"),
+                "position": donjon.get("position"),
+                "nb_salles": donjon.get("nb_salles"),
+            })
+    
+    return donjons
