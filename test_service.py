@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.18
+TEST GLOBAL SERVICE v2.19
 ==========================
-Valide toutes les fonctions API de service.py v2.18, incluant :
+Valide toutes les fonctions API de service.py v2.19, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
   * L'équilibre systémique du monde dynamique
   * Les PNJ donneurs de quêtes et de rencontre
-  * [NOUVEAU v2.18] La génération et la gestion des Donjons Hexagonaux
-  * [NOUVEAU v2.18] La simulation et le suivi des Combats Hexagonaux
+  * La génération et la gestion des Donjons Hexagonaux (v2.18)
+  * La simulation et le suivi des Combats Hexagonaux (v2.17)
+  * [NOUVEAU v2.19] L'orchestration des Événements MJ (30 types, 6 catégories)
 
 Tests effectués :
   1. Création et chargement d'un monde
@@ -19,10 +20,11 @@ Tests effectués :
   6. Chronique textuelle
   7. Quêtes avec PNJ donneurs
   8. Voyage enrichi
-  9. [NOUVEAU v2.18] Donjons Hexagonaux (génération, liste, stats)
-  10. [NOUVEAU v2.18] Combats Hexagonaux (stats, historique)
-  11. Audit des modules
-  12. Test direct de _est_nom_par_defaut()
+  9. Donjons Hexagonaux (génération, liste, stats)
+  10. Combats Hexagonaux (stats, historique)
+  11. [NOUVEAU v2.19] Événements MJ (déclenchement, stats, chaînes, bulletin)
+  12. Audit des modules (16/16)
+  13. Test direct de _est_nom_par_defaut()
 """
 import sys
 import time
@@ -34,14 +36,14 @@ sys.path.insert(0, str(ROOT))
 from server import service as S
 
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.18 (COMPLET : Narration + PNJ + Donjons + Combats)")
+print("TEST GLOBAL SERVICE v2.19 (Narration + PNJ + Donjons + Combats + Événements MJ)")
 print("=" * 70)
 
 # ===========================================================================
 # 1. CRÉATION ET CHARGEMENT D'UN MONDE
 # ===========================================================================
 print("\n🔧 Étape 1 : Création d'un monde...")
-wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV218')
+wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV219')
 print(f"   ✅ World: {wid}, Seed: {seed}")
 print("   ⏳ Attente de la génération (20s)...")
 time.sleep(20)
@@ -179,11 +181,9 @@ if len(caps) >= 2:
         print(f"   ✅ Voyage validé")
 
 # ===========================================================================
-# 9. DONJONS HEXAGONAUX (NOUVEAU v2.18)
+# 9. DONJONS HEXAGONAUX (v2.18)
 # ===========================================================================
 print(f"\n🏰 Étape 10 : Donjons Hexagonaux...")
-# On tente de générer un donjon à une position fixe (5, 5)
-# Si la tuile n'est pas DN/UD, le service renvoie une erreur, ce qui est un comportement attendu.
 donjon_test = S.generer_donjon(wid, 5, 5, difficulte="moyenne", cid=0)
 
 if "erreur" in donjon_test:
@@ -193,43 +193,85 @@ else:
     print(f"   ✅ Donjon généré avec succès : {donjon_test.get('theme')}")
     print(f"      Salles : {donjon_test.get('nb_salles')}")
     
-    # Tester les statistiques du donjon
     import donjons_hex as DJ
     stats_donjon = DJ.get_statistiques_donjon(donjon_test)
     assert stats_donjon.get("nb_salles", 0) > 0, "Statistiques donjon invalides"
     print(f"   ✅ Statistiques donjon validées")
 
-# Tester le listing des donjons
 liste_donjons = S.lister_donjons(wid, cid=0)
 print(f"   ✅ Liste des donjons accessible ({len(liste_donjons)} donjon(s) trouvé(s))")
 
 # ===========================================================================
-# 10. COMBATS HEXAGONAUX (NOUVEAU v2.18)
+# 10. COMBATS HEXAGONAUX (v2.17)
 # ===========================================================================
 print(f"\n⚔️  Étape 11 : Combats Hexagonaux...")
-# Récupérer les statistiques de batailles (devrait être 0 ou plus selon la génération)
 stats_batailles = S.get_statistiques_batailles(wid, 0)
 print(f"   Batailles totales : {stats_batailles.get('total', 0)}")
 print(f"   Pertes totales : {stats_batailles.get('pertes_totales', 0)}")
 print(f"   ✅ Fonctions de combat accessibles et fonctionnelles")
 
 # ===========================================================================
-# 11. AUDIT DES MODULES
+# 11. ÉVÉNEMENTS MJ (NOUVEAU v2.19)
 # ===========================================================================
-print(f"\n🔍 Étape 12 : Audit des modules...")
+print(f"\n🎲 Étape 12 : Événements MJ (NOUVEAU v2.19)...")
+
+# Tester le déclenchement manuel pour chaque catégorie
+categories = ["crise", "opportunite", "mystere", "social", "naturel", "magique"]
+evenements_declenches = []
+
+for categorie in categories:
+    evt = S.declencher_evenement(wid, categorie, cid=0)
+    if "erreur" not in evt:
+        evenements_declenches.append(evt)
+        print(f"   {evt.get('icon', '?')} [{categorie}] {evt.get('description', '?')}")
+        print(f"      Région : {evt.get('region_nom', '?')}")
+    else:
+        print(f"   ❌ Erreur pour {categorie} : {evt.get('erreur')}")
+
+print(f"   ✅ {len(evenements_declenches)}/{len(categories)} événements déclenchés avec succès")
+
+# Vérifier que les événements sont bien enregistrés
+evenements = S.get_evenements(wid, 0)
+print(f"   📜 Total événements enregistrés : {len(evenements)}")
+
+# Tester les statistiques
+stats_evt = S.get_statistiques_evenements(wid, 0)
+print(f"   📊 Statistiques événements :")
+print(f"      Total : {stats_evt.get('total', 0)}")
+print(f"      Par catégorie : {stats_evt.get('par_categorie', {})}")
+print(f"      Chaînes actives : {stats_evt.get('chaines_actives', 0)}")
+
+# Tester les chaînes narratives
+chaines = S.get_chaines_actives(wid, 0)
+print(f"   🔗 Chaînes narratives actives : {len(chaines)}")
+if chaines:
+    for chaine in chaines[:2]:
+        print(f"      📖 {chaine.get('nom', '?')} : acte {chaine.get('actes_joues', 0)}/{chaine.get('actes_prevus', 0)}")
+
+# Tester le bulletin textuel
+bulletin = S.get_bulletin_evenements(wid, 0, max_evenements=5)
+assert len(bulletin) > 50, "Bulletin trop court"
+print(f"   📰 Bulletin généré : {len(bulletin)} caractères")
+print(f"   ✅ Événements MJ validés")
+
+# ===========================================================================
+# 12. AUDIT DES MODULES
+# ===========================================================================
+print(f"\n🔍 Étape 13 : Audit des modules...")
 audit = S.audit()
 print(f"   OK : {audit['ok']}")
-# Afficher les 10 premières lignes du rapport pour ne pas surcharger
 report_lines = audit['report'].split('\n')
-for line in report_lines[:10]:
+for line in report_lines[:12]:
     if line.strip():
         print(f"   {line}")
 assert audit['ok'], "Audit échoué"
+# Vérifier que l'audit mentionne bien 16 modules
+assert "16/16" in audit['report'], f"L'audit ne mentionne pas 16/16 modules : {audit['report']}"
 
 # ===========================================================================
-# 12. TEST DIRECT DE _est_nom_par_defaut()
+# 13. TEST DIRECT DE _est_nom_par_defaut()
 # ===========================================================================
-print(f"\n🧪 Étape 13 : Test direct de _est_nom_par_defaut()...")
+print(f"\n🧪 Étape 14 : Test direct de _est_nom_par_defaut()...")
 
 noms_par_defaut = [
     "Région 1", "Région 2", "Région 10", "Region 1", "Zone 1", 
@@ -258,7 +300,7 @@ assert nb_tests_reussis == nb_tests_total, "Certains tests de détection ont éc
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.18 RÉUSSI")
+print("✅ TEST GLOBAL v2.19 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -269,10 +311,11 @@ print(f"   PNJ donneurs : ✅")
 print(f"   Voyages enrichis : ✅")
 print(f"   Donjons Hexagonaux : ✅")
 print(f"   Combats Hexagonaux : ✅")
-print(f"   Audit (15/15 modules) : ✅")
+print(f"   Événements MJ : ✅ (NOUVEAU v2.19)")
+print(f"   Audit (16/16 modules) : ✅")
 print(f"   Détection noms par défaut : ✅")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.18 !")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19 !")
 print("=" * 70)
 
 sys.exit(0)
