@@ -64,6 +64,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [showBorders, setShowBorders] = useState(true);
   const [showWars, setShowWars] = useState(true);
   const [showLabels, setShowLabels] = useState(false);
+  const [loadingOverlays, setLoadingOverlays] = useState(false);
 
   // ===========================================================================
   // CALCULS GÉOMÉTRIQUES
@@ -84,7 +85,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const totalH = h * 0.75 * (grid.height - 1) + h;
 
   // ===========================================================================
-  // CHARGEMENT DES DONNÉES POLITIQUES ET DE GUERRE
+  // CHARGEMENT DES DONNÉES POLITIQUES ET DE GUERRE (TOUS NIVEAUX)
   // ===========================================================================
 
   useEffect(() => {
@@ -92,35 +93,37 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
     setRealm(null);
     setZonesGuerre(null);
     setRegionNames({});
+    setLoadingOverlays(true);
 
-    // Charger uniquement au niveau tactique (où les régions sont définies)
-    if (level === 'tactique') {
-      Promise.all([
-        getPolitique(worldId, 'tactique', continentId).catch(() => null),
-        getRegionsEnGuerre(worldId, continentId).catch(() => null),
-        getFichesHeraldique(worldId, continentId).catch(() => null),
-      ]).then(([politique, guerres, heraldique]) => {
-        // Carte des régions
-        if (politique?.realm) {
-          setRealm(politique.realm);
-        }
+    // FIX v2.19.2 : charger la politique à TOUS les niveaux (plus seulement tactique)
+    // Chaque niveau a son propre fichier pol_{level}.json exposé par le backend
+    Promise.all([
+      getPolitique(worldId, level, continentId).catch(() => null),
+      getRegionsEnGuerre(worldId, continentId).catch(() => null),
+      getFichesHeraldique(worldId, continentId).catch(() => null),
+    ]).then(([politique, guerres, heraldique]) => {
+      // Carte des régions (realm)
+      if (politique?.realm && politique.realm.length > 0) {
+        setRealm(politique.realm);
+      }
 
-        // Zones de guerre
-        if (guerres && Array.isArray(guerres)) {
-          setZonesGuerre(guerres);
-        }
+      // Zones de guerre
+      if (guerres && Array.isArray(guerres)) {
+        setZonesGuerre(guerres);
+      }
 
-        // Noms des régions (depuis l'héraldique)
-        if (heraldique) {
-          const names: Record<number, string> = {};
-          let idx = 0;
-          heraldique.royaumes?.forEach((f: any) => { names[idx++] = f.nom; });
-          heraldique.duches?.forEach((f: any) => { names[idx++] = f.nom; });
-          heraldique.baronnies?.forEach((f: any) => { names[idx++] = f.nom; });
-          setRegionNames(names);
-        }
-      });
-    }
+      // Noms des régions (depuis l'héraldique)
+      if (heraldique) {
+        const names: Record<number, string> = {};
+        let idx = 0;
+        heraldique.royaumes?.forEach((f: any) => { names[idx++] = f.nom; });
+        heraldique.duches?.forEach((f: any) => { names[idx++] = f.nom; });
+        heraldique.baronnies?.forEach((f: any) => { names[idx++] = f.nom; });
+        setRegionNames(names);
+      }
+    }).finally(() => {
+      setLoadingOverlays(false);
+    });
   }, [worldId, continentId, level]);
 
   // ===========================================================================
@@ -243,6 +246,15 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           ))}
         </div>
       </div>
+
+      {/* =================================================================== */}
+      {/* INDICATEUR DE CHARGEMENT DES OVERLAYS */}
+      {/* =================================================================== */}
+      {loadingOverlays && realm === null && (
+        <div className="absolute top-4 left-4 z-10 bg-slate-800/90 backdrop-blur rounded-lg px-3 py-2 border border-slate-700 shadow-lg text-xs text-slate-300">
+          Chargement des frontières...
+        </div>
+      )}
 
       {/* =================================================================== */}
       {/* SVG CANVAS */}
