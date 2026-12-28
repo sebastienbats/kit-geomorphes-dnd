@@ -1,5 +1,5 @@
 // ===========================================================================
-// API Client — Kit Géomorphes Web v2.19.2
+// API Client — Kit Géomorphes Web v2.19.3
 // ===========================================================================
 // Client HTTP centralisé pour communiquer avec le backend FastAPI.
 // Tous les endpoints REST sont exposés sous forme de fonctions asynchrones.
@@ -53,50 +53,85 @@ if (process.env.NODE_ENV === 'development') {
 // ===========================================================================
 // HELPERS — NORMALISATION BACKEND → FRONTEND
 // ===========================================================================
-// Le backend sérialise les grilles via GH.serialiser_grid_hex() qui peut
-// produire plusieurs formats selon la version :
-//   - { w, h, grid: [[ [tile, k, e], ... ], ...] }     (tuples)
-//   - { w, h, grid: [[ {tile:{...}, k, e}, ... ], ...] } (objets enveloppants)
-//   - { width, height, tiles: HexTile[][] }             (déjà normalisé)
+// Le backend sérialise les grilles via GH.serialiser_grid_hex() qui produit
+// le format réel suivant :
+//   [[id, rotation, [[biome, conn], ...]], ...]   ← tableau de tuples
+// où :
+//   - id       : string (ex: "H041")
+//   - rotation : number (0-5)
+//   - edges    : array de 6 [biome_code, connection_type]
+//
+// Le biome dominant est déduit en comptant les occurrences dans les 6 arêtes.
 // Ces helpers font la traduction et évitent les crashs "undefined .map".
 // ===========================================================================
 
 /**
+ * Extrait le biome dominant d'une liste d'edges [[biome, conn], ...].
+ * Retourne 'PL' par défaut si aucune arête valide.
+ */
+function extractDominantBiome(edges: any[]): string {
+  if (!Array.isArray(edges) || edges.length === 0) return 'PL';
+  const counts: Record<string, number> = {};
+  for (const edge of edges) {
+    if (Array.isArray(edge) && typeof edge[0] === 'string' && edge[0].length === 2) {
+      counts[edge[0]] = (counts[edge[0]] || 0) + 1;
+    }
+  }
+  const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  return sorted.length > 0 ? sorted[0][0] : 'PL';
+}
+
+/**
  * Extrait un HexTile d'une cellule quel que soit son format :
- *   - tuple [tile, k, e]
- *   - objet { tile: {...}, k, e }
- *   - objet plat { id, nom, fam, edges, rotation }
+ *   - [id, rotation, edges]                    ← FORMAT RÉEL DU BACKEND
+ *   - [tile_objet, k, e]
+ *   - { tile: {...}, k, e }
+ *   - { id, nom, fam, edges, rotation }
  */
 function extractTile(cell: any): any {
   if (cell == null) return null;
 
-  // A) Tableau (tuple sérialisé) : [tile, k, e]
-  if (Array.isArray(cell)) {
-    const inner = cell[0];
-    if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+  // A) Tableau : [id, rotation, edges] ← FORMAT RÉEL DU BACKEND
+  if (Array.isArray(cell) && cell.length >= 3) {
+    const [first, second, third] = cell;
+
+    // Cas 1 : [id_string, rotation_number, edges_array]
+    if (typeof first === 'string' && typeof second === 'number' && Array.isArray(third)) {
+      const fam = extractDominantBiome(third);
       return {
-        id: inner.id ?? '',
-        nom: inner.nom ?? inner.name ?? 'Inconnu',
-        fam: inner.fam ?? inner.biome ?? 'PL',
-        edges: Array.isArray(inner.edges) ? inner.edges : [],
-        rotation: typeof cell[1] === 'number' ? cell[1] : (inner.rotation ?? 0),
+        id: first,
+        nom: first,
+        fam,
+        edges: third,
+        rotation: second,
       };
     }
-    // Sous-forme : [ [id,nom,fam,edges], k, e ] (positionnel)
-    if (Array.isArray(inner) && inner.length >= 3) {
+
+    // Cas 2 : [tile_objet, k, e]
+    if (first && typeof first === 'object' && !Array.isArray(first)) {
       return {
-        id: inner[0] ?? '',
-        nom: inner[1] ?? 'Inconnu',
-        fam: inner[2] ?? 'PL',
-        edges: inner[3] ?? [],
-        rotation: cell[1] ?? 0,
+        id: first.id ?? '',
+        nom: first.nom ?? first.name ?? 'Inconnu',
+        fam: first.fam ?? first.biome ?? 'PL',
+        edges: Array.isArray(first.edges) ? first.edges : [],
+        rotation: typeof second === 'number' ? second : (first.rotation ?? 0),
       };
     }
-    return null;
+
+    // Cas 3 : [[id, nom, fam, edges], k, e] (positionnel)
+    if (Array.isArray(first) && first.length >= 3) {
+      return {
+        id: first[0] ?? '',
+        nom: first[1] ?? 'Inconnu',
+        fam: first[2] ?? 'PL',
+        edges: first[3] ?? [],
+        rotation: second ?? 0,
+      };
+    }
   }
 
   // B) Objet enveloppant la tuile sous une clé
-  if (typeof cell === 'object') {
+  if (typeof cell === 'object' && !Array.isArray(cell)) {
     const wrapped = cell.tile ?? cell.t ?? cell.hex ?? cell.cell;
     if (wrapped && typeof wrapped === 'object') {
       return {
@@ -118,6 +153,7 @@ function extractTile(cell: any): any {
       };
     }
   }
+
   return null;
 }
 
@@ -231,9 +267,9 @@ export const getJobStatus = async (jid: string): Promise<JobStatus> =>
 
 /**
  * Récupère une carte hexagonale à un niveau donné.
- * FIX v2.19.2 :
+ * FIX v2.19.3 :
  *   1. utilise l'endpoint multi-continents (respecte cid + gzip backend)
- *   2. normalise le format backend (tuples/objets w/h/grid) → frontend (width/height/tiles)
+ *   2. normalise le format backend [id, rotation, edges] → frontend HexTile
  */
 export const getHexGrid = async (
   wid: string,
