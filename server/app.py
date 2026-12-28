@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — v2.19.1 (FIX POLITIQUE + GZIP)
-==================================================================
+API FastAPI du Kit Géomorphes Web — v2.19.2 (FIX TUILE + POLITIQUE + GZIP)
+==========================================================================
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
@@ -11,6 +11,7 @@ API FastAPI du Kit Géomorphes Web — v2.19.1 (FIX POLITIQUE + GZIP)
 - Rétrocompatibilité totale avec les mondes monolithiques (v1.x)
 - Gestion transparente des fichiers JSON compressés (.json.gz)
 - Exposition des fichiers de politique (pol_*.json) pour les frontières
+- Endpoint /tuile/{x}/{y} pour les infos détaillées d'une tuile
 
 CORRECTIFS :
   v1.1  : "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
@@ -27,11 +28,11 @@ CORRECTIFS :
   v2.17 : Intégration donjons hexagonaux (donjons_hex.py)
   v2.18 : Intégration événements MJ (evenements_hex.py)
   v2.19 : Fix lecture gzip pour les grilles hex et données brutes
-  v2.19.1 (NOUVEAU) : Exposition des fichiers de politique
-          * Ajout de pol_continent, pol_royaume, pol_duche, pol_tactique
-            à la liste blanche des endpoints data
-          * Ajout de monde_hex pour le fallback realm tactique
-          * Permet l'affichage des frontières à TOUTES les échelles
+  v2.19.1 : Exposition des fichiers de politique (pol_*.json)
+  v2.19.2 (NOUVEAU) : Endpoint /tuile/{x}/{y}
+          * Ajout de GET /api/worlds/{wid}/tuile/{x}/{y}
+          * Retourne id, nom, biome dominant, edges, rotation, x, y
+          * Gère le format backend [id, rotation, edges]
 """
 import gzip  # NOUVEAU v2.19 : pour lire les fichiers .json.gz
 import json as _json
@@ -52,7 +53,7 @@ ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(
     title="Kit Géomorphes D&D — API",
     description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
-    version="2.19.1",
+    version="2.19.2",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -141,11 +142,14 @@ def root():
     """Page d'accueil de l'API."""
     return {
         "name": "Kit Géomorphes Web API",
-        "version": "2.19.1",
+        "version": "2.19.2",
         "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
         "endpoints": {
             "mondes": ["GET /api/worlds", "POST /api/worlds", "GET /api/worlds/{wid}"],
-            "grilles": ["GET /api/worlds/{wid}/hexmap/{level}", "GET /api/worlds/{wid}/tuile/{x}/{y}"],
+            "grilles": [
+                "GET /api/worlds/{wid}/hexmap/{level}",
+                "GET /api/worlds/{wid}/tuile/{x}/{y}",  # NOUVEAU v2.19.2
+            ],
             "dynamique": ["GET /api/worlds/{wid}/dynamique", "GET /api/worlds/{wid}/dynamique/regions_guerre"],
             "chroniques": ["GET /api/worlds/{wid}/chronique", "GET /api/worlds/{wid}/chronique/texte"],
             "cours_royales": ["GET /api/worlds/{wid}/cours", "GET /api/worlds/{wid}/cours/{niveau}/{nom}"],
@@ -176,7 +180,7 @@ def root():
                 "GET /api/worlds/{wid}/evenements/chaines/{id}",
                 "GET /api/worlds/{wid}/evenements/bulletin"
             ],
-            "politique": [  # NOUVEAU v2.19.1
+            "politique": [
                 "GET /api/worlds/{wid}/continent/{cid}/data/pol_{level}"
             ],
         },
@@ -941,6 +945,59 @@ def gif(wid: str):
 # ===========================================================================
 # ENDPOINTS : INTÉRIEURS, TABLES LOCALES, VOYAGES (rétrocompatibilité cid=0)
 # ===========================================================================
+
+# NOUVEAU v2.19.2 : endpoint /tuile/{x}/{y} pour les infos d'une tuile
+@app.get("/api/worlds/{wid}/tuile/{x}/{y}")
+def tuile_info(wid: str, x: int, y: int, cid: int = 0):
+    """
+    Récupère les infos d'une tuile spécifique (id, nom, biome, edges, rotation).
+    NOUVEAU v2.19.2 : résout les 404 du frontend lors du survol des tuiles.
+    """
+    W = S.load_world(wid, cid)
+    if not W:
+        raise HTTPException(404, "monde absent")
+    
+    grid = W.get("grid_tactique") or W.get("grid")
+    if not grid:
+        raise HTTPException(404, "grille non disponible")
+    
+    h = len(grid)
+    w = len(grid[0]) if h > 0 else 0
+    if not (0 <= x < w and 0 <= y < h):
+        raise HTTPException(400, f"coordonnées hors limites : grille {w}x{h}, reçu ({x},{y})")
+    
+    cell = grid[y][x]
+    
+    # Format backend : [id, rotation, edges]
+    if isinstance(cell, (list, tuple)) and len(cell) >= 3:
+        tile_id, rotation, edges = cell[0], cell[1], cell[2]
+        
+        # Extraire le biome dominant depuis les 6 arêtes
+        biome_counts: Dict[str, int] = {}
+        if isinstance(edges, list):
+            for edge in edges:
+                if isinstance(edge, (list, tuple)) and len(edge) >= 1 and isinstance(edge[0], str):
+                    b = edge[0]
+                    biome_counts[b] = biome_counts.get(b, 0) + 1
+        
+        dominant_biome = max(biome_counts, key=biome_counts.get) if biome_counts else "PL"
+        
+        return {
+            "id": tile_id,
+            "nom": tile_id,
+            "fam": dominant_biome,
+            "edges": edges,
+            "rotation": rotation,
+            "x": x,
+            "y": y,
+        }
+    
+    # Fallback si format objet
+    if isinstance(cell, dict):
+        return {**cell, "x": x, "y": y}
+    
+    raise HTTPException(500, f"format de cellule inconnu : {type(cell)}")
+
 @app.get("/api/worlds/{wid}/interieur/{x}/{y}")
 def interieur(wid: str, x: int, y: int, sat: float = 1.0):
     W = S.load_world(wid, 0)
