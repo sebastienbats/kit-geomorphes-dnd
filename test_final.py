@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST FINAL D'INTÉGRATION — Kit Géomorphes Web v2.17
+TEST FINAL D'INTÉGRATION — Kit Géomorphes Web v2.19
 =====================================================
 Valide l'intégration complète de tous les composants :
-  1. Modules hexagonaux (15 modules)
+  1. Modules hexagonaux (16 modules)
   2. API REST complète (endpoints clés)
   3. PNJ donneurs et de rencontre
   4. Chroniques narratives (4 styles)
   5. Équilibre dynamique (moral, tension, guerres)
   6. Donjons procéduraux (génération, stats, régénération)
-  7. Cohérence globale du système (lazy loading, noms fantasy)
+  7. Combats hexagonaux (stats, historique)
+  8. [NOUVEAU v2.19] Événements MJ (déclenchement, stats, chaînes, bulletin)
+  9. Cohérence globale du système (lazy loading, noms fantasy)
 
 Usage:
   python test_final.py
@@ -75,6 +77,7 @@ modules_hex = [
     ("meteo_hex", "MH"),
     ("combats_hex", "CB"),
     ("donjons_hex", "DJ"),
+    ("evenements_hex", "EH"),       # NOUVEAU v2.19
     ("server.service", "S"),
 ]
 
@@ -95,7 +98,9 @@ if "S" in modules_importes:
         "get_cours_royales", "get_quetes", "get_chronique_textuelle",
         "voyage_enrichi", "get_pnj_rencontre", "get_fiches_heraldique",
         "audit", "_est_nom_par_defaut", "get_monde_dynamique",
-        "generer_donjon", "get_donjon", "regenerer_monstres_donjon", "lister_donjons"
+        "generer_donjon", "get_donjon", "regenerer_monstres_donjon", "lister_donjons",
+        "declencher_evenement", "get_evenements", "get_statistiques_evenements", # NOUVEAU v2.19
+        "get_chaines_actives", "get_chaine_evenements", "get_bulletin_evenements"  # NOUVEAU v2.19
     ]
     for func in fonctions_service:
         test(f"Fonction S.{func}()", hasattr(S, func))
@@ -331,17 +336,14 @@ if W and W.get("pol_tactique"):
                     test("PNJ de rencontre présent", True, "Aucun PNJ humain dans ce voyage spécifique (rencontres non-humaines)")
 
 # ===========================================================================
-# 9. DONJONS HEXAGONAUX (NOUVEAU v2.17)
+# 9. DONJONS HEXAGONAUX (v2.18)
 # ===========================================================================
 section("9. VALIDATION DES DONJONS HEXAGONAUX")
 
 if W and W.get("grid_tactique"):
     import donjons_hex as DJ
     
-    # Position par défaut pour le test (peut être ajustée selon la grille)
     test_x, test_y = 5, 5
-    
-    # Générer un donjon
     donjon = S.generer_donjon(wid, test_x, test_y, difficulte="moyenne", cid=0)
     
     if "erreur" not in donjon:
@@ -350,25 +352,67 @@ if W and W.get("grid_tactique"):
         test("Donjon a un thème", bool(donjon.get("theme")))
         test("Donjon a des salles", len(donjon.get("salles", [])) > 0)
         
-        # Tester les statistiques
         stats_donjon = DJ.get_statistiques_donjon(donjon)
         test("Statistiques donjon valides", stats_donjon.get("nb_salles", 0) > 0)
         
-        # Tester la régénération des monstres
         donjon_regen = S.regenerer_monstres_donjon(wid, donjon["id"], cid=0)
         test("Régénération des monstres réussie", donjon_regen is not None)
         
-        # Tester le listing des donjons
         liste_donjons = S.lister_donjons(wid, cid=0)
         test("Liste des donjons accessible", len(liste_donjons) > 0)
     else:
-        # Si la tuile n'est pas DN/UD, c'est un comportement attendu, on le note
         test("Génération de donjon (tuile DN/UD requise)", "erreur" in donjon, donjon.get("erreur"))
 
 # ===========================================================================
-# 10. AUDIT DU SYSTÈME
+# 10. COMBATS HEXAGONAUX (v2.17)
 # ===========================================================================
-section("10. AUDIT DU SYSTÈME")
+section("10. VALIDATION DES COMBATS HEXAGONAUX")
+
+if W:
+    stats_batailles = S.get_statistiques_batailles(wid, 0)
+    test("Statistiques de batailles accessibles", 'total' in stats_batailles)
+    print(f"   ℹ️  Batailles totales : {stats_batailles.get('total', 0)}")
+    print(f"   ℹ️  Pertes totales : {stats_batailles.get('pertes_totales', 0)}")
+
+# ===========================================================================
+# 11. ÉVÉNEMENTS MJ (NOUVEAU v2.19)
+# ===========================================================================
+section("11. VALIDATION DES ÉVÉNEMENTS MJ (NOUVEAU v2.19)")
+
+if W:
+    categories = ["crise", "opportunite", "mystere", "social", "naturel", "magique"]
+    evenements_declenches = []
+    
+    for categorie in categories:
+        evt = S.declencher_evenement(wid, categorie, cid=0)
+        if "erreur" not in evt:
+            evenements_declenches.append(evt)
+            print(f"   {evt.get('icon', '?')} [{categorie}] {evt.get('description', '?')}")
+        else:
+            print(f"   ❌ Erreur pour {categorie} : {evt.get('erreur')}")
+            
+    test(f"Événements MJ déclenchés", len(evenements_declenches) == len(categories))
+    
+    # Vérifier l'enregistrement
+    evenements = S.get_evenements(wid, 0)
+    test("Événements enregistrés dans le monde", len(evenements) > 0)
+    
+    # Vérifier les statistiques
+    stats_evt = S.get_statistiques_evenements(wid, 0)
+    test("Statistiques événements accessibles", 'total' in stats_evt)
+    
+    # Vérifier les chaînes narratives
+    chaines = S.get_chaines_actives(wid, 0)
+    test("Chaînes narratives accessibles", isinstance(chaines, list))
+    
+    # Vérifier le bulletin
+    bulletin = S.get_bulletin_evenements(wid, 0, max_evenements=5)
+    test("Bulletin événements généré", len(bulletin) > 50)
+
+# ===========================================================================
+# 12. AUDIT DU SYSTÈME
+# ===========================================================================
+section("12. AUDIT DU SYSTÈME")
 
 if "S" in modules_importes:
     audit = S.audit()
@@ -376,59 +420,53 @@ if "S" in modules_importes:
     test("Audit réussi", audit.get("ok", False))
     test("Rapport d'audit présent", bool(audit.get("report")))
     
+    # Vérifier que l'audit mentionne bien 16 modules
     if audit.get("report"):
+        test("Audit mentionne 16/16 modules", "16/16" in audit["report"])
         print("\n  Rapport d'audit:")
         for line in audit["report"].split("\n")[:15]:
             if line.strip():
                 print(f"    {line}")
+    assert audit['ok'], "Audit échoué"
 
 # ===========================================================================
-# 11. TEST DE LA FONCTION _est_nom_par_defaut()
+# 13. TEST DE LA FONCTION _est_nom_par_defaut()
 # ===========================================================================
-section("11. TEST DE DÉTECTION DES NOMS PAR DÉFAUT")
+section("13. TEST DE DÉTECTION DES NOMS PAR DÉFAUT")
 
 if "S" in modules_importes:
-    # Noms qui DOIVENT être détectés
     noms_par_defaut = [
-        "Région 1", "Région 2", "Région 10",
-        "Region 1", "Zone 1", "Secteur 1",
-        "Territoire 1", "Hex 1", "Cellule 1", "Tuile 1"
+        "Région 1", "Région 2", "Région 10", "Region 1", "Zone 1", 
+        "Secteur 1", "Territoire 1", "Hex 1", "Cellule 1", "Tuile 1"
     ]
-    
-    # Noms qui NE DOIVENT PAS être détectés
     noms_fantasy = [
-        "Cendrelune", "Nordchamp", "Valbois", "Zéphir",
-        "la Rivière d'Argent", "les Champs d'Or",
-        "Château-Gué", "Mont-Saint", "Nordheim", "Skyoria"
+        "Cendrelune", "Nordchamp", "Valbois", "Zéphir", "la Rivière d'Argent", 
+        "les Champs d'Or", "Château-Gué", "Mont-Saint", "Nordheim", "Skyoria"
     ]
     
-    nb_tests_detection = 0
     nb_tests_reussis = 0
+    nb_tests_total = len(noms_par_defaut) + len(noms_fantasy)
     
     for nom in noms_par_defaut:
-        nb_tests_detection += 1
         if S._est_nom_par_defaut(nom):
             nb_tests_reussis += 1
     
     for nom in noms_fantasy:
-        nb_tests_detection += 1
         if not S._est_nom_par_defaut(nom):
             nb_tests_reussis += 1
     
     test("Détection noms par défaut", 
-         nb_tests_reussis == nb_tests_detection,
-         f"{nb_tests_reussis}/{nb_tests_detection} tests réussis")
+         nb_tests_reussis == nb_tests_total,
+         f"{nb_tests_reussis}/{nb_tests_total} tests réussis")
 
 # ===========================================================================
-# 12. TEST OPTIONNEL DE L'API REST
+# 14. TEST OPTIONNEL DE L'API REST
 # ===========================================================================
 if "--api" in sys.argv:
-    section("12. TEST DE L'API REST (FastAPI)")
+    section("14. TEST DE L'API REST (FastAPI)")
     
     try:
         import httpx
-        
-        # Démarrer le serveur en arrière-plan
         import subprocess
         
         print("  ⏳ Démarrage du serveur API...")
@@ -437,52 +475,23 @@ if "--api" in sys.argv:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE
         )
-        
-        # Attendre que le serveur démarre
         time.sleep(3)
         
         try:
-            # Tester les endpoints
             base_url = "http://127.0.0.1:8001"
             
-            # GET /api/worlds
-            response = httpx.get(f"{base_url}/api/worlds")
-            test("GET /api/worlds", response.status_code == 200)
-            
-            # GET /api/worlds/{wid}
-            response = httpx.get(f"{base_url}/api/worlds/{wid}")
-            test("GET /api/worlds/{wid}", response.status_code == 200)
-            
-            # GET /api/worlds/{wid}/dynamique
-            response = httpx.get(f"{base_url}/api/worlds/{wid}/dynamique")
-            test("GET /api/worlds/{wid}/dynamique", response.status_code == 200)
-            
-            # GET /api/worlds/{wid}/cours
-            response = httpx.get(f"{base_url}/api/worlds/{wid}/cours")
-            test("GET /api/worlds/{wid}/cours", response.status_code == 200)
-            
-            # GET /api/worlds/{wid}/quetes
-            response = httpx.get(f"{base_url}/api/worlds/{wid}/quetes")
-            test("GET /api/worlds/{wid}/quetes", response.status_code == 200)
-            
-            # GET /api/worlds/{wid}/chronique/texte
-            response = httpx.get(f"{base_url}/api/worlds/{wid}/chronique/texte")
-            test("GET /api/worlds/{wid}/chronique/texte", response.status_code == 200)
-            
-            # GET /api/worlds/{wid}/heraldique
-            response = httpx.get(f"{base_url}/api/worlds/{wid}/heraldique")
-            test("GET /api/worlds/{wid}/heraldique", response.status_code == 200)
-            
-            # GET /api/worlds/{wid}/donjons
-            response = httpx.get(f"{base_url}/api/worlds/{wid}/donjons")
-            test("GET /api/worlds/{wid}/donjons", response.status_code == 200)
-            
-            # GET /api/audit
-            response = httpx.get(f"{base_url}/api/audit")
-            test("GET /api/audit", response.status_code == 200)
+            test("GET /api/worlds", httpx.get(f"{base_url}/api/worlds").status_code == 200)
+            test("GET /api/worlds/{wid}", httpx.get(f"{base_url}/api/worlds/{wid}").status_code == 200)
+            test("GET /api/worlds/{wid}/dynamique", httpx.get(f"{base_url}/api/worlds/{wid}/dynamique").status_code == 200)
+            test("GET /api/worlds/{wid}/cours", httpx.get(f"{base_url}/api/worlds/{wid}/cours").status_code == 200)
+            test("GET /api/worlds/{wid}/quetes", httpx.get(f"{base_url}/api/worlds/{wid}/quetes").status_code == 200)
+            test("GET /api/worlds/{wid}/chronique/texte", httpx.get(f"{base_url}/api/worlds/{wid}/chronique/texte").status_code == 200)
+            test("GET /api/worlds/{wid}/heraldique", httpx.get(f"{base_url}/api/worlds/{wid}/heraldique").status_code == 200)
+            test("GET /api/worlds/{wid}/donjons", httpx.get(f"{base_url}/api/worlds/{wid}/donjons").status_code == 200)
+            test("GET /api/worlds/{wid}/evenements", httpx.get(f"{base_url}/api/worlds/{wid}/evenements").status_code == 200) # NOUVEAU v2.19
+            test("GET /api/audit", httpx.get(f"{base_url}/api/audit").status_code == 200)
             
         finally:
-            # Arrêter le serveur
             server_process.terminate()
             server_process.wait(timeout=5)
             print("  ✅ Serveur API arrêté")
