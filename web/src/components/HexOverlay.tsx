@@ -30,6 +30,34 @@ export interface HexOverlayProps {
 }
 
 // ===========================================================================
+// GÉOMÉTRIE HEXAGONALE (pointy-top, même convention que HexMap)
+// ===========================================================================
+
+/**
+ * Calcule les 6 sommets d'un hexagone pointy-top.
+ * Convention identique à HexMap.tsx : angle de départ -π/6.
+ */
+function hexVerts(cx: number, cy: number, size: number): { x: number; y: number }[] {
+  return Array.from({ length: 6 }, (_, i) => {
+    const a = (Math.PI / 3) * i - Math.PI / 6;
+    return { x: cx + size * Math.cos(a), y: cy + size * Math.sin(a) };
+  });
+}
+
+/**
+ * Voisins d'une cellule (offset pair-récolonne, pointy-top).
+ * Même convention que HexMap.tsx.
+ */
+const NEIGHBORS = (y: number) => [
+  { dx: 1, dy: 0 },
+  { dx: -1, dy: 0 },
+  { dx: 0, dy: 1 },
+  { dx: 0, dy: -1 },
+  { dx: 1, dy: y % 2 === 0 ? -1 : 1 },
+  { dx: -1, dy: y % 2 === 0 ? -1 : 1 },
+];
+
+// ===========================================================================
 // COMPOSANT PRINCIPAL
 // ===========================================================================
 export function HexOverlay({
@@ -42,13 +70,22 @@ export function HexOverlay({
   regionNames = {},
 }: HexOverlayProps) {
   // Mémoïsation pour éviter les recalculs inutiles
-  const borders = useMemo(() => computeBorders(grid, realm, hexToPixel), [grid, realm, hexToPixel]);
-  const warZones = useMemo(() => computeWarZones(grid, realm, zonesGuerre, hexToPixel, hexSize), [grid, realm, zonesGuerre, hexToPixel, hexSize]);
-  const regionLabels = useMemo(() => computeRegionLabels(grid, realm, hexToPixel, regionNames), [grid, realm, hexToPixel, regionNames]);
+  const borders = useMemo(
+    () => computeBorders(grid, realm, hexToPixel, hexSize),
+    [grid, realm, hexToPixel, hexSize]
+  );
+  const warZones = useMemo(
+    () => computeWarZones(grid, realm, zonesGuerre, hexToPixel, hexSize),
+    [grid, realm, zonesGuerre, hexToPixel, hexSize]
+  );
+  const regionLabels = useMemo(
+    () => computeRegionLabels(grid, realm, hexToPixel, regionNames),
+    [grid, realm, hexToPixel, regionNames]
+  );
 
   return (
     <g className="hex-overlay" pointerEvents="none">
-      {/* Bordures politiques */}
+      {/* Bordures politiques (sur les arêtes partagées) */}
       {borders}
       
       {/* Zones de guerre */}
@@ -61,65 +98,85 @@ export function HexOverlay({
 }
 
 // ===========================================================================
-// CALCUL DES FRONTIÈRES POLITIQUES
+// CALCUL DES FRONTIÈRES POLITIQUES (FIX : arêtes partagées)
 // ===========================================================================
+/**
+ * Dessine les frontières politiques en suivant les ARÊTES PARTAGÉES
+ * entre hexagones de régions différentes (au lieu de relier les centres).
+ * 
+ * Algorithme :
+ * 1. Pour chaque paire de cellules adjacentes de régions différentes
+ * 2. Calculer les 6 sommets de chaque hexagone
+ * 3. Trouver les 2 sommets communs (distance < 1.5px)
+ * 4. Dessiner une ligne entre ces 2 sommets = l'arête partagée
+ */
 function computeBorders(
   grid: HexGrid,
   realm?: number[][],
-  hexToPixel?: (x: number, y: number) => { x: number; y: number }
+  hexToPixel?: (x: number, y: number) => { x: number; y: number },
+  hexSize?: number
 ) {
-  if (!realm || !hexToPixel) return null;
+  if (!realm || !hexToPixel || !hexSize) return null;
 
-  const borders: JSX.Element[] = [];
+  const lines: JSX.Element[] = [];
   const drawn = new Set<string>();
 
   for (let y = 0; y < grid.height; y++) {
     for (let x = 0; x < grid.width; x++) {
-      const currentRegion = realm[y]?.[x];
-      if (currentRegion === undefined || currentRegion === -1) continue;
+      const rA = realm[y]?.[x];
+      if (rA === undefined || rA === -1) continue;
 
-      const { x: px, y: py } = hexToPixel(x, y);
+      const cA = hexToPixel(x, y);
+      const vertsA = hexVerts(cA.x, cA.y, hexSize);
 
-      // Voisins à tester (uniquement droite, bas, bas-droite pour éviter les doublons)
-      const neighbors = [
-        { dx: 1, dy: 0 },
-        { dx: 0, dy: 1 },
-        { dx: 1, dy: y % 2 === 0 ? -1 : 1 },
-      ];
-
-      for (const { dx, dy } of neighbors) {
+      for (const { dx, dy } of NEIGHBORS(y)) {
         const nx = x + dx;
         const ny = y + dy;
         if (nx < 0 || nx >= grid.width || ny < 0 || ny >= grid.height) continue;
 
-        const neighborRegion = realm[ny]?.[nx];
-        if (neighborRegion === undefined || neighborRegion === -1) continue;
-        if (neighborRegion === currentRegion) continue;
+        const rB = realm[ny]?.[nx];
+        if (rB === undefined || rB === -1 || rB === rA) continue;
 
-        // Clé unique pour éviter les doublons
-        const key = `${Math.min(x, nx)}-${Math.min(y, ny)}-${Math.max(x, nx)}-${Math.max(y, ny)}`;
+        // Clé canonique pour ne dessiner chaque arête qu'une fois
+        const key = x < nx || (x === nx && y < ny)
+          ? `${x}-${y}-${nx}-${ny}`
+          : `${nx}-${ny}-${x}-${y}`;
         if (drawn.has(key)) continue;
         drawn.add(key);
 
-        const { x: npx, y: npy } = hexToPixel(nx, ny);
-        borders.push(
+        // Trouver les 2 sommets communs entre A et B = l'arête partagée
+        const cB = hexToPixel(nx, ny);
+        const vertsB = hexVerts(cB.x, cB.y, hexSize);
+        const common: { x: number; y: number }[] = [];
+        
+        for (const va of vertsA) {
+          for (const vb of vertsB) {
+            if (Math.hypot(va.x - vb.x, va.y - vb.y) < 1.5) {
+              common.push(va);
+              break;
+            }
+          }
+        }
+        
+        if (common.length < 2) continue;
+
+        lines.push(
           <line
             key={`border-${key}`}
-            x1={px}
-            y1={py}
-            x2={npx}
-            y2={npy}
+            x1={common[0].x}
+            y1={common[0].y}
+            x2={common[1].x}
+            y2={common[1].y}
             stroke="#FFD700"
-            strokeWidth={1.5}
-            strokeDasharray="4,4"
-            opacity={0.5}
+            strokeWidth={2}
+            opacity={0.7}
           />
         );
       }
     }
   }
 
-  return borders.length > 0 ? <g className="borders">{borders}</g> : null;
+  return lines.length > 0 ? <g className="borders">{lines}</g> : null;
 }
 
 // ===========================================================================
@@ -218,16 +275,16 @@ function computeRegionLabels(
       drawn.add(regionId);
 
       const { x: px, y: py } = hexToPixel(x, y);
-      const name = regionNames[regionId] || `Région ${regionId}`;
+      const name = regionNames?.[regionId] || `Région ${regionId}`;
 
       labels.push(
         <g key={`label-${regionId}`} className="region-label">
           <rect
-            x={px - 30}
-            y={py - 10}
-            width={60}
-            height={20}
-            fill="rgba(15, 23, 42, 0.8)"
+            x={px - 34}
+            y={py - 9}
+            width={68}
+            height={18}
+            fill="rgba(15, 23, 42, 0.85)"
             rx={4}
           />
           <text
@@ -239,7 +296,7 @@ function computeRegionLabels(
             fontWeight="bold"
             className="pointer-events-none select-none"
           >
-            {name.length > 12 ? name.slice(0, 12) + '…' : name}
+            {name.length > 14 ? name.slice(0, 14) + '…' : name}
           </text>
         </g>
       );
@@ -248,29 +305,3 @@ function computeRegionLabels(
 
   return labels.length > 0 ? <g>{labels}</g> : null;
 }
-
-// ===========================================================================
-// STYLES CSS (à ajouter dans globals.css)
-// ===========================================================================
-/*
-.hex-overlay {
-  pointer-events: none;
-}
-
-.war-zone {
-  animation: pulse-war 2s ease-in-out infinite;
-}
-
-@keyframes pulse-war {
-  0%, 100% { opacity: 0.7; }
-  50% { opacity: 1; }
-}
-
-.war-icon {
-  filter: drop-shadow(0 0 4px rgba(255, 0, 0, 0.8));
-}
-
-.region-label text {
-  text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.8);
-}
-*/
