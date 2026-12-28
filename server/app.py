@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — v2.19 (FIX GZIP INTÉGRÉ)
+API FastAPI du Kit Géomorphes Web — v2.19.1 (FIX POLITIQUE + GZIP)
 ==================================================================
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
@@ -10,6 +10,7 @@ API FastAPI du Kit Géomorphes Web — v2.19 (FIX GZIP INTÉGRÉ)
 - Support des tailles individuelles par continent (continents_sizes)
 - Rétrocompatibilité totale avec les mondes monolithiques (v1.x)
 - Gestion transparente des fichiers JSON compressés (.json.gz)
+- Exposition des fichiers de politique (pol_*.json) pour les frontières
 
 CORRECTIFS :
   v1.1  : "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
@@ -25,10 +26,12 @@ CORRECTIFS :
   v2.16 : Intégration combats hexagonaux (combats_hex.py)
   v2.17 : Intégration donjons hexagonaux (donjons_hex.py)
   v2.18 : Intégration événements MJ (evenements_hex.py)
-  v2.19 (NOUVEAU) : Fix lecture gzip pour les grilles hex et données brutes
-          * Ajout du helper load_json_any() gérant .json et .json.gz
-          * Correction des endpoints hex_continent, hex_map, continent_data, data
-          * Support multi-continents fonctionnel avec compression
+  v2.19 : Fix lecture gzip pour les grilles hex et données brutes
+  v2.19.1 (NOUVEAU) : Exposition des fichiers de politique
+          * Ajout de pol_continent, pol_royaume, pol_duche, pol_tactique
+            à la liste blanche des endpoints data
+          * Ajout de monde_hex pour le fallback realm tactique
+          * Permet l'affichage des frontières à TOUTES les échelles
 """
 import gzip  # NOUVEAU v2.19 : pour lire les fichiers .json.gz
 import json as _json
@@ -49,7 +52,7 @@ ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(
     title="Kit Géomorphes D&D — API",
     description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
-    version="2.19",
+    version="2.19.1",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -138,7 +141,7 @@ def root():
     """Page d'accueil de l'API."""
     return {
         "name": "Kit Géomorphes Web API",
-        "version": "2.19",
+        "version": "2.19.1",
         "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
         "endpoints": {
             "mondes": ["GET /api/worlds", "POST /api/worlds", "GET /api/worlds/{wid}"],
@@ -172,6 +175,9 @@ def root():
                 "GET /api/worlds/{wid}/evenements/chaines",
                 "GET /api/worlds/{wid}/evenements/chaines/{id}",
                 "GET /api/worlds/{wid}/evenements/bulletin"
+            ],
+            "politique": [  # NOUVEAU v2.19.1
+                "GET /api/worlds/{wid}/continent/{cid}/data/pol_{level}"
             ],
         },
     }
@@ -376,15 +382,17 @@ def duche_png(wid: str, cid: int, rid: int):
     return FileResponse(p, media_type="image/png")
 
 # ===========================================================================
-# ENDPOINTS : DONNÉES BRUTES PAR CONTINENT (FIX v2.19 : gestion gzip)
+# ENDPOINTS : DONNÉES BRUTES PAR CONTINENT (FIX v2.19.1 : politique ajoutée)
 # ===========================================================================
 @app.get("/api/worlds/{wid}/continent/{cid}/data/{key}")
 def continent_data(wid: str, cid: int, key: str):
     """Données JSON brutes d'un continent (gère .json et .json.gz)."""
     allowed = {
         "meta", "grid", "grid_continent", "grid_royaume", "grid_duche", "grid_tactique",
-        "monde", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
+        "monde", "monde_hex", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
         "bords", "monde_dynamique", "cours_royales", "meteo", "batailles", "donjons", "evenements",
+        # NOUVEAU v2.19.1 : fichiers de politique pour les frontières à chaque échelle
+        "pol_continent", "pol_royaume", "pol_duche", "pol_tactique",
     }
     if key not in allowed:
         raise HTTPException(400, f"clé inconnue : {key}")
@@ -869,7 +877,7 @@ def royaume_png_legacy(wid: str, rid: int):
     return FileResponse(p, media_type="image/png")
 
 # ===========================================================================
-# ENDPOINTS : MÉTADONNÉES ET DONNÉES BRUTES (rétrocompatibilité, FIX v2.19)
+# ENDPOINTS : MÉTADONNÉES ET DONNÉES BRUTES (rétrocompatibilité, FIX v2.19.1)
 # ===========================================================================
 @app.get("/api/worlds/{wid}/meta")
 def meta(wid: str):
@@ -883,8 +891,10 @@ def data(wid: str, key: str):
     """Données brutes — cid=0 implicite (gère .json et .json.gz)."""
     allowed = {
         "meta", "grid", "grid_continent", "grid_royaume", "grid_duche", "grid_tactique",
-        "monde", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
+        "monde", "monde_hex", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
         "bords", "monde_dynamique", "cours_royales", "meteo", "batailles", "donjons", "evenements",
+        # NOUVEAU v2.19.1 : fichiers de politique pour les frontières à chaque échelle
+        "pol_continent", "pol_royaume", "pol_duche", "pol_tactique",
     }
     if key not in allowed:
         raise HTTPException(400, "clé inconnue")
