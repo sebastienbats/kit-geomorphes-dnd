@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — v2.18 (ÉVÉNEMENTS MJ INTÉGRÉS)
+API FastAPI du Kit Géomorphes Web — v2.19 (FIX GZIP INTÉGRÉ)
 ==================================================================
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
@@ -9,6 +9,7 @@ API FastAPI du Kit Géomorphes Web — v2.18 (ÉVÉNEMENTS MJ INTÉGRÉS)
 - Support multi-continents (Option A : continents autonomes)
 - Support des tailles individuelles par continent (continents_sizes)
 - Rétrocompatibilité totale avec les mondes monolithiques (v1.x)
+- Gestion transparente des fichiers JSON compressés (.json.gz)
 
 CORRECTIFS :
   v1.1  : "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
@@ -23,14 +24,13 @@ CORRECTIFS :
   v2.15 : Intégration météo dynamique (meteo_hex.py)
   v2.16 : Intégration combats hexagonaux (combats_hex.py)
   v2.17 : Intégration donjons hexagonaux (donjons_hex.py)
-  v2.18 (NOUVEAU) : Intégration événements MJ (evenements_hex.py) :
-          * POST /api/worlds/{wid}/evenement (déclencher un événement)
-          * GET /api/worlds/{wid}/evenements (liste des événements)
-          * GET /api/worlds/{wid}/evenements/stats (statistiques)
-          * GET /api/worlds/{wid}/evenements/chaines (chaînes actives)
-          * GET /api/worlds/{wid}/evenements/chaines/{id} (détail chaîne)
-          * GET /api/worlds/{wid}/evenements/bulletin (bulletin textuel)
+  v2.18 : Intégration événements MJ (evenements_hex.py)
+  v2.19 (NOUVEAU) : Fix lecture gzip pour les grilles hex et données brutes
+          * Ajout du helper load_json_any() gérant .json et .json.gz
+          * Correction des endpoints hex_continent, hex_map, continent_data, data
+          * Support multi-continents fonctionnel avec compression
 """
+import gzip  # NOUVEAU v2.19 : pour lire les fichiers .json.gz
 import json as _json
 import zipfile
 from pathlib import Path
@@ -49,7 +49,7 @@ ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(
     title="Kit Géomorphes D&D — API",
     description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
-    version="2.18",
+    version="2.19",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -115,6 +115,21 @@ def continent_path(wid: str, cid: int) -> Path:
         return cb
     return B(wid)
 
+def load_json_any(p: Path):
+    """
+    Charge un fichier JSON en gérant le fallback .json / .json.gz.
+    NOUVEAU v2.19 : permet de lire les grilles hex compressées par GZIP.
+    """
+    p = Path(p)
+    p_gz = p.with_suffix(p.suffix + '.gz')
+    if p_gz.exists():
+        with gzip.open(p_gz, 'rt', encoding='utf-8') as f:
+            return _json.load(f)
+    elif p.exists():
+        with open(p, 'r', encoding='utf-8') as f:
+            return _json.load(f)
+    return None
+
 # ===========================================================================
 # ENDPOINTS : RACINE
 # ===========================================================================
@@ -123,7 +138,7 @@ def root():
     """Page d'accueil de l'API."""
     return {
         "name": "Kit Géomorphes Web API",
-        "version": "2.18",
+        "version": "2.19",
         "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
         "endpoints": {
             "mondes": ["GET /api/worlds", "POST /api/worlds", "GET /api/worlds/{wid}"],
@@ -150,7 +165,7 @@ def root():
                 "GET /api/worlds/{wid}/donjon/{id}/resume",
                 "GET /api/worlds/{wid}/donjon/{id}/stats"
             ],
-            "evenements": [  # NOUVEAU v2.18
+            "evenements": [
                 "POST /api/worlds/{wid}/evenement",
                 "GET /api/worlds/{wid}/evenements",
                 "GET /api/worlds/{wid}/evenements/stats",
@@ -282,11 +297,11 @@ def continent_gif(wid: str, cid: int):
     return FileResponse(p)
 
 # ===========================================================================
-# ENDPOINTS : HEXMAPS PAR CONTINENT
+# ENDPOINTS : HEXMAPS PAR CONTINENT (FIX v2.19 : gestion gzip)
 # ===========================================================================
 @app.get("/api/worlds/{wid}/continent/{cid}/hex/{level}")
 def hex_continent(wid: str, cid: int, level: str):
-    """Carte hexagonale d'un continent."""
+    """Carte hexagonale d'un continent (gère .json et .json.gz)."""
     level_files = {
         "continent": "grid_continent.json",
         "royaume": "grid_royaume.json",
@@ -296,10 +311,10 @@ def hex_continent(wid: str, cid: int, level: str):
     if level not in level_files:
         raise HTTPException(400, "level doit être continent, royaume, duche ou tactique")
     
-    p = continent_path(wid, cid) / level_files[level]
-    if not p.exists():
+    data = load_json_any(continent_path(wid, cid) / level_files[level])
+    if data is None:
         raise HTTPException(404, f"Carte {level} non générée pour continent {cid}")
-    return JSONResponse(_json.load(open(p)))
+    return JSONResponse(data)
 
 @app.get("/api/worlds/{wid}/continent/{cid}/hex/{level}.png")
 def hex_continent_png(wid: str, cid: int, level: str):
@@ -361,11 +376,11 @@ def duche_png(wid: str, cid: int, rid: int):
     return FileResponse(p, media_type="image/png")
 
 # ===========================================================================
-# ENDPOINTS : DONNÉES BRUTES PAR CONTINENT
+# ENDPOINTS : DONNÉES BRUTES PAR CONTINENT (FIX v2.19 : gestion gzip)
 # ===========================================================================
 @app.get("/api/worlds/{wid}/continent/{cid}/data/{key}")
 def continent_data(wid: str, cid: int, key: str):
-    """Données JSON brutes d'un continent."""
+    """Données JSON brutes d'un continent (gère .json et .json.gz)."""
     allowed = {
         "meta", "grid", "grid_continent", "grid_royaume", "grid_duche", "grid_tactique",
         "monde", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
@@ -373,10 +388,11 @@ def continent_data(wid: str, cid: int, key: str):
     }
     if key not in allowed:
         raise HTTPException(400, f"clé inconnue : {key}")
-    p = continent_path(wid, cid) / (key + ".json")
-    if not p.exists():
+    
+    data = load_json_any(continent_path(wid, cid) / (key + ".json"))
+    if data is None:
         raise HTTPException(404, f"Donnée {key} indisponible pour continent {cid}")
-    return JSONResponse(_json.load(open(p)))
+    return JSONResponse(data)
 
 # ===========================================================================
 # ENDPOINTS : TABLES LOCALES, INTÉRIEURS, VOYAGES (par continent)
@@ -716,7 +732,7 @@ def get_stats_donjon(wid: str, donjon_id: str, cid: int = 0):
     return DJ.get_statistiques_donjon(donjon)
 
 # ===========================================================================
-# ENDPOINTS : ÉVÉNEMENTS MJ (NOUVEAU v2.18)
+# ENDPOINTS : ÉVÉNEMENTS MJ (v2.18)
 # ===========================================================================
 @app.post("/api/worlds/{wid}/evenement")
 def declencher_evenement(wid: str, data: EvenementIn, cid: int = 0):
@@ -786,11 +802,11 @@ def sheet(n: int = 8, seed: int = 0):
     return FileResponse(p)
 
 # ===========================================================================
-# ENDPOINTS : ENDPOINTS HÉRITÉS (rétrocompatibilité cid=0)
+# ENDPOINTS : ENDPOINTS HÉRITÉS (rétrocompatibilité cid=0, FIX v2.19)
 # ===========================================================================
 @app.get("/api/worlds/{wid}/hex/{type}")
-def hex_map(wid: str, type: str):
-    """Sert les données JSON des cartes hex — cid=0 implicite."""
+def hex_map(wid: str, type: str, cid: int = 0):
+    """Sert les données JSON des cartes hex — gère gzip + multi-continent."""
     if type not in ("continent", "duche", "royaume", "tactique"):
         raise HTTPException(400, "type invalide")
     
@@ -801,12 +817,13 @@ def hex_map(wid: str, type: str):
         "tactique": "grid_tactique.json",
     }
     
-    p_json = B(wid) / level_files[type]
-    if not p_json.exists():
-        p_json = continent_path(wid, 0) / level_files[type]
-        if not p_json.exists():
-            raise HTTPException(404, f"Carte {type} non générée pour ce monde")
-    return JSONResponse(_json.load(open(p_json)))
+    # Cherche d'abord le continent demandé, puis la racine (rétrocompat)
+    data = load_json_any(continent_path(wid, cid) / level_files[type])
+    if data is None:
+        data = load_json_any(B(wid) / level_files[type])
+    if data is None:
+        raise HTTPException(404, f"Carte {type} non générée pour ce monde")
+    return JSONResponse(data)
 
 @app.get("/api/worlds/{wid}/hex/{type}.png")
 def hex_map_png(wid: str, type: str):
@@ -852,7 +869,7 @@ def royaume_png_legacy(wid: str, rid: int):
     return FileResponse(p, media_type="image/png")
 
 # ===========================================================================
-# ENDPOINTS : MÉTADONNÉES ET DONNÉES BRUTES (rétrocompatibilité)
+# ENDPOINTS : MÉTADONNÉES ET DONNÉES BRUTES (rétrocompatibilité, FIX v2.19)
 # ===========================================================================
 @app.get("/api/worlds/{wid}/meta")
 def meta(wid: str):
@@ -863,7 +880,7 @@ def meta(wid: str):
 
 @app.get("/api/worlds/{wid}/data/{key}")
 def data(wid: str, key: str):
-    """Données brutes — cid=0 implicite."""
+    """Données brutes — cid=0 implicite (gère .json et .json.gz)."""
     allowed = {
         "meta", "grid", "grid_continent", "grid_royaume", "grid_duche", "grid_tactique",
         "monde", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
@@ -871,12 +888,15 @@ def data(wid: str, key: str):
     }
     if key not in allowed:
         raise HTTPException(400, "clé inconnue")
+    
+    # Cherche d'abord à la racine, puis dans le continent 0
     p = B(wid) / (key + ".json")
-    if not p.exists():
-        p = continent_path(wid, 0) / (key + ".json")
-        if not p.exists():
-            raise HTTPException(404, "donnée indisponible")
-    return JSONResponse(_json.load(open(p)))
+    data = load_json_any(p)
+    if data is None:
+        data = load_json_any(continent_path(wid, 0) / (key + ".json"))
+    if data is None:
+        raise HTTPException(404, "donnée indisponible")
+    return JSONResponse(data)
 
 # ===========================================================================
 # ENDPOINTS : CARTE ET GIF (rétrocompatibilité)
