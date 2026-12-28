@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DYNAMIQUE HEXAGONALE FRACTALE (v1.10)
+DYNAMIQUE HEXAGONALE FRACTALE (v1.11)
 =====================================
 Simule l'évolution d'un monde hexagonal année par année avec narration intégrée.
 
@@ -26,6 +26,12 @@ CORRECTIFS v1.10 (Intégration Combats) :
   * Génération automatique des batailles entre régions en guerre dans pas_annee_hex().
   * Mise à jour des occupations temporaires à la fin de chaque année.
   * Ajout de "batailles" dans monde_to_dict et charger_monde.
+
+CORRECTIFS v1.11 (Intégration Événements MJ) :
+  * Import de evenements_hex pour l'orchestration d'événements narratifs.
+  * Déclenchement automatique d'événements MJ annuels (30% de chance).
+  * Intégration des événements MJ dans la chronique et les conséquences mondiales.
+  * Support des chaînes narratives (mémoire d'état dans monde_dynamique).
 """
 import random
 import json
@@ -34,7 +40,8 @@ from collections import defaultdict
 
 import chronique_hex as CH
 import meteo_hex as MH
-import combats_hex as CB  # NOUVEAU v1.10
+import combats_hex as CB
+import evenements_hex as EH  # NOUVEAU v1.11
 
 # ===========================================================================
 # 1) PARAMÈTRES D'ÉQUILIBRE (v1.8 - Stabilité garantie)
@@ -289,6 +296,7 @@ def construire_monde_hex(pol_tactique, fiches_heraldique, seed=42, grid_tactique
         "grid_tactique": grid_tactique,
         "pol_tactique": pol_tactique,
         "evenements_globaux": [], 
+        "chaines_actives": {},  # NOUVEAU v1.11
         "chronique": [], 
         "seed": seed,
     }
@@ -354,7 +362,7 @@ def _get_contexte_dominant(P, region_id):
     return max(contextes_count, key=contextes_count.get) if contextes_count else "interieur_royaume"
 
 # ===========================================================================
-# 7) PAS D'ANNÉE (v1.10 : Intégration Météo + Combats)
+# 7) PAS D'ANNÉE (v1.11 : Intégration Météo + Combats + Événements MJ)
 # ===========================================================================
 def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
     rng = random.Random(seed + annee * 7777)
@@ -467,8 +475,32 @@ def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
             print(f"[combats] Année {annee} : {len(occupations_terminees)} occupation(s) terminée(s)")
     except Exception as e:
         print(f"[WARN] Mise à jour occupations échoué : {e}")
+
+    # 8. NOUVEAU v1.11 : Événement MJ automatique
+    try:
+        evt_mj = EH.declencher_evenement_automatique(monde, annee, seed)
+        if evt_mj and "erreur" not in evt_mj:
+            EH.appliquer_consequences_evenement(evt_mj, monde)
+            
+            # Créer un événement global pour la chronique
+            recit = EH.generer_recit_evenement(evt_mj, style=style_narratif)
+            evenement_mj = {
+                "annee": annee,
+                "type": f"mj_{evt_mj['categorie']}",
+                "regions": (evt_mj["region_id"],),
+                "nom": evt_mj["description"],
+                "narration": recit,
+                "texte_narratif": recit,
+                "evenement_id": evt_mj["id"],
+            }
+            evenements.append(evenement_mj)
+            monde["evenements_globaux"].append(evenement_mj)
+            
+            print(f"[evenements] Année {annee} : {evt_mj['icon']} {evt_mj['description']}")
+    except Exception as e:
+        print(f"[WARN] Événement MJ échoué : {e}")
     
-    # 8. Fatigue de guerre (v1.8 : RÉDUIT la tension pour permettre la paix)
+    # 9. Fatigue de guerre (v1.8 : RÉDUIT la tension pour permettre la paix)
     for (r1, r2), relation in monde["relations"].items():
         if relation["type"] == "guerre":
             for rid in (r1, r2):
@@ -476,7 +508,7 @@ def pas_annee_hex(monde, P, annee, seed, style_narratif="annales_royales"):
                     monde["regions"][rid]["moral"] = max(0.0, monde["regions"][rid]["moral"] + params["fatigue_guerre_moral"])
                     monde["regions"][rid]["tension"] = max(0.0, monde["regions"][rid]["tension"] + params["fatigue_guerre_tension"])
     
-    # 9. Mise à jour des relations
+    # 10. Mise à jour des relations
     for (r1, r2), relation in monde["relations"].items():
         if r1 in monde["regions"] and r2 in monde["regions"]:
             tension_moyenne = (monde["regions"][r1]["tension"] + monde["regions"][r2]["tension"]) / 2
@@ -589,7 +621,8 @@ def monde_to_dict(monde):
         "rivalites": monde.get("rivalites", []), 
         "annee": monde["annee"],
         "mois_ecoule": monde.get("mois_ecoule", 0),
-        "batailles": monde.get("batailles", []),  # NOUVEAU v1.10
+        "batailles": monde.get("batailles", []),
+        "chaines_actives": monde.get("chaines_actives", {}),  # NOUVEAU v1.11
         "evenements_globaux": [{**e, "regions": list(e["regions"]) if "regions" in e else []} for e in monde["evenements_globaux"]],
         "chronique": monde["chronique"], 
         "seed": monde.get("seed", 42),
@@ -614,7 +647,8 @@ def charger_monde(path):
         "rivalites": [tuple(r) for r in data.get("rivalites", [])],
         "annee": data["annee"], 
         "mois_ecoule": data.get("mois_ecoule", 0),
-        "batailles": data.get("batailles", []),  # NOUVEAU v1.10
+        "batailles": data.get("batailles", []),
+        "chaines_actives": data.get("chaines_actives", {}),  # NOUVEAU v1.11
         "meteo_courante": None,                      
         "grid_tactique": None,                       
         "pol_tactique": None,                        
@@ -646,17 +680,19 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
         lignes.append("")
         
         evenements_locaux = [e for e in entree["evenements"] 
-                            if e.get("type") not in ("global", "global_paix", "global_crise")]
+                            if e.get("type") not in ("global", "global_paix", "global_crise", "mj_crise", "mj_opportunite", "mj_mystere", "mj_social", "mj_naturel", "mj_magique")]
         evenements_globaux = [e for e in entree["evenements"] 
-                             if e.get("type") in ("global", "global_paix", "global_crise")]
+                             if e.get("type") in ("global", "global_paix", "global_crise", "mj_crise", "mj_opportunite", "mj_mystere", "mj_social", "mj_naturel", "mj_magique")]
         
-        # Événements globaux (crises, paix, guerres)
+        # Événements globaux (crises, paix, guerres, événements MJ)
         for evt in evenements_globaux[:3]:
-            type_evt = evt.get("type")
+            type_evt = evt.get("type", "")
             if type_evt == "global_paix":
                 emoji = "🕊️"
-            elif type_evt == "global_crise":
+            elif type_evt == "global_crise" or type_evt == "mj_crise":
                 emoji = "💀"
+            elif type_evt.startswith("mj_"):
+                emoji = "🎲"
             else:
                 emoji = "⚔️"
             
@@ -664,8 +700,8 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
             if texte:
                 lignes.append(f"   {emoji} {texte}")
             else:
-                lignes.append(f"   {emoji} {evt['nom']}")
-                lignes.append(f"      {evt['narration']}")
+                lignes.append(f"   {emoji} {evt.get('nom', 'Événement')}")
+                lignes.append(f"      {evt.get('narration', '')}")
         
         if evenements_globaux:
             lignes.append("")
@@ -712,13 +748,13 @@ def generer_chronique_textuelle(monde, max_evenements_par_annee=5):
 
 if __name__ == "__main__":
     import argparse, sys
-    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.10)")
+    ap = argparse.ArgumentParser(description="Dynamique hexagonale fractale (v1.11)")
     ap.add_argument("--test", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--annees", type=int, default=10)
     a = ap.parse_args()
     if a.test:
-        print("Test de dynamique hexagonale fractale (v1.10 — Stabilité + Météo + Combats)")
+        print("Test de dynamique hexagonale fractale (v1.11 — Stabilité + Météo + Combats + Événements MJ)")
         print("=" * 70)
         print(f"Paramètres : tension_initiale_rivalite={PARAMS_EQUILIBRE['tension_initiale_rivalite']}, derive_tension={PARAMS_EQUILIBRE['derive_tension_par_an']}, fatigue_guerre_tension={PARAMS_EQUILIBRE['fatigue_guerre_tension']}")
         
@@ -736,7 +772,7 @@ if __name__ == "__main__":
         grid_hex = [[({"id": "H001", "fam": "PL", "nom": "plaine"}, 0, (("PL", None),) * 6)] * w for _ in range(h)]
         P = precompute_hex(grid_hex, pol_tactique, seed=a.seed)
         
-        # v1.9/v1.10 : passage de grid_hex pour la météo et les combats
+        # v1.9/v1.10/v1.11 : passage de grid_hex pour la météo, les combats et les événements
         monde = construire_monde_hex(pol_tactique, fiches_heraldique, seed=a.seed, grid_tactique=grid_hex)
         print(f"\n✅ Monde construit : {len(monde['regions'])} régions, {len(get_rivalites(monde))} rivalités")
         
@@ -746,11 +782,12 @@ if __name__ == "__main__":
         nb_relations = len(monde["relations"])
         pct_guerres = stats['nb_guerres'] * 100 / nb_relations if nb_relations > 0 else 0
         
-        print(f"\n📊 ÉQUILIBRE FINAL (v1.10)")
+        print(f"\n📊 ÉQUILIBRE FINAL (v1.11)")
         print(f"   Guerres : {stats['nb_guerres']} ({pct_guerres:.1f}%) | Rivalités : {stats['nb_rivalites']} | Paix : {stats['nb_paix']}")
         print(f"   Moral : {stats['moral_moyen']*100:.0f}% | Tension : {stats['tension_moyenne']*100:.0f}%")
         print(f"   Mois écoulés : {monde.get('mois_ecoule', 0)}")
         print(f"   Batailles enregistrées : {len(monde.get('batailles', []))}")
+        print(f"   Chaînes actives : {len(monde.get('chaines_actives', {}))}")
         
         if 5 <= pct_guerres <= 15 and 55 <= stats['moral_moyen']*100 <= 80 and 15 <= stats['tension_moyenne']*100 <= 35:
             print("   ✅ ÉQUILIBRE PARFAIT ATTEINT")
