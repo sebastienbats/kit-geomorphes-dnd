@@ -142,27 +142,7 @@ pip install -r requirements.txt
 ### Atelier web
 
 ```bash
-cd web && npm install                    # React/Vite/TS
-```
-
-### Script de non-régression validate.sh
-À pоser à lа rасіne pour rејоuеr tοutе lа chаînе еn unе сοmmande (CI оu avant сοmmіt)
-
-```bash
-chmod +x validate.sh && ./validate.sh
-```
-
-### Docker (optionnel)
-
-```dockerfile
-FROM python:3.12-slim
-RUN apt-get update && apt-get install -y fonts-dejavu && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-COPY requirements.txt server/requirements.txt ./
-RUN pip install -r requirements.txt
-COPY . .
-EXPOSE 8000
-CMD ["uvicorn","server.app:app","--host","0.0.0.0","--port","8000"]
+cd web && npm install
 ```
 
 > `fonts-dejavu` est indispensable au rendu de l'atlas PDF.
