@@ -1,206 +1,132 @@
 import axios from 'axios';
-import type { 
+import type {
   World, WorldDetails, HexGrid, PNJ, Quete, FicheHeraldique,
-  MondeDynamique, Meteo, Bataille, Donjon, EvenementMJ 
+  MondeDynamique, Region, Meteo, Bataille, Donjon, EvenementMJ,
+  JobStatus, NavigationLevel
 } from './types';
 
-const API_BASE = '/api';
+const api = axios.create({ baseURL: '/api', timeout: 60000 });
 
-const api = axios.create({
-  baseURL: API_BASE,
-  timeout: 30000,
-});
+// ============ MONDES ============
+export const getWorlds = async (): Promise<World[]> =>
+  (await api.get('/worlds')).data;
 
-// ===========================================================================
-// Mondes
-// ===========================================================================
+export const getWorldDetails = async (wid: string, cid = 0): Promise<WorldDetails> =>
+  (await api.get(`/worlds/${wid}`, { params: { cid } })).data;
 
-export async function getWorlds(): Promise<World[]> {
-  const response = await api.get('/worlds');
-  return response.data;
-}
+export const createWorld = async (params: {
+  name?: string; seed?: number; w?: number; h?: number;
+  royaumes?: number; ans?: number; n_continents?: number;
+}): Promise<{ world_id: string; job_id: string; seed: number }> =>
+  (await api.post('/worlds', params)).data;
 
-export async function getWorldDetails(worldId: string, continentId: number = 0): Promise<WorldDetails> {
-  const response = await api.get(`/worlds/${worldId}`, { params: { cid: continentId } });
-  return response.data;
-}
+export const getJobStatus = async (jid: string): Promise<JobStatus> =>
+  (await api.get(`/jobs/${jid}`)).data;
 
-export async function createWorld(params: any): Promise<{ world_id: string; job_id: string }> {
-  const response = await api.post('/worlds', params);
-  return response.data;
-}
+// ============ HEXMAPS ============
+export const getHexGrid = async (wid: string, level: NavigationLevel, cid = 0): Promise<HexGrid> =>
+  (await api.get(`/worlds/${wid}/hex/${level}`, { params: { cid } })).data;
 
-// ===========================================================================
-// Hexmaps
-// ===========================================================================
+export const getTileInfo = async (wid: string, x: number, y: number, cid = 0) =>
+  (await api.get(`/worlds/${wid}/tuile/${x}/${y}`, { params: { cid } })).data;
 
-export async function getHexGrid(worldId: string, level: string, continentId: number = 0): Promise<HexGrid> {
-  const response = await api.get(`/worlds/${worldId}/hex/${level}`, { params: { cid: continentId } });
-  return response.data;
-}
+export const getInteriorImage = (wid: string, x: number, y: number, cid = 0): string =>
+  `/api/worlds/${wid}/interieur/${x}/${y}?cid=${cid}`;
 
-export async function getTileInfo(worldId: string, x: number, y: number, continentId: number = 0): Promise<any> {
-  const response = await api.get(`/worlds/${worldId}/tuile/${x}/${y}`, { params: { cid: continentId } });
-  return response.data;
-}
+// ============ DYNAMIQUE ============
+export const getMondeDynamique = async (wid: string, cid = 0): Promise<MondeDynamique> =>
+  (await api.get(`/worlds/${wid}/dynamique`, { params: { cid } })).data;
 
-// ===========================================================================
-// PNJ
-// ===========================================================================
+export const getRegionsEnGuerre = async (wid: string, cid = 0) =>
+  (await api.get(`/worlds/${wid}/dynamique/regions_guerre`, { params: { cid } })).data;
 
-export async function getPNJAtPosition(worldId: string, x: number, y: number, type: string, continentId: number = 0): Promise<PNJ | null> {
+export const getRivalites = async (wid: string, cid = 0) =>
+  (await api.get(`/worlds/${wid}/dynamique/rivalites`, { params: { cid } })).data;
+
+export const getAlliances = async (wid: string, cid = 0) =>
+  (await api.get(`/worlds/${wid}/dynamique/alliances`, { params: { cid } })).data;
+
+export const simulerAnnees = async (wid: string, cid = 0, annees = 1) =>
+  (await api.get(`/worlds/${wid}/dynamique/simuler`, { params: { cid, annees } })).data;
+
+// ============ HÉRALDIQUE ============
+export const getFichesHeraldique = async (wid: string, cid = 0) =>
+  (await api.get(`/worlds/${wid}/heraldique`, { params: { cid } })).data;
+
+// ============ COURS ROYALES ============
+export const getCoursRoyales = async (wid: string, cid = 0) =>
+  (await api.get(`/worlds/${wid}/cours`, { params: { cid } })).data;
+
+export const getSouverain = async (wid: string, nom: string, niveau = 'royaume', cid = 0): Promise<PNJ> =>
+  (await api.get(`/worlds/${wid}/cours/${niveau}/${nom}/souverain`, { params: { cid } })).data;
+
+// ============ QUÊTES ============
+export const getQuests = async (wid: string, cid = 0, filters?: any): Promise<Quete[]> =>
+  (await api.get(`/worlds/${wid}/quetes`, { params: { cid, ...filters } })).data;
+
+export const getQuestWithPNJ = async (wid: string, qid: string, cid = 0): Promise<Quete> =>
+  (await api.get(`/worlds/${wid}/quetes/${qid}`, { params: { cid } })).data;
+
+export const getQuestStats = async (wid: string, cid = 0) =>
+  (await api.get(`/worlds/${wid}/quetes/stats`, { params: { cid } })).data;
+
+// ============ CHRONIQUES ============
+export const getChronique = async (wid: string, cid = 0, style = 'annales_royales'): Promise<string> =>
+  (await api.get(`/worlds/${wid}/chronique/texte`, { params: { cid, style } })).data;
+
+// ============ MÉTÉO ============
+export const getMeteo = async (wid: string, x: number, y: number, cid = 0): Promise<Meteo> =>
+  (await api.get(`/worlds/${wid}/meteo/${x}/${y}`, { params: { cid } })).data;
+
+export const getMeteoRegion = async (wid: string, rid: number, cid = 0) =>
+  (await api.get(`/worlds/${wid}/meteo/region/${rid}`, { params: { cid } })).data;
+
+export const getMeteoBulletin = async (wid: string, cid = 0): Promise<string> =>
+  (await api.get(`/worlds/${wid}/meteo/bulletin`, { params: { cid } })).data;
+
+// ============ COMBATS ============
+export const getBatailles = async (wid: string, cid = 0): Promise<Bataille[]> =>
+  (await api.get(`/worlds/${wid}/batailles`, { params: { cid } })).data;
+
+export const getBattleStats = async (wid: string, cid = 0) =>
+  (await api.get(`/worlds/${wid}/batailles/stats`, { params: { cid } })).data;
+
+export const simulerBataille = async (wid: string, attId: number, defId: number, cid = 0): Promise<Bataille> =>
+  (await api.post(`/worlds/${wid}/bataille`, { region_att_id: attId, region_def_id: defId }, { params: { cid } })).data;
+
+export const getBattleBulletin = async (wid: string, cid = 0): Promise<string> =>
+  (await api.get(`/worlds/${wid}/batailles/bulletin`, { params: { cid } })).data;
+
+// ============ DONJONS ============
+export const getDonjons = async (wid: string, cid = 0): Promise<Donjon[]> =>
+  (await api.get(`/worlds/${wid}/donjons`, { params: { cid } })).data;
+
+export const genererDonjon = async (wid: string, x: number, y: number, difficulte = 'moyenne', cid = 0): Promise<Donjon> =>
+  (await api.post(`/worlds/${wid}/donjon`, { x, y, difficulte }, { params: { cid } })).data;
+
+export const getDonjon = async (wid: string, did: string, cid = 0): Promise<Donjon> =>
+  (await api.get(`/worlds/${wid}/donjon/${did}`, { params: { cid } })).data;
+
+// ============ ÉVÉNEMENTS MJ ============
+export const getEvenements = async (wid: string, cid = 0): Promise<EvenementMJ[]> =>
+  (await api.get(`/worlds/${wid}/evenements`, { params: { cid } })).data;
+
+export const declencherEvenement = async (wid: string, categorie: string, regionId?: number, cid = 0): Promise<EvenementMJ> =>
+  (await api.post(`/worlds/${wid}/evenement`, { categorie, region_id: regionId }, { params: { cid } })).data;
+
+export const getEvenementStats = async (wid: string, cid = 0) =>
+  (await api.get(`/worlds/${wid}/evenements/stats`, { params: { cid } })).data;
+
+export const getEvenementBulletin = async (wid: string, cid = 0): Promise<string> =>
+  (await api.get(`/worlds/${wid}/evenements/bulletin`, { params: { cid } })).data;
+
+// ============ PNJ RENCONTRE ============
+export const getPNJRencontre = async (wid: string, x: number, y: number, type: string, cid = 0): Promise<PNJ | null> => {
   try {
-    const response = await api.get(`/worlds/${worldId}/pnj/${x}/${y}/${type}`, { params: { cid: continentId } });
-    return response.data.pnj || null;
-  } catch (error) {
-    return null;
-  }
-}
+    const r = (await api.get(`/worlds/${wid}/pnj/${x}/${y}/${type}`, { params: { cid } })).data;
+    return r.pnj || null;
+  } catch { return null; }
+};
 
-// ===========================================================================
-// Quêtes
-// ===========================================================================
-
-export async function getQuests(worldId: string, continentId: number = 0, filters?: any): Promise<Quete[]> {
-  const response = await api.get(`/worlds/${worldId}/quetes`, { 
-    params: { cid: continentId, ...filters } 
-  });
-  return response.data;
-}
-
-export async function getQuestWithPNJ(worldId: string, questId: string, continentId: number = 0): Promise<Quete> {
-  const response = await api.get(`/worlds/${worldId}/quetes/${questId}`, { params: { cid: continentId } });
-  return response.data;
-}
-
-// ===========================================================================
-// Héraldique
-// ===========================================================================
-
-export async function getHeraldique(worldId: string, continentId: number = 0): Promise<any> {
-  const response = await api.get(`/worlds/${worldId}/heraldique`, { params: { cid: continentId } });
-  return response.data;
-}
-
-// ===========================================================================
-// Dynamique
-// ===========================================================================
-
-export async function getMondeDynamique(worldId: string, continentId: number = 0): Promise<MondeDynamique> {
-  const response = await api.get(`/worlds/${worldId}/dynamique`, { params: { cid: continentId } });
-  return response.data;
-}
-
-export async function getRegionsEnGuerre(worldId: string, continentId: number = 0): Promise<any[]> {
-  const response = await api.get(`/worlds/${worldId}/dynamique/regions_guerre`, { params: { cid: continentId } });
-  return response.data;
-}
-
-// ===========================================================================
-// Chroniques
-// ===========================================================================
-
-export async function getChronique(worldId: string, continentId: number = 0, style: string = 'annales_royales'): Promise<string> {
-  const response = await api.get(`/worlds/${worldId}/chronique/texte`, { 
-    params: { cid: continentId, style } 
-  });
-  return response.data.texte;
-}
-
-// ===========================================================================
-// Cours Royales
-// ===========================================================================
-
-export async function getCoursRoyales(worldId: string, continentId: number = 0): Promise<any> {
-  const response = await api.get(`/worlds/${worldId}/cours`, { params: { cid: continentId } });
-  return response.data;
-}
-
-export async function getSouverain(worldId: string, nom: string, niveau: string, continentId: number = 0): Promise<PNJ> {
-  const response = await api.get(`/worlds/${worldId}/cours/${niveau}/${nom}/souverain`, { params: { cid: continentId } });
-  return response.data;
-}
-
-// ===========================================================================
-// Météo
-// ===========================================================================
-
-export async function getMeteo(worldId: string, x: number, y: number, continentId: number = 0): Promise<Meteo> {
-  const response = await api.get(`/worlds/${worldId}/meteo/${x}/${y}`, { params: { cid: continentId } });
-  return response.data;
-}
-
-export async function getBulletinMeteo(worldId: string, continentId: number = 0): Promise<string> {
-  const response = await api.get(`/worlds/${worldId}/meteo/bulletin`, { params: { cid: continentId } });
-  return response.data.bulletin;
-}
-
-// ===========================================================================
-// Combats
-// ===========================================================================
-
-export async function getBatailles(worldId: string, continentId: number = 0): Promise<Bataille[]> {
-  const response = await api.get(`/worlds/${worldId}/batailles`, { params: { cid: continentId } });
-  return response.data;
-}
-
-export async function simulerBataille(worldId: string, regionAttId: number, regionDefId: number, continentId: number = 0): Promise<Bataille> {
-  const response = await api.post(`/worlds/${worldId}/bataille`, {
-    region_att_id: regionAttId,
-    region_def_id: regionDefId,
-  }, { params: { cid: continentId } });
-  return response.data;
-}
-
-// ===========================================================================
-// Donjons
-// ===========================================================================
-
-export async function getDonjons(worldId: string, continentId: number = 0): Promise<Donjon[]> {
-  const response = await api.get(`/worlds/${worldId}/donjons`, { params: { cid: continentId } });
-  return response.data;
-}
-
-export async function genererDonjon(worldId: string, x: number, y: number, difficulte: string, continentId: number = 0): Promise<Donjon> {
-  const response = await api.post(`/worlds/${worldId}/donjon`, {
-    x, y, difficulte
-  }, { params: { cid: continentId } });
-  return response.data;
-}
-
-// ===========================================================================
-// Événements MJ
-// ===========================================================================
-
-export async function getEvenements(worldId: string, continentId: number = 0): Promise<EvenementMJ[]> {
-  const response = await api.get(`/worlds/${worldId}/evenements`, { params: { cid: continentId } });
-  return response.data;
-}
-
-export async function declencherEvenement(worldId: string, categorie: string, regionId?: number, continentId: number = 0): Promise<EvenementMJ> {
-  const response = await api.post(`/worlds/${worldId}/evenement`, {
-    categorie,
-    region_id: regionId,
-  }, { params: { cid: continentId } });
-  return response.data;
-}
-
-// ===========================================================================
-// Voyages
-// ===========================================================================
-
-export async function voyageEnrichi(worldId: string, dep: [number, number], arr: [number, number], continentId: number = 0): Promise<any> {
-  const response = await api.post(`/worlds/${worldId}/voyage_enrichi`, {
-    dep, arr, cid: continentId
-  });
-  return response.data;
-}
-
-// ===========================================================================
-// Audit
-// ===========================================================================
-
-export async function getAudit(): Promise<{ ok: boolean; report: string }> {
-  const response = await api.get('/audit');
-  return response.data;
-}
+// ============ AUDIT ============
+export const getAudit = async () => (await api.get('/audit')).data;
