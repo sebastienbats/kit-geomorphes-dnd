@@ -150,12 +150,17 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
     dragging.current = false;
   };
 
-  // Tuile survolée
-  const tile = hovered ? grid.tiles[hovered.y]?.[hovered.x] : null;
+  // FIX DÉFENSIF : Tuile survolée avec protection contre undefined
+  const tile = hovered
+    ? grid?.tiles?.[hovered.y]?.[hovered.x] ?? null
+    : null;
 
   // ===========================================================================
   // RENDU
   // ===========================================================================
+
+  // FIX DÉFENSIF : grille vide ou invalide → message SVG au lieu de crash
+  const hasTiles = grid?.tiles && grid.tiles.length > 0;
 
   return (
     <div className="absolute inset-0 overflow-hidden bg-slate-950">
@@ -254,52 +259,69 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       >
         <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
           {/* ---------------------------------------------------------------- */}
-          {/* RENDU DES TUILES */}
+          {/* RENDU DES TUILES (avec garde défensive) */}
           {/* ---------------------------------------------------------------- */}
-          {grid.tiles.map((row, y) =>
-            row.map((t, x) => {
-              const { x: px, y: py } = hexToPixel(x, y);
-              const points = Array.from({ length: 6 }, (_, i) => {
-                const a = (Math.PI / 3) * i - Math.PI / 6;
-                return `${px + size * Math.cos(a)},${py + size * Math.sin(a)}`;
-              }).join(' ');
+          {hasTiles ? (
+            grid.tiles.map((row, y) =>
+              row?.map?.((t, x) => {
+                // FIX DÉFENSIF : skip les tuiles undefined / null
+                if (!t) return null;
 
-              const isSel = selectedTile?.x === x && selectedTile?.y === y;
-              const isHov = hovered?.x === x && hovered?.y === y;
+                const { x: px, y: py } = hexToPixel(x, y);
+                const points = Array.from({ length: 6 }, (_, i) => {
+                  const a = (Math.PI / 3) * i - Math.PI / 6;
+                  return `${px + size * Math.cos(a)},${py + size * Math.sin(a)}`;
+                }).join(' ');
 
-              return (
-                <g
-                  key={`${x}-${y}`}
-                  onClick={() => selectTile({ x, y })}
-                  onMouseEnter={() => setHovered({ x, y })}
-                  onMouseLeave={() => setHovered(null)}
-                  className="cursor-pointer"
-                >
-                  {/* Hexagone principal */}
-                  <polygon
-                    points={points}
-                    fill={BIOME_COLORS[t.fam] || '#888'}
-                    stroke={isSel ? '#FFD700' : isHov ? '#fff' : '#1e293b'}
-                    strokeWidth={isSel ? 2.5 : isHov ? 1.5 : 0.5}
-                    opacity={isHov ? 0.9 : 1}
-                    className="transition-opacity"
-                  />
+                const isSel = selectedTile?.x === x && selectedTile?.y === y;
+                const isHov = hovered?.x === x && hovered?.y === y;
 
-                  {/* Icône pour les tuiles spéciales */}
-                  {(t.fam === 'DN' || t.fam === 'UD' || t.fam === 'CD' || t.fam === 'VI') && (
-                    <text
-                      x={px}
-                      y={py + 4}
-                      textAnchor="middle"
-                      fontSize={size * 0.5}
-                      className="pointer-events-none select-none"
-                    >
-                      {BIOME_ICONS[t.fam]}
-                    </text>
-                  )}
-                </g>
-              );
-            })
+                return (
+                  <g
+                    key={`${x}-${y}`}
+                    onClick={() => selectTile({ x, y })}
+                    onMouseEnter={() => setHovered({ x, y })}
+                    onMouseLeave={() => setHovered(null)}
+                    className="cursor-pointer"
+                  >
+                    {/* Hexagone principal */}
+                    <polygon
+                      points={points}
+                      fill={BIOME_COLORS[t.fam] || '#888'}
+                      stroke={isSel ? '#FFD700' : isHov ? '#fff' : '#1e293b'}
+                      strokeWidth={isSel ? 2.5 : isHov ? 1.5 : 0.5}
+                      opacity={isHov ? 0.9 : 1}
+                      className="transition-opacity"
+                    />
+
+                    {/* Icône pour les tuiles spéciales */}
+                    {(t.fam === 'DN' || t.fam === 'UD' || t.fam === 'CD' || t.fam === 'VI') && (
+                      <text
+                        x={px}
+                        y={py + 4}
+                        textAnchor="middle"
+                        fontSize={size * 0.5}
+                        className="pointer-events-none select-none"
+                      >
+                        {BIOME_ICONS[t.fam]}
+                      </text>
+                    )}
+                  </g>
+                );
+              })
+            )
+          ) : (
+            // FIX DÉFENSIF : message SVG au lieu de crash
+            <text
+              x={400}
+              y={300}
+              fill="#64748b"
+              fontSize={16}
+              textAnchor="middle"
+              className="pointer-events-none select-none"
+            >
+              Aucune tuile à afficher
+            </text>
           )}
 
           {/* ---------------------------------------------------------------- */}
@@ -320,7 +342,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       </svg>
 
       {/* =================================================================== */}
-      {/* TOOLTIP AU SURVOL */}
+      {/* TOOLTIP AU SURVOL (avec garde) */}
       {/* =================================================================== */}
       {hovered && tile && (
         <TileTooltip
