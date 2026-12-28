@@ -1,1 +1,43 @@
-Pillow>=9.0
+# ===========================================================================
+# requirements.txt — Kit Géomorphes Web v2.19
+# ===========================================================================
+# Dépendances Python pour le générateur de mondes hexagonaux fractals
+# avec narration, PNJ, météo, combats, donjons et événements MJ.
+#
+# Installation :
+#   pip install -r requirements.txt
+#
+# Ou pour l'environnement de développement complet (avec tests API) :
+#   pip install -r requirements.txt[dev]
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# DÉPENDANCES PRINCIPALES (Runtime)
+# ---------------------------------------------------------------------------
+
+# Génération et traitement d'images (tuiles hex, intérieurs, PNG)
+Pillow>=10.0.0
+
+# Génération d'atlas PDF (livres de monde pour MJ)
+reportlab>=4.0
+
+# API REST FastAPI (endpoints /api/worlds/...)
+fastapi>=0.110.0
+
+# Serveur ASGI pour FastAPI
+uvicorn[standard]>=0.29
+
+# Validation des modèles Pydantic (utilisé par FastAPI)
+pydantic>=2.0.0
+
+# ---------------------------------------------------------------------------
+# DÉPENDANCES OPTIONNELLES (Tests & Développement)
+# ---------------------------------------------------------------------------
+
+# Client HTTP pour tester l'API REST (test_final.py --api)
+httpx>=0.24.0
+
+# Outils de développement (optionnel)
+# pytest>=7.0.0
+# black>=23.0.0
+# ruff>=0.1.0
