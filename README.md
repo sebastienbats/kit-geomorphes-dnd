@@ -174,51 +174,13 @@ CMD ["uvicorn","server.app:app","--host","0.0.0.0","--port","8000"]
 ### CLI (chaque module est autonome et seedé)
 
 ```bash
-# 1 · Carte tactique + exports PNG/MD
-python3 generateur_geomorphes.py --w 10 --h 8 --seed 42 --out carte.png
-python3 generateur_geomorphes.py --mode images --sheets-dir planches --export-tiles   # découpe par ID
-
-# 2 · Politique + rencontres + export VTT
-python3 kit_extensions.py --w 10 --h 8 --seed 7 --politique --rencontres --vtt --out carte.png
-
-# 3 · Héraldique
-python3 heraldique.py --sheet 12 --seed 3 --out blasons.png
-python3 heraldique.py --carte --seed 7 --royaumes 6 --out carte_nommee.png
-
-# 4 · Chronique (devises + événements)
-python3 chronique.py --seed 7 --royaumes 5 --ans 20 --out monde.png
-
-# 5 · Mode dynamique (GIF année par année)
-python3 dynamique.py --seed 7 --royaumes 4 --ans 12 --out monde_dyn
-
-# 6 · Rencontres jouables + voyage + rolltables
-python3 rencontres_dyn.py --seed 7 --ans 8 --export-tables --vtt --out dyn_jeu
-python3 rencontres_dyn.py --seed 7 --ans 8 --voyage "1,1>9,5"
-
-# 7 · Atlas PDF prêt à jouer
-python3 atlas_pdf.py --seed 7 --ans 8 --royaumes 4 --out atlas.pdf --pages-dir pages/
-
-# 8 · Météo, poursuites navales, batailles urbaines
-python3 batailles_2.py --seed 7 --demo && python batailles_2.py --md dyn_jeu.md
-
-# 9 · Échelle Intérieur (plan plongé v3.0) + audit
-python3 interieur.py --seed 3 --out donjon.png --md
-python3 interieur.py --batiment VI --sat 0.4 --out maison.png
-python3 interieur.py --profil caravanserai --out caravanserai.png
-python3 interieur.py --audit
-
-# 10 · Quêtes branchées sur chronique & péages
-python3 quetes.py --seed 7 --ans 8 --n 6 --out quetes.md
-
-# 11 · Module Foundry natif
-python3 foundry_native.py --seed 7 --ans 8 --out foundry_geomorphes
 ```
 
-### Atelier web
+### Lancement Atelier web
 
 ```bash
-uvicorn server.app:app --reload --port 8000   # backend
-cd web && npm run dev                          # frontend → http://localhost:5173
+uvicorn server.app:app --reload --port 8000   # Terminal1 = backend
+cd web && npm run dev                         # Terminal2 = frontend → http://localhost:5173
 ```
 
 ---
