@@ -1,75 +1,29 @@
 'use client';
-
 import { useState, useEffect } from 'react';
 import { getChronique } from '@/lib/api';
 import { BookOpen } from 'lucide-react';
 
-interface ChroniclePanelProps {
-  worldId: string;
-  continentId?: number;
-}
-
 const STYLES = [
-  { value: 'annales_royales', label: '📜 Annales Royales' },
-  { value: 'journal_paysan', label: '📖 Journal Paysan' },
-  { value: 'chant_barde', label: '🎵 Chant de Barde' },
-  { value: 'lettre_marchand', label: '✉️ Lettre de Marchand' },
+  { v: 'annales_royales', l: '📜 Annales Royales' },
+  { v: 'journal_paysan', l: '📖 Journal Paysan' },
+  { v: 'chant_barde', l: '🎵 Chant de Barde' },
+  { v: 'lettre_marchand', l: '✉️ Lettre de Marchand' },
 ];
 
-export function ChroniclePanel({ worldId, continentId = 0 }: ChroniclePanelProps) {
-  const [chronique, setChronique] = useState<string>('');
+export default function ChroniclePanel({ worldId, continentId }: any) {
   const [style, setStyle] = useState('annales_royales');
-  const [loading, setLoading] = useState(true);
+  const [text, setText] = useState('');
 
-  useEffect(() => {
-    async function fetchData() {
-      setLoading(true);
-      try {
-        const data = await getChronique(worldId, continentId, style);
-        setChronique(data);
-      } catch (error) {
-        console.error('Erreur chargement chronique:', error);
-        setChronique('Erreur de chargement');
-      } finally {
-        setLoading(false);
-      }
-    }
-    fetchData();
-  }, [worldId, continentId, style]);
+  useEffect(() => { getChronique(worldId, continentId, style).then(setText).catch(() => setText('Erreur')); }, [worldId, continentId, style]);
 
   return (
-    <div className="h-full flex flex-col bg-slate-800 rounded-lg overflow-hidden">
-      {/* Header */}
-      <div className="bg-slate-900 px-4 py-3 border-b border-slate-700">
-        <h2 className="text-lg font-bold text-white flex items-center gap-2">
-          <BookOpen className="w-5 h-5 text-amber-400" />
-          Chroniques
-        </h2>
-      </div>
-
-      {/* Sélecteur de style */}
-      <div className="p-4 border-b border-slate-700">
-        <label className="block text-sm text-slate-400 mb-2">Style narratif</label>
-        <select
-          value={style}
-          onChange={(e) => setStyle(e.target.value)}
-          className="w-full bg-slate-700 text-white rounded px-3 py-2 text-sm"
-        >
-          {STYLES.map(s => (
-            <option key={s.value} value={s.value}>{s.label}</option>
-          ))}
-        </select>
-      </div>
-
-      {/* Contenu */}
-      <div className="flex-1 overflow-y-auto p-4">
-        {loading ? (
-          <div className="text-center text-slate-400">Chargement...</div>
-        ) : (
-          <pre className="whitespace-pre-wrap text-sm text-slate-300 font-serif leading-relaxed">
-            {chronique}
-          </pre>
-        )}
+    <div className="p-4">
+      <select value={style} onChange={e => setStyle(e.target.value)}
+        className="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-white text-sm mb-3">
+        {STYLES.map(s => <option key={s.v} value={s.v}>{s.l}</option>)}
+      </select>
+      <div className="bg-slate-900/50 rounded-lg p-4 max-h-[60vh] overflow-y-auto border border-slate-700">
+        <pre className="whitespace-pre-wrap text-xs text-slate-300 font-serif leading-relaxed">{text}</pre>
       </div>
     </div>
   );
