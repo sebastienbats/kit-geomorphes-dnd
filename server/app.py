@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — v2.17 (COMBATS + DONJONS HEXAGONAUX)
-=========================================================================
+API FastAPI du Kit Géomorphes Web — v2.18 (ÉVÉNEMENTS MJ INTÉGRÉS)
+==================================================================
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
@@ -21,19 +21,15 @@ CORRECTIFS :
   v2.1  : Tailles individuelles par continent
   v2.11 : Intégration narration + PNJ
   v2.15 : Intégration météo dynamique (meteo_hex.py)
-  v2.16 : Intégration combats hexagonaux (combats_hex.py) :
-          * POST /api/worlds/{wid}/bataille (simuler une bataille)
-          * GET /api/worlds/{wid}/batailles (historique)
-          * GET /api/worlds/{wid}/batailles/stats (statistiques)
-          * GET /api/worlds/{wid}/batailles/{id}/recit (récit narratif)
-          * GET /api/worlds/{wid}/batailles/bulletin (bulletin)
-  v2.17 (NOUVEAU) : Intégration donjons hexagonaux (donjons_hex.py) :
-          * POST /api/worlds/{wid}/donjon (générer un donjon)
-          * GET /api/worlds/{wid}/donjon/{id} (récupérer un donjon)
-          * POST /api/worlds/{wid}/donjon/{id}/regen (régénérer monstres)
-          * GET /api/worlds/{wid}/donjons (lister tous les donjons)
-          * GET /api/worlds/{wid}/donjon/{id}/resume (résumé narratif)
-          * GET /api/worlds/{wid}/donjon/{id}/stats (statistiques)
+  v2.16 : Intégration combats hexagonaux (combats_hex.py)
+  v2.17 : Intégration donjons hexagonaux (donjons_hex.py)
+  v2.18 (NOUVEAU) : Intégration événements MJ (evenements_hex.py) :
+          * POST /api/worlds/{wid}/evenement (déclencher un événement)
+          * GET /api/worlds/{wid}/evenements (liste des événements)
+          * GET /api/worlds/{wid}/evenements/stats (statistiques)
+          * GET /api/worlds/{wid}/evenements/chaines (chaînes actives)
+          * GET /api/worlds/{wid}/evenements/chaines/{id} (détail chaîne)
+          * GET /api/worlds/{wid}/evenements/bulletin (bulletin textuel)
 """
 import json as _json
 import zipfile
@@ -52,8 +48,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 app = FastAPI(
     title="Kit Géomorphes D&D — API",
-    description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats et donjons",
-    version="2.17",
+    description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
+    version="2.18",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -100,6 +96,12 @@ class DonjonIn(BaseModel):
     difficulte: str = "moyenne"
     type_donjon: Optional[str] = None
 
+class EvenementIn(BaseModel):
+    """Données pour déclencher un événement MJ (v2.18)."""
+    categorie: str  # crise, opportunite, mystere, social, naturel, magique
+    region_id: Optional[int] = None
+    intensite: Optional[str] = None  # mineure, moyenne, majeure
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -121,8 +123,8 @@ def root():
     """Page d'accueil de l'API."""
     return {
         "name": "Kit Géomorphes Web API",
-        "version": "2.17",
-        "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats et donjons",
+        "version": "2.18",
+        "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
         "endpoints": {
             "mondes": ["GET /api/worlds", "POST /api/worlds", "GET /api/worlds/{wid}"],
             "grilles": ["GET /api/worlds/{wid}/hexmap/{level}", "GET /api/worlds/{wid}/tuile/{x}/{y}"],
@@ -134,19 +136,27 @@ def root():
             "pnj": ["GET /api/worlds/{wid}/pnj/{x}/{y}/{type}"],
             "heraldique": ["GET /api/worlds/{wid}/heraldique", "GET /api/worlds/{wid}/heraldique/blasons"],
             "meteo": ["GET /api/worlds/{wid}/meteo/{x}/{y}", "GET /api/worlds/{wid}/meteo/bulletin"],
-            "combats": [  # NOUVEAU v2.16
+            "combats": [
                 "POST /api/worlds/{wid}/bataille",
                 "GET /api/worlds/{wid}/batailles",
                 "GET /api/worlds/{wid}/batailles/stats",
                 "GET /api/worlds/{wid}/batailles/bulletin"
             ],
-            "donjons": [  # NOUVEAU v2.17
+            "donjons": [
                 "POST /api/worlds/{wid}/donjon",
                 "GET /api/worlds/{wid}/donjon/{id}",
                 "POST /api/worlds/{wid}/donjon/{id}/regen",
                 "GET /api/worlds/{wid}/donjons",
                 "GET /api/worlds/{wid}/donjon/{id}/resume",
                 "GET /api/worlds/{wid}/donjon/{id}/stats"
+            ],
+            "evenements": [  # NOUVEAU v2.18
+                "POST /api/worlds/{wid}/evenement",
+                "GET /api/worlds/{wid}/evenements",
+                "GET /api/worlds/{wid}/evenements/stats",
+                "GET /api/worlds/{wid}/evenements/chaines",
+                "GET /api/worlds/{wid}/evenements/chaines/{id}",
+                "GET /api/worlds/{wid}/evenements/bulletin"
             ],
         },
     }
@@ -359,7 +369,7 @@ def continent_data(wid: str, cid: int, key: str):
     allowed = {
         "meta", "grid", "grid_continent", "grid_royaume", "grid_duche", "grid_tactique",
         "monde", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
-        "bords", "monde_dynamique", "cours_royales", "meteo", "batailles", "donjons",
+        "bords", "monde_dynamique", "cours_royales", "meteo", "batailles", "donjons", "evenements",
     }
     if key not in allowed:
         raise HTTPException(400, f"clé inconnue : {key}")
@@ -610,7 +620,7 @@ def get_bulletin_meteo(wid: str, cid: int = 0):
     return {"bulletin": bulletin}
 
 # ===========================================================================
-# ENDPOINTS : COMBATS HEXAGONAUX (NOUVEAU v2.16)
+# ENDPOINTS : COMBATS HEXAGONAUX (v2.16)
 # ===========================================================================
 @app.post("/api/worlds/{wid}/bataille")
 def simuler_bataille(wid: str, data: BatailleIn, cid: int = 0):
@@ -654,7 +664,7 @@ def get_bulletin_batailles(wid: str, cid: int = 0, max_batailles: int = 10):
     return S.get_bulletin_batailles(wid, cid, max_batailles)
 
 # ===========================================================================
-# ENDPOINTS : DONJONS HEXAGONAUX (NOUVEAU v2.17)
+# ENDPOINTS : DONJONS HEXAGONAUX (v2.17)
 # ===========================================================================
 @app.post("/api/worlds/{wid}/donjon")
 def generer_donjon(wid: str, data: DonjonIn, cid: int = 0):
@@ -704,6 +714,52 @@ def get_stats_donjon(wid: str, donjon_id: str, cid: int = 0):
         raise HTTPException(404, "Donjon introuvable")
     import donjons_hex as DJ
     return DJ.get_statistiques_donjon(donjon)
+
+# ===========================================================================
+# ENDPOINTS : ÉVÉNEMENTS MJ (NOUVEAU v2.18)
+# ===========================================================================
+@app.post("/api/worlds/{wid}/evenement")
+def declencher_evenement(wid: str, data: EvenementIn, cid: int = 0):
+    """Déclenche manuellement un événement MJ."""
+    resultat = S.declencher_evenement(
+        wid, data.categorie, data.region_id, data.intensite, cid
+    )
+    if "erreur" in resultat:
+        raise HTTPException(400, resultat["erreur"])
+    return resultat
+
+@app.get("/api/worlds/{wid}/evenements")
+def get_evenements(
+    wid: str,
+    cid: int = 0,
+    categorie: Optional[str] = None,
+    region_id: Optional[int] = None
+):
+    """Retourne les événements, éventuellement filtrés."""
+    return S.get_evenements(wid, cid, categorie=categorie, region_id=region_id)
+
+@app.get("/api/worlds/{wid}/evenements/stats")
+def get_stats_evenements(wid: str, cid: int = 0):
+    """Retourne les statistiques des événements."""
+    return S.get_statistiques_evenements(wid, cid)
+
+@app.get("/api/worlds/{wid}/evenements/chaines")
+def get_chaines_actives(wid: str, cid: int = 0):
+    """Retourne les chaînes narratives actives."""
+    return S.get_chaines_actives(wid, cid)
+
+@app.get("/api/worlds/{wid}/evenements/chaines/{chaine_id}")
+def get_chaine_evenements(wid: str, chaine_id: str, cid: int = 0):
+    """Retourne l'historique d'une chaîne spécifique."""
+    chaine = S.get_chaine_evenements(wid, chaine_id, cid)
+    if not chaine:
+        raise HTTPException(404, "Chaîne introuvable")
+    return chaine
+
+@app.get("/api/worlds/{wid}/evenements/bulletin")
+def get_bulletin_evenements(wid: str, cid: int = 0, max_evenements: int = 10):
+    """Retourne le bulletin textuel des événements."""
+    return S.get_bulletin_evenements(wid, cid, max_evenements)
 
 # ===========================================================================
 # ENDPOINTS : HÉRALDIQUE
@@ -811,7 +867,7 @@ def data(wid: str, key: str):
     allowed = {
         "meta", "grid", "grid_continent", "grid_royaume", "grid_duche", "grid_tactique",
         "monde", "etats", "fiches", "fiches_heraldique", "ev", "tables", "quetes",
-        "bords", "monde_dynamique", "cours_royales", "meteo", "batailles", "donjons",
+        "bords", "monde_dynamique", "cours_royales", "meteo", "batailles", "donjons", "evenements",
     }
     if key not in allowed:
         raise HTTPException(400, "clé inconnue")
@@ -839,7 +895,7 @@ def map_png(wid: str, an: int = 0):
             p = cb / "frames" / ("an%02d.png" % an)
         else:
             p = cb / "map.png"
-    if not p.existses():
+    if not p.exists():
         raise HTTPException(404)
     return FileResponse(p)
 
