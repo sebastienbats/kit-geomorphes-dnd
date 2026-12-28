@@ -136,13 +136,12 @@ SEED ─► tuiles carrées (backtracking MRV)
 ```bash
 git clone https://github.com/sebastienbats/kit-geomorphes-dnd && cd kit-geomorphes-dnd/
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt          # Pillow>=9.0
+pip install -r requirements.txt
 ```
 
 ### Atelier web
 
 ```bash
-pip install -r server/requirements.txt   # fastapi, uvicorn[standard], pillow
 cd web && npm install                    # React/Vite/TS
 ```
 
