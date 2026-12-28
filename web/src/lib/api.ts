@@ -1,5 +1,5 @@
 // ===========================================================================
-// API Client — Kit Géomorphes Web v2.19
+// API Client — Kit Géomorphes Web v2.19.2
 // ===========================================================================
 // Client HTTP centralisé pour communiquer avec le backend FastAPI.
 // Tous les endpoints REST sont exposés sous forme de fonctions asynchrones.
@@ -51,57 +51,79 @@ if (process.env.NODE_ENV === 'development') {
 }
 
 // ===========================================================================
-// HELPERS — NORMALISATION DES DONNÉES BACKEND → FRONTEND
+// HELPERS — NORMALISATION BACKEND → FRONTEND
 // ===========================================================================
-// Le backend sérialise les grilles via GH.serialiser_grid_hex() qui produit
-// un format { w, h, grid: [[ [tile, k, e], ... ], ...] } (tuples).
-// Le frontend attend { width, height, tiles: HexTile[][] } (objets).
+// Le backend sérialise les grilles via GH.serialiser_grid_hex() qui peut
+// produire plusieurs formats selon la version :
+//   - { w, h, grid: [[ [tile, k, e], ... ], ...] }     (tuples)
+//   - { w, h, grid: [[ {tile:{...}, k, e}, ... ], ...] } (objets enveloppants)
+//   - { width, height, tiles: HexTile[][] }             (déjà normalisé)
 // Ces helpers font la traduction et évitent les crashs "undefined .map".
 // ===========================================================================
 
 /**
  * Extrait un HexTile d'une cellule quel que soit son format :
- *   - objet direct { id, nom, fam, edges, rotation }
  *   - tuple [tile, k, e]
- *   - tuple [tile, k, e, ...]
+ *   - objet { tile: {...}, k, e }
+ *   - objet plat { id, nom, fam, edges, rotation }
  */
 function extractTile(cell: any): any {
   if (cell == null) return null;
 
-  // Cas tuple [tile, k, e]
+  // A) Tableau (tuple sérialisé) : [tile, k, e]
   if (Array.isArray(cell)) {
-    const t = cell[0];
-    if (t && typeof t === 'object') {
+    const inner = cell[0];
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
       return {
-        id: t.id ?? '',
-        nom: t.nom ?? t.name ?? 'Inconnu',
-        fam: t.fam ?? t.biome ?? 'PL',
-        edges: Array.isArray(t.edges) ? t.edges : [],
-        rotation: typeof cell[1] === 'number' ? cell[1] : (t.rotation ?? 0),
+        id: inner.id ?? '',
+        nom: inner.nom ?? inner.name ?? 'Inconnu',
+        fam: inner.fam ?? inner.biome ?? 'PL',
+        edges: Array.isArray(inner.edges) ? inner.edges : [],
+        rotation: typeof cell[1] === 'number' ? cell[1] : (inner.rotation ?? 0),
       };
     }
-    // Cas tableau de tuiles déjà plates
-    if (t && typeof t === 'object' && t.fam) return t;
+    // Sous-forme : [ [id,nom,fam,edges], k, e ] (positionnel)
+    if (Array.isArray(inner) && inner.length >= 3) {
+      return {
+        id: inner[0] ?? '',
+        nom: inner[1] ?? 'Inconnu',
+        fam: inner[2] ?? 'PL',
+        edges: inner[3] ?? [],
+        rotation: cell[1] ?? 0,
+      };
+    }
     return null;
   }
 
-  // Cas objet direct
+  // B) Objet enveloppant la tuile sous une clé
   if (typeof cell === 'object') {
-    return {
-      id: cell.id ?? '',
-      nom: cell.nom ?? cell.name ?? 'Inconnu',
-      fam: cell.fam ?? cell.biome ?? 'PL',
-      edges: Array.isArray(cell.edges) ? cell.edges : [],
-      rotation: cell.rotation ?? 0,
-    };
+    const wrapped = cell.tile ?? cell.t ?? cell.hex ?? cell.cell;
+    if (wrapped && typeof wrapped === 'object') {
+      return {
+        id: wrapped.id ?? '',
+        nom: wrapped.nom ?? wrapped.name ?? 'Inconnu',
+        fam: wrapped.fam ?? wrapped.biome ?? 'PL',
+        edges: Array.isArray(wrapped.edges) ? wrapped.edges : [],
+        rotation: cell.k ?? wrapped.rotation ?? 0,
+      };
+    }
+    // C) Objet plat
+    if (cell.fam || cell.biome || cell.id || cell.nom) {
+      return {
+        id: cell.id ?? '',
+        nom: cell.nom ?? cell.name ?? 'Inconnu',
+        fam: cell.fam ?? cell.biome ?? 'PL',
+        edges: Array.isArray(cell.edges) ? cell.edges : [],
+        rotation: cell.rotation ?? cell.k ?? 0,
+      };
+    }
   }
-
   return null;
 }
 
 /**
  * Normalise la réponse backend en HexGrid { width, height, tiles }.
- * Gère les formats { w,h,grid }, { width,height,tiles }, et tableau brut.
+ * Gère les formats { w,h,grid }, { width,height,tiles }, { cells }, et tableau brut.
  */
 function normalizeHexGrid(data: any): HexGrid {
   if (!data) return { width: 0, height: 0, tiles: [] };
@@ -111,14 +133,15 @@ function normalizeHexGrid(data: any): HexGrid {
   if (Array.isArray(data)) rawGrid = data;
   else if (Array.isArray(data.grid)) rawGrid = data.grid;
   else if (Array.isArray(data.tiles)) rawGrid = data.tiles;
+  else if (Array.isArray(data.cells)) rawGrid = data.cells;
 
   if (!rawGrid) return { width: 0, height: 0, tiles: [] };
 
   const height = rawGrid.length;
-  const width = height > 0 ? rawGrid[0].length : 0;
+  const width = height > 0 ? (rawGrid[0]?.length ?? 0) : 0;
 
   const tiles: any[][] = rawGrid.map((row: any[]) =>
-    row.map((cell: any) =>
+    (row ?? []).map((cell: any) =>
       extractTile(cell) ?? {
         id: '',
         nom: 'Inconnu',
@@ -137,7 +160,7 @@ function normalizeHexGrid(data: any): HexGrid {
 }
 
 /**
- * Normalise la politique (realm) depuis monde_hex.json.
+ * Normalise un fichier de politique (pol_*.json / monde_hex.json).
  * Le backend stocke les régions sous la clé "royaumes" ; on les mappe
  * en "regions" pour le frontend. Gère aussi un payload de type grille
  * (fallback) et un objet déjà au bon format.
@@ -150,7 +173,6 @@ function normalizePolitique(data: any): {
   peages?: any[];
 } {
   if (!data) return { realm: [], caps: [], regions: [] };
-
   const realm = Array.isArray(data.realm) ? data.realm : [];
   const caps = Array.isArray(data.caps)
     ? data.caps.map((c: any) => (Array.isArray(c) ? [c[0], c[1]] : c))
@@ -171,7 +193,7 @@ function normalizePolitique(data: any): {
 }
 
 // ===========================================================================
-// MONDES
+// MONDES / JOBS
 // ===========================================================================
 
 /** Liste tous les mondes disponibles */
@@ -199,10 +221,6 @@ export const createWorld = async (params: {
 export const deleteWorld = async (wid: string): Promise<void> =>
   await api.delete(`/worlds/${wid}`);
 
-// ===========================================================================
-// JOBS
-// ===========================================================================
-
 /** Récupère le statut d'un job de génération */
 export const getJobStatus = async (jid: string): Promise<JobStatus> =>
   (await api.get(`/jobs/${jid}`)).data;
@@ -213,9 +231,9 @@ export const getJobStatus = async (jid: string): Promise<JobStatus> =>
 
 /**
  * Récupère une carte hexagonale à un niveau donné.
- * FIX v2.19 :
+ * FIX v2.19.2 :
  *   1. utilise l'endpoint multi-continents (respecte cid + gzip backend)
- *   2. normalise le format backend (tuples w/h/grid) → frontend (width/height/tiles)
+ *   2. normalise le format backend (tuples/objets w/h/grid) → frontend (width/height/tiles)
  */
 export const getHexGrid = async (
   wid: string,
@@ -247,20 +265,25 @@ export const getInteriorImageUrl = (
 
 /**
  * Récupère la politique (realm) d'un continent pour dessiner les frontières.
- * FIX v2.19 : pointe sur /data/monde (monde_hex.json contient realm/caps)
- * au lieu de l'endpoint hex qui renvoie la grille, puis normalise.
+ * FIX v2.19.2 : pointe sur /data/pol_{level} (pol_continent.json, pol_royaume.json, etc.)
+ * avec fallback sur /data/monde_hex pour le realm tactique.
  */
 export const getPolitique = async (
   wid: string,
-  level: string,
+  level: NavigationLevel,
   cid = 0
 ): Promise<{ realm: number[][]; caps: [number, number][]; regions: any[]; bords?: any[]; peages?: any[] }> => {
   try {
-    const raw = (await api.get(`/worlds/${wid}/continent/${cid}/data/monde`)).data;
+    const raw = (await api.get(`/worlds/${wid}/continent/${cid}/data/pol_${level}`)).data;
     return normalizePolitique(raw);
   } catch {
-    // Fallback : si monde_hex est absent, on renvoie un objet vide
-    return { realm: [], caps: [], regions: [] };
+    // Fallback : monde_hex (realm tactique)
+    try {
+      const raw = (await api.get(`/worlds/${wid}/continent/${cid}/data/monde_hex`)).data;
+      return normalizePolitique(raw);
+    } catch {
+      return normalizePolitique(null);
+    }
   }
 };
 
@@ -413,7 +436,7 @@ export const updateQuestStatus = async (
   })).data;
 
 // ===========================================================================
-// CHRONIQUES
+// CHRONIQUES  (FIX v2.19.2 : extraction .texte si objet)
 // ===========================================================================
 
 /** Récupère la chronique brute (JSON) */
@@ -425,10 +448,10 @@ export const getChronique = async (
   wid: string,
   cid = 0,
   style = 'annales_royales'
-): Promise<string> =>
-  (await api.get(`/worlds/${wid}/chronique/texte`, {
-    params: { cid, style },
-  })).data;
+): Promise<string> => {
+  const d = (await api.get(`/worlds/${wid}/chronique/texte`, { params: { cid, style } })).data;
+  return typeof d === 'string' ? d : (d?.texte ?? '');
+};
 
 /** Récupère la chronique d'une région spécifique */
 export const getChroniqueRegion = async (
@@ -436,13 +459,13 @@ export const getChroniqueRegion = async (
   regionId: number,
   cid = 0,
   style = 'annales_royales'
-) =>
-  (await api.get(`/worlds/${wid}/chronique/region/${regionId}`, {
-    params: { cid, style },
-  })).data;
+): Promise<string> => {
+  const d = (await api.get(`/worlds/${wid}/chronique/region/${regionId}`, { params: { cid, style } })).data;
+  return typeof d === 'string' ? d : (d?.texte ?? '');
+};
 
 // ===========================================================================
-// MÉTÉO
+// MÉTÉO  (FIX v2.19.2 : extraction .bulletin si objet)
 // ===========================================================================
 
 /** Récupère la météo actuelle à une position (x, y) */
@@ -480,8 +503,10 @@ export const getMeteoPrevision = async (
 export const getMeteoBulletin = async (
   wid: string,
   cid = 0
-): Promise<string> =>
-  (await api.get(`/worlds/${wid}/meteo/bulletin`, { params: { cid } })).data;
+): Promise<string> => {
+  const d = (await api.get(`/worlds/${wid}/meteo/bulletin`, { params: { cid } })).data;
+  return typeof d === 'string' ? d : (d?.bulletin ?? '');
+};
 
 // ===========================================================================
 // COMBATS
@@ -527,20 +552,24 @@ export const getRecitBataille = async (
   batailleId: string,
   cid = 0,
   style = 'annales_royales'
-) =>
-  (await api.get(`/worlds/${wid}/batailles/${batailleId}/recit`, {
+): Promise<string> => {
+  const d = (await api.get(`/worlds/${wid}/batailles/${batailleId}/recit`, {
     params: { cid, style },
   })).data;
+  return typeof d === 'string' ? d : (d?.texte ?? '');
+};
 
 /** Récupère le bulletin textuel des dernières batailles */
 export const getBattleBulletin = async (
   wid: string,
   cid = 0,
   maxBatailles = 10
-): Promise<string> =>
-  (await api.get(`/worlds/${wid}/batailles/bulletin`, {
+): Promise<string> => {
+  const d = (await api.get(`/worlds/${wid}/batailles/bulletin`, {
     params: { cid, max_batailles: maxBatailles },
   })).data;
+  return typeof d === 'string' ? d : (d?.bulletin ?? '');
+};
 
 // ===========================================================================
 // DONJONS
@@ -593,10 +622,12 @@ export const getDonjonResume = async (
   wid: string,
   donjonId: string,
   cid = 0
-) =>
-  (await api.get(`/worlds/${wid}/donjon/${donjonId}/resume`, {
+): Promise<string> => {
+  const d = (await api.get(`/worlds/${wid}/donjon/${donjonId}/resume`, {
     params: { cid },
   })).data;
+  return typeof d === 'string' ? d : (d?.resume ?? '');
+};
 
 /** Récupère les statistiques d'un donjon */
 export const getDonjonStats = async (
@@ -659,10 +690,12 @@ export const getEvenementBulletin = async (
   wid: string,
   cid = 0,
   maxEvenements = 10
-): Promise<string> =>
-  (await api.get(`/worlds/${wid}/evenements/bulletin`, {
+): Promise<string> => {
+  const d = (await api.get(`/worlds/${wid}/evenements/bulletin`, {
     params: { cid, max_evenements: maxEvenements },
   })).data;
+  return typeof d === 'string' ? d : (d?.bulletin ?? '');
+};
 
 // ===========================================================================
 // PNJ DE RENCONTRE
@@ -715,8 +748,8 @@ export const getRecitVoyage = async (
   arr: [number, number],
   cid = 0,
   style = 'annales_royales'
-) =>
-  (await api.get(`/worlds/${wid}/voyage/recit`, {
+): Promise<string> => {
+  const d = (await api.get(`/worlds/${wid}/voyage/recit`, {
     params: {
       cid,
       dep_x: dep[0],
@@ -726,6 +759,8 @@ export const getRecitVoyage = async (
       style,
     },
   })).data;
+  return typeof d === 'string' ? d : (d?.texte ?? '');
+};
 
 // ===========================================================================
 // TABLES LOCALES
