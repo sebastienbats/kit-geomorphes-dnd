@@ -91,19 +91,15 @@ export const getJobStatus = async (jid: string): Promise<JobStatus> =>
 // HEXMAPS & POLITIQUE
 // ===========================================================================
 
-/** Récupère une carte hexagonale à un niveau donné */
+/**
+ * Récupère une carte hexagonale à un niveau donné.
+ * FIX v2.19 : utilise l'endpoint multi-continents pour respecter le cid
+ * et gérer la compression gzip côté backend.
+ */
 export const getHexGrid = async (
   wid: string,
   level: NavigationLevel,
   cid = 0
-): Promise<HexGrid> =>
-  (await api.get(`/worlds/${wid}/hex/${level}`, { params: { cid } })).data;
-
-/** Récupère une carte hexagonale par continent (données brutes) */
-export const getHexGridByContinent = async (
-  wid: string,
-  cid: number,
-  level: NavigationLevel
 ): Promise<HexGrid> =>
   (await api.get(`/worlds/${wid}/continent/${cid}/hex/${level}`)).data;
 
