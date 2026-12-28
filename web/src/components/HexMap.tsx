@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
 import type { HexGrid, HexPosition, NavigationLevel } from '@/lib/types';
 import { useWorldStore } from '@/lib/store';
-import { getPolitique, getRegionsEnGuerre, getFichesHeraldique } from '@/lib/api';
+import { getPolitique, getRegionsEnGuerre, getFichesHeraldique, getContinentData } from '@/lib/api';
 import TileTooltip from './TileTooltip';
 import { HexOverlay } from './HexOverlay';
 
@@ -85,7 +85,13 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const totalH = h * 0.75 * (grid.height - 1) + h;
 
   // ===========================================================================
-  // CHARGEMENT DES DONNÉES POLITIQUES ET DE GUERRE (TOUS NIVEAUX)
+  // CHARGEMENT DES DONNÉES POLITIQUES ET DE GUERRE (FIX v2.19.3)
+  // ===========================================================================
+  // FIX v2.19.3 :
+  //   1. Charge les VRAIS noms depuis monde_dynamique.regions (id → nom)
+  //      au lieu de l'héraldique séquentielle (qui produisait "Région 29/30")
+  //   2. Vérifie que le realm a les mêmes dimensions que la grille affichée
+  //      (évite d'appliquer un realm continent 20×14 sur une grille tactique 20×20)
   // ===========================================================================
 
   useEffect(() => {
@@ -95,36 +101,51 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
     setRegionNames({});
     setLoadingOverlays(true);
 
-    // FIX v2.19.2 : charger la politique à TOUS les niveaux (plus seulement tactique)
-    // Chaque niveau a son propre fichier pol_{level}.json exposé par le backend
     Promise.all([
       getPolitique(worldId, level, continentId).catch(() => null),
       getRegionsEnGuerre(worldId, continentId).catch(() => null),
+      getContinentData(worldId, continentId, 'monde_dynamique').catch(() => null),
       getFichesHeraldique(worldId, continentId).catch(() => null),
-    ]).then(([politique, guerres, heraldique]) => {
-      // Carte des régions (realm)
-      if (politique?.realm && politique.realm.length > 0) {
+    ]).then(([politique, guerres, dynamique, heraldique]) => {
+      // 1. FRONTIÈRES : n'accepter le realm que s'il correspond à la grille affichée
+      if (
+        politique?.realm &&
+        Array.isArray(politique.realm) &&
+        politique.realm.length === grid.height &&
+        (politique.realm[0]?.length ?? 0) === grid.width
+      ) {
         setRealm(politique.realm);
+      } else {
+        // Échelle incohérente → pas de frontières (évite les zigzags)
+        setRealm(null);
       }
 
-      // Zones de guerre
-      if (guerres && Array.isArray(guerres)) {
+      // 2. ZONES DE GUERRE
+      if (Array.isArray(guerres)) {
         setZonesGuerre(guerres);
       }
 
-      // Noms des régions (depuis l'héraldique)
-      if (heraldique) {
-        const names: Record<number, string> = {};
+      // 3. NOMS : source fiable = monde_dynamique.regions (id → nom)
+      const names: Record<number, string> = {};
+      if (dynamique && Array.isArray(dynamique.regions)) {
+        dynamique.regions.forEach((r: any) => {
+          if (r && r.id != null && r.nom) {
+            names[r.id] = r.nom;
+          }
+        });
+      }
+      // Fallback héraldique uniquement si le monde dynamique est absent
+      if (Object.keys(names).length === 0 && heraldique) {
         let idx = 0;
         heraldique.royaumes?.forEach((f: any) => { names[idx++] = f.nom; });
         heraldique.duches?.forEach((f: any) => { names[idx++] = f.nom; });
         heraldique.baronnies?.forEach((f: any) => { names[idx++] = f.nom; });
-        setRegionNames(names);
       }
+      setRegionNames(names);
     }).finally(() => {
       setLoadingOverlays(false);
     });
-  }, [worldId, continentId, level]);
+  }, [worldId, continentId, level, grid.height, grid.width]);
 
   // ===========================================================================
   // GESTIONNAIRES D'ÉVÉNEMENTS SOURIS
