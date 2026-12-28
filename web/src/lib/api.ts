@@ -51,6 +51,126 @@ if (process.env.NODE_ENV === 'development') {
 }
 
 // ===========================================================================
+// HELPERS — NORMALISATION DES DONNÉES BACKEND → FRONTEND
+// ===========================================================================
+// Le backend sérialise les grilles via GH.serialiser_grid_hex() qui produit
+// un format { w, h, grid: [[ [tile, k, e], ... ], ...] } (tuples).
+// Le frontend attend { width, height, tiles: HexTile[][] } (objets).
+// Ces helpers font la traduction et évitent les crashs "undefined .map".
+// ===========================================================================
+
+/**
+ * Extrait un HexTile d'une cellule quel que soit son format :
+ *   - objet direct { id, nom, fam, edges, rotation }
+ *   - tuple [tile, k, e]
+ *   - tuple [tile, k, e, ...]
+ */
+function extractTile(cell: any): any {
+  if (cell == null) return null;
+
+  // Cas tuple [tile, k, e]
+  if (Array.isArray(cell)) {
+    const t = cell[0];
+    if (t && typeof t === 'object') {
+      return {
+        id: t.id ?? '',
+        nom: t.nom ?? t.name ?? 'Inconnu',
+        fam: t.fam ?? t.biome ?? 'PL',
+        edges: Array.isArray(t.edges) ? t.edges : [],
+        rotation: typeof cell[1] === 'number' ? cell[1] : (t.rotation ?? 0),
+      };
+    }
+    // Cas tableau de tuiles déjà plates
+    if (t && typeof t === 'object' && t.fam) return t;
+    return null;
+  }
+
+  // Cas objet direct
+  if (typeof cell === 'object') {
+    return {
+      id: cell.id ?? '',
+      nom: cell.nom ?? cell.name ?? 'Inconnu',
+      fam: cell.fam ?? cell.biome ?? 'PL',
+      edges: Array.isArray(cell.edges) ? cell.edges : [],
+      rotation: cell.rotation ?? 0,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Normalise la réponse backend en HexGrid { width, height, tiles }.
+ * Gère les formats { w,h,grid }, { width,height,tiles }, et tableau brut.
+ */
+function normalizeHexGrid(data: any): HexGrid {
+  if (!data) return { width: 0, height: 0, tiles: [] };
+
+  // Localiser la grille brute dans le payload
+  let rawGrid: any[] | null = null;
+  if (Array.isArray(data)) rawGrid = data;
+  else if (Array.isArray(data.grid)) rawGrid = data.grid;
+  else if (Array.isArray(data.tiles)) rawGrid = data.tiles;
+
+  if (!rawGrid) return { width: 0, height: 0, tiles: [] };
+
+  const height = rawGrid.length;
+  const width = height > 0 ? rawGrid[0].length : 0;
+
+  const tiles: any[][] = rawGrid.map((row: any[]) =>
+    row.map((cell: any) =>
+      extractTile(cell) ?? {
+        id: '',
+        nom: 'Inconnu',
+        fam: 'PL',
+        edges: [],
+        rotation: 0,
+      }
+    )
+  );
+
+  return {
+    width: data.width ?? data.w ?? width,
+    height: data.height ?? data.h ?? height,
+    tiles,
+  };
+}
+
+/**
+ * Normalise la politique (realm) depuis monde_hex.json.
+ * Le backend stocke les régions sous la clé "royaumes" ; on les mappe
+ * en "regions" pour le frontend. Gère aussi un payload de type grille
+ * (fallback) et un objet déjà au bon format.
+ */
+function normalizePolitique(data: any): {
+  realm: number[][];
+  caps: [number, number][];
+  regions: any[];
+  bords?: any[];
+  peages?: any[];
+} {
+  if (!data) return { realm: [], caps: [], regions: [] };
+
+  const realm = Array.isArray(data.realm) ? data.realm : [];
+  const caps = Array.isArray(data.caps)
+    ? data.caps.map((c: any) => (Array.isArray(c) ? [c[0], c[1]] : c))
+    : [];
+  const regions = Array.isArray(data.regions)
+    ? data.regions
+    : Array.isArray(data.royaumes)
+    ? data.royaumes
+    : [];
+
+  return {
+    realm,
+    caps,
+    regions,
+    bords: Array.isArray(data.bords) ? data.bords : [],
+    peages: Array.isArray(data.peages) ? data.peages : [],
+  };
+}
+
+// ===========================================================================
 // MONDES
 // ===========================================================================
 
@@ -93,15 +213,18 @@ export const getJobStatus = async (jid: string): Promise<JobStatus> =>
 
 /**
  * Récupère une carte hexagonale à un niveau donné.
- * FIX v2.19 : utilise l'endpoint multi-continents pour respecter le cid
- * et gérer la compression gzip côté backend.
+ * FIX v2.19 :
+ *   1. utilise l'endpoint multi-continents (respecte cid + gzip backend)
+ *   2. normalise le format backend (tuples w/h/grid) → frontend (width/height/tiles)
  */
 export const getHexGrid = async (
   wid: string,
   level: NavigationLevel,
   cid = 0
-): Promise<HexGrid> =>
-  (await api.get(`/worlds/${wid}/continent/${cid}/hex/${level}`)).data;
+): Promise<HexGrid> => {
+  const raw = (await api.get(`/worlds/${wid}/continent/${cid}/hex/${level}`)).data;
+  return normalizeHexGrid(raw);
+};
 
 /** Récupère les infos d'une tuile spécifique */
 export const getTileInfo = async (
@@ -122,13 +245,24 @@ export const getInteriorImageUrl = (
 ): string =>
   `/api/worlds/${wid}/interieur/${x}/${y}?cid=${cid}&sat=${sat}`;
 
-/** Récupère la politique (realm) d'un continent pour dessiner les frontières */
+/**
+ * Récupère la politique (realm) d'un continent pour dessiner les frontières.
+ * FIX v2.19 : pointe sur /data/monde (monde_hex.json contient realm/caps)
+ * au lieu de l'endpoint hex qui renvoie la grille, puis normalise.
+ */
 export const getPolitique = async (
   wid: string,
   level: string,
   cid = 0
-): Promise<{ realm: number[][]; caps: [number, number][]; regions: any[]; bords?: any[]; peages?: any[] }> =>
-  (await api.get(`/worlds/${wid}/continent/${cid}/hex/${level}`, { params: { cid } })).data;
+): Promise<{ realm: number[][]; caps: [number, number][]; regions: any[]; bords?: any[]; peages?: any[] }> => {
+  try {
+    const raw = (await api.get(`/worlds/${wid}/continent/${cid}/data/monde`)).data;
+    return normalizePolitique(raw);
+  } catch {
+    // Fallback : si monde_hex est absent, on renvoie un objet vide
+    return { realm: [], caps: [], regions: [] };
+  }
+};
 
 /** Récupère les données brutes d'un continent */
 export const getContinentData = async (
