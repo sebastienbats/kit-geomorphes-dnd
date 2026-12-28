@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.18 (DONJONS HEXAGONAUX INTÉGRÉS)
+Couche service du Kit Géomorphes Web — v2.19 (ÉVÉNEMENTS MJ INTÉGRÉS)
 ==========================================================================
 
 ARCHITECTURE :
@@ -50,12 +50,17 @@ ARCHITECTURE :
     Résolution tactique simple, pertes, occupation temporaire, commandants PNJ.
     Narration détaillée des batailles intégrée aux chroniques.
 
-  Donjons hexagonaux (v2.18 — NOUVEAU) :
+  Donjons hexagonaux (v2.18) :
     Génération procédurale de donjons (donjons_hex v1.0).
     8 types × 10 biomes = 80 thèmes uniques.
     Semi-persistants : salles conservées, monstres régénérés.
-    PNJ spéciaux : gardien, prisonnier, marchand.
-    Trésors proportionnels à la difficulté.
+
+  Événements MJ (v2.19 — NOUVEAU) :
+    Orchestrateur d'événements narratifs et gameplay (evenements_hex v1.0).
+    6 catégories × 5 sous-types = 30 événements uniques.
+    Chaînes narratives (2-3 actes) avec mémoire d'état.
+    Déclenchement semi-automatique (1/an) + manuel via API.
+    Intègre météo, combats, donjons selon le type d'événement.
 
 CORRECTIFS :
   v2.10 : Intégration complète des modules hexagonaux
@@ -66,9 +71,10 @@ CORRECTIFS :
   v2.15 : Intégration complète de meteo_hex.py
   v2.16 : Correction bug UnboundLocalError dans get_bulletin_meteo()
   v2.17 : Intégration complète de combats_hex.py
-  v2.18 (NOUVEAU) : Intégration complète de donjons_hex.py
-    * Ajout de generer_donjon, get_donjon, regenerer_monstres_donjon, lister_donjons
-    * Mise à jour de audit() pour inclure le module donjons_hex (15/15)
+  v2.18 : Intégration complète de donjons_hex.py
+  v2.19 (NOUVEAU) : Intégration complète de evenements_hex.py
+    * Ajout de declencher_evenement, get_evenements, get_statistiques_evenements, etc.
+    * Mise à jour de audit() pour inclure le module evenements_hex (16/16)
 """
 import io
 import json
@@ -106,7 +112,8 @@ _MODULES_REQUIS = [
     'pnj_rencontre_hex',
     'meteo_hex',
     'combats_hex',
-    'donjons_hex',  # NOUVEAU v2.18
+    'donjons_hex',
+    'evenements_hex',  # NOUVEAU v2.19
 ]
 
 for mod in _MODULES_REQUIS:
@@ -135,7 +142,8 @@ import pnj_hex as PH_PNJ
 import pnj_rencontre_hex as PRH
 import meteo_hex as MH
 import combats_hex as CB
-import donjons_hex as DJ  # NOUVEAU v2.18
+import donjons_hex as DJ
+import evenements_hex as EH  # NOUVEAU v2.19
 
 # ===========================================================================
 # CONFIGURATION GLOBALE
@@ -848,7 +856,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.18)")
+    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.19)")
     job.pct = 97
 
     return {
@@ -1846,7 +1854,7 @@ def audit():
     modules_a_verifier = {
         'GH': GH, 'IH': IH, 'HU': HU, 'PH': PH, 'KH': KH,
         'RH': RH, 'QH': QH, 'HH': HH, 'CH': CH, 'DH': DH,
-        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH, 'CB': CB, 'DJ': DJ  # NOUVEAU v2.18
+        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH, 'CB': CB, 'DJ': DJ, 'EH': EH  # NOUVEAU v2.19
     }
 
     for mod_name, mod in modules_a_verifier.items():
@@ -1855,7 +1863,7 @@ def audit():
             modules_ok = False
 
     if modules_ok:
-        checks.append("✅ Tous les modules hexagonaux chargés (15/15)")
+        checks.append("✅ Tous les modules hexagonaux chargés (16/16)")
 
     try:
         nb_tuiles = len(GH.CATALOGUE_HEX)
@@ -2052,7 +2060,7 @@ def get_bulletin_batailles(wid, cid=0, max_batailles=10):
     return CB.generer_bulletin_batailles(monde, max_batailles=max_batailles)
 
 # ===========================================================================
-# 20) DONJONS HEXAGONAUX — OPÉRATIONS À LA DEMANDE (NOUVEAU v2.18)
+# 20) DONJONS HEXAGONAUX (v2.18)
 # ===========================================================================
 def generer_donjon(wid, x, y, difficulte="moyenne", type_donjon=None, cid=0):
     """
@@ -2160,3 +2168,97 @@ def lister_donjons(wid, cid=0):
             })
     
     return donjons
+
+# ===========================================================================
+# 21) ÉVÉNEMENTS MJ — OPÉRATIONS À LA DEMANDE (NOUVEAU v2.19)
+# ===========================================================================
+def declencher_evenement(wid, categorie, region_id=None, intensite=None, cid=0):
+    """
+    Déclenche manuellement un événement MJ.
+    
+    PARAMÈTRES :
+      wid : ID du monde
+      categorie : "crise", "opportunite", "mystere", "social", "naturel", "magique"
+      region_id : région ciblée (None = aléatoire)
+      intensite : "mineure", "moyenne", "majeure" (None = auto)
+      cid : ID du continent
+    """
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return {"erreur": "Monde dynamique non disponible"}
+    
+    W = load_world(wid, cid)
+    if not W:
+        return {"erreur": "Monde introuvable"}
+    
+    # Sélectionner un événement de la catégorie
+    evenements_categorie = [
+        (type_evt, data) 
+        for type_evt, data in EH.EVENEMENTS.items() 
+        if data["categorie"] == categorie
+    ]
+    
+    if not evenements_categorie:
+        return {"erreur": f"Catégorie inconnue : {categorie}"}
+    
+    type_evenement, _ = random.choice(evenements_categorie)
+    
+    # Générer l'événement
+    evenement = EH.generer_evenement(
+        type_evenement, monde,
+        region_id=region_id,
+        intensite=intensite,
+        seed=W["seed"] + int(time.time()) % 100000
+    )
+    
+    if "erreur" in evenement:
+        return evenement
+    
+    # Appliquer les conséquences
+    EH.appliquer_consequences_evenement(evenement, monde)
+    
+    # Sauvegarder
+    DH.sauvegarder_monde(monde, W["bundle"] / "monde_dynamique.json")
+    
+    return evenement
+
+def get_evenements(wid, cid=0, categorie=None, region_id=None):
+    """Retourne les événements, éventuellement filtrés."""
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return []
+    
+    if categorie:
+        return EH.get_evenements_par_categorie(monde, categorie)
+    if region_id is not None:
+        return EH.get_evenements_par_region(monde, region_id)
+    
+    return monde.get("evenements_globaux", [])
+
+def get_statistiques_evenements(wid, cid=0):
+    """Retourne les statistiques globales des événements."""
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return {}
+    return EH.get_statistiques_evenements(monde)
+
+def get_chaines_actives(wid, cid=0):
+    """Retourne les chaînes narratives actives."""
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return []
+    return EH.get_chaines_actives(monde)
+
+def get_chaine_evenements(wid, chaine_id, cid=0):
+    """Retourne l'historique d'une chaîne spécifique."""
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return None
+    return EH.get_chaine_evenements(monde, chaine_id)
+
+def get_bulletin_evenements(wid, cid=0, max_evenements=10):
+    """Retourne le bulletin textuel des événements."""
+    monde = get_monde_dynamique(wid, cid)
+    if not monde:
+        return ""
+    return EH.generer_bulletin_evenements(monde, max_evenements)
