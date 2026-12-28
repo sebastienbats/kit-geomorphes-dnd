@@ -1,9 +1,9 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { getDonjons, genererDonjon } from '@/lib/api';
+import { getDonjons, genererDonjon, getHexGrid } from '@/lib/api';
 import type { Donjon } from '@/lib/types';
-import { Castle, Loader2, AlertCircle, RefreshCw, MapPin } from 'lucide-react';
+import { Castle, Loader2, AlertCircle, MapPin, Search } from 'lucide-react';
 
 // ===========================================================================
 // COMPOSANT PRINCIPAL
@@ -81,22 +81,52 @@ export default function DungeonPanel({ worldId, continentId = 0 }: DungeonPanelP
   }, [worldId, continentId]);
 
   // ===========================================================================
-  // GÉNÉRATION D'UN NOUVEAU DONJON
+  // GÉNÉRATION D'UN NOUVEAU DONJON (FIX v2.19.3 : scan DN/UD)
+  // ===========================================================================
+  // FIX v2.19.3 : le backend refuse de générer un donjon si la tuile n'est
+  // pas DN (Donjon) ou UD (Underdark). On scanne donc la grille tactique
+  // pour trouver une tuile valide avant de demander la génération.
   // ===========================================================================
 
   const create = async () => {
     setGenerating(true);
     setError(null);
     try {
-      // Position aléatoire sur la grille tactique (20x20)
-      const x = Math.floor(Math.random() * 20);
-      const y = Math.floor(Math.random() * 20);
+      // 1. Récupérer la grille tactique pour trouver une tuile DN ou UD
+      const grid = await getHexGrid(worldId, 'tactique', continentId);
+      
+      // 2. Scanner la grille pour trouver toutes les tuiles DN ou UD
+      const candidates: Array<{ x: number; y: number; fam: string }> = [];
+      
+      for (let y = 0; y < grid.height; y++) {
+        for (let x = 0; x < grid.width; x++) {
+          const tile = grid.tiles[y]?.[x];
+          if (tile && (tile.fam === 'DN' || tile.fam === 'UD')) {
+            candidates.push({ x, y, fam: tile.fam });
+          }
+        }
+      }
+      
+      // 3. Vérifier qu'au moins une tuile valide existe
+      if (candidates.length === 0) {
+        setError("Aucune tuile Donjon (DN) ou Underdark (UD) trouvée sur cette carte. Générez un nouveau monde avec plus de features.");
+        setGenerating(false);
+        return;
+      }
+      
+      // 4. Choisir une tuile aléatoire parmi les candidates
+      const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+      const targetX = chosen.x;
+      const targetY = chosen.y;
+      
+      // 5. Choisir une difficulté aléatoire
       const difficultes: Array<'facile' | 'moyenne' | 'élevée' | 'légendaire'> = [
         'facile', 'moyenne', 'élevée', 'légendaire',
       ];
       const difficulte = difficultes[Math.floor(Math.random() * difficultes.length)];
-
-      await genererDonjon(worldId, x, y, difficulte, continentId);
+      
+      // 6. Générer le donjon à cette position valide
+      await genererDonjon(worldId, targetX, targetY, difficulte, continentId);
       await load(); // Recharge la liste
     } catch (err: any) {
       setError(err?.response?.data?.detail || err?.message || 'Erreur lors de la génération');
