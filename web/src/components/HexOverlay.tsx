@@ -30,12 +30,13 @@ export interface HexOverlayProps {
 }
 
 // ===========================================================================
-// GÉOMÉTRIE HEXAGONALE (pointy-top, même convention que HexMap)
+// GÉOMÉTRIE HEXAGONALE (pointy-top, convention identique à HexMap.tsx)
 // ===========================================================================
 
 /**
  * Calcule les 6 sommets d'un hexagone pointy-top.
  * Convention identique à HexMap.tsx : angle de départ -π/6.
+ * Indices : 0=NE-est, 1=SE-est, 2=bas, 3=SO-ouest, 4=NO-ouest, 5=haut
  */
 function hexVerts(cx: number, cy: number, size: number): { x: number; y: number }[] {
   return Array.from({ length: 6 }, (_, i) => {
@@ -45,17 +46,21 @@ function hexVerts(cx: number, cy: number, size: number): { x: number; y: number 
 }
 
 /**
- * Voisins d'une cellule (offset pair-récolonne, pointy-top).
- * Même convention que HexMap.tsx.
+ * Table des 3 directions "avant" (est, SE, SO) avec les indices des 2 sommets partagés.
+ * Les 3 directions inverses (ouest, NO, NE) sont couvertes depuis l'autre cellule,
+ * ce qui évite tout doublon SANS clé canonique fragile.
+ * 
+ * FIX v2.19.4 : remplace la recherche par distance (Math.hypot < 1.5) qui pouvait
+ * rater des arêtes à cause des arrondis flottants → frontières discontinues.
  */
-const NEIGHBORS = (y: number) => [
-  { dx: 1, dy: 0 },
-  { dx: -1, dy: 0 },
-  { dx: 0, dy: 1 },
-  { dx: 0, dy: -1 },
-  { dx: 1, dy: y % 2 === 0 ? -1 : 1 },
-  { dx: -1, dy: y % 2 === 0 ? -1 : 1 },
-];
+const FORWARD_DIRS = (y: number) => {
+  const even = y % 2 === 0;
+  return [
+    { dx: 1,  dy: 0, v: [0, 1] as [number, number] },            // est : sommets 0-1
+    { dx: even ? 0 : 1,  dy: 1, v: [1, 2] as [number, number] }, // sud-est : sommets 1-2
+    { dx: even ? -1 : 0, dy: 1, v: [2, 3] as [number, number] }, // sud-ouest : sommets 2-3
+  ];
+};
 
 // ===========================================================================
 // COMPOSANT PRINCIPAL
@@ -98,17 +103,21 @@ export function HexOverlay({
 }
 
 // ===========================================================================
-// CALCUL DES FRONTIÈRES POLITIQUES (FIX : arêtes partagées)
+// CALCUL DES FRONTIÈRES POLITIQUES (FIX v2.19.4 : table de directions)
 // ===========================================================================
 /**
  * Dessine les frontières politiques en suivant les ARÊTES PARTAGÉES
- * entre hexagones de régions différentes (au lieu de relier les centres).
+ * entre hexagones de régions différentes.
+ * 
+ * FIX v2.19.4 : utilise une table direction → indices de sommets au lieu
+ * de la recherche par distance (Math.hypot < 1.5) qui pouvait rater des
+ * arêtes à cause des arrondis flottants → frontières discontinues.
  * 
  * Algorithme :
- * 1. Pour chaque paire de cellules adjacentes de régions différentes
- * 2. Calculer les 6 sommets de chaque hexagone
- * 3. Trouver les 2 sommets communs (distance < 1.5px)
- * 4. Dessiner une ligne entre ces 2 sommets = l'arête partagée
+ * 1. Pour chaque cellule, tester les 3 directions "avant" (est, SE, SO)
+ * 2. Si le voisin est dans une région différente, dessiner l'arête
+ * 3. Les 3 directions inverses sont couvertes depuis l'autre cellule
+ * → zéro trou, zéro doublon, zéro clé canonique fragile
  */
 function computeBorders(
   grid: HexGrid,
@@ -119,57 +128,36 @@ function computeBorders(
   if (!realm || !hexToPixel || !hexSize) return null;
 
   const lines: JSX.Element[] = [];
-  const drawn = new Set<string>();
 
   for (let y = 0; y < grid.height; y++) {
     for (let x = 0; x < grid.width; x++) {
       const rA = realm[y]?.[x];
-      if (rA === undefined || rA === -1) continue;
+      if (rA === undefined || rA === null || rA < 0) continue;
 
       const cA = hexToPixel(x, y);
       const vertsA = hexVerts(cA.x, cA.y, hexSize);
 
-      for (const { dx, dy } of NEIGHBORS(y)) {
-        const nx = x + dx;
-        const ny = y + dy;
+      for (const d of FORWARD_DIRS(y)) {
+        const nx = x + d.dx;
+        const ny = y + d.dy;
         if (nx < 0 || nx >= grid.width || ny < 0 || ny >= grid.height) continue;
 
         const rB = realm[ny]?.[nx];
-        if (rB === undefined || rB === -1 || rB === rA) continue;
+        if (rB === undefined || rB === null || rB < 0 || rB === rA) continue;
 
-        // Clé canonique pour ne dessiner chaque arête qu'une fois
-        const key = x < nx || (x === nx && y < ny)
-          ? `${x}-${y}-${nx}-${ny}`
-          : `${nx}-${ny}-${x}-${y}`;
-        if (drawn.has(key)) continue;
-        drawn.add(key);
-
-        // Trouver les 2 sommets communs entre A et B = l'arête partagée
-        const cB = hexToPixel(nx, ny);
-        const vertsB = hexVerts(cB.x, cB.y, hexSize);
-        const common: { x: number; y: number }[] = [];
-        
-        for (const va of vertsA) {
-          for (const vb of vertsB) {
-            if (Math.hypot(va.x - vb.x, va.y - vb.y) < 1.5) {
-              common.push(va);
-              break;
-            }
-          }
-        }
-        
-        if (common.length < 2) continue;
-
+        // Les 2 sommets partagés sont connus par construction
+        const [i, j] = d.v;
         lines.push(
           <line
-            key={`border-${key}`}
-            x1={common[0].x}
-            y1={common[0].y}
-            x2={common[1].x}
-            y2={common[1].y}
+            key={`b-${x}-${y}-${d.dx}-${d.dy}`}
+            x1={vertsA[i].x}
+            y1={vertsA[i].y}
+            x2={vertsA[j].x}
+            y2={vertsA[j].y}
             stroke="#FFD700"
             strokeWidth={2}
-            opacity={0.7}
+            strokeLinecap="round"
+            opacity={0.75}
           />
         );
       }
@@ -270,7 +258,7 @@ function computeRegionLabels(
   for (let y = 0; y < grid.height; y++) {
     for (let x = 0; x < grid.width; x++) {
       const regionId = realm[y]?.[x];
-      if (regionId === undefined || regionId === -1) continue;
+      if (regionId === undefined || regionId === null || regionId < 0) continue;
       if (drawn.has(regionId)) continue;
       drawn.add(regionId);
 
