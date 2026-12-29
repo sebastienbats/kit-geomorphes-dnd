@@ -6,6 +6,7 @@ import { useWorldStore } from '@/lib/store';
 import { getPolitique, getRegionsEnGuerre, getFichesHeraldique, getContinentData } from '@/lib/api';
 import TileTooltip from './TileTooltip';
 import { HexOverlay } from './HexOverlay';
+import { HydroOverlay } from './HydroOverlay';
 
 // ===========================================================================
 // CONSTANTES : COULEURS ET ICÔNES PAR BIOME
@@ -64,6 +65,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [showBorders, setShowBorders] = useState(true);
   const [showWars, setShowWars] = useState(true);
   const [showLabels, setShowLabels] = useState(false);
+  const [showHydro, setShowHydro] = useState(true); // NOUVEAU : toggle rivières/routes
   const [loadingOverlays, setLoadingOverlays] = useState(false);
 
   // ===========================================================================
@@ -246,6 +248,16 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
         >
           🏷️
         </button>
+        {/* NOUVEAU : toggle rivières & routes */}
+        <button
+          onClick={() => setShowHydro(!showHydro)}
+          className={`bg-slate-800 hover:bg-slate-700 text-white w-10 h-10 rounded-lg border shadow-lg text-xs transition-colors ${
+            showHydro ? 'border-cyan-500' : 'border-slate-600'
+          }`}
+          title="Rivières & routes"
+        >
+          💧
+        </button>
       </div>
 
       {/* =================================================================== */}
@@ -369,6 +381,19 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
               hexSize={size}
               showRegionNames={showLabels}
               regionNames={regionNames}
+            />
+          )}
+
+          {/* ---------------------------------------------------------------- */}
+          {/* NOUVEAU : OVERLAY HYDRO (rivières, routes, ponts) */}
+          {/* ---------------------------------------------------------------- */}
+          {showHydro && (
+            <HydroOverlay
+              grid={grid}
+              hexToPixel={hexToPixel}
+              hexSize={size}
+              showRivers={true}
+              showRoutes={true}
             />
           )}
         </g>
