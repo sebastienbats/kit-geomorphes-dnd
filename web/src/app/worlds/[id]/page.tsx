@@ -7,9 +7,21 @@ import { ArrowLeft, Loader2, AlertCircle, Compass } from 'lucide-react';
 import { getWorldDetails, getHexGrid } from '@/lib/api';
 import type { WorldDetails, HexGrid, NavigationLevel } from '@/lib/types';
 import HexMap from '@/components/HexMap';
+import WorldView from '@/components/WorldView';
 import Sidebar from '@/components/Sidebar';
 import Breadcrumb from '@/components/Breadcrumb';
 import { useWorldStore } from '@/lib/store';
+
+// ===========================================================================
+// PAGE DE VISUALISATION D'UN MONDE
+// ===========================================================================
+// Gère les 5 échelles de navigation fractale :
+//   monde → continent → royaume → duché → tactique
+//
+// L'échelle 'monde' est spéciale : elle n'a PAS de grille hexagonale
+// associée (le backend ne connaît pas /hex/monde). Elle affiche à la
+// place la galerie WorldView (une mini-hexmap par continent).
+// ===========================================================================
 
 export default function WorldViewPage() {
   const params = useParams();
@@ -22,7 +34,7 @@ export default function WorldViewPage() {
     loading, setLoading,
     error, setError,
     continentId, setContinent,
-    activeTab, setTab
+    activeTab, setTab,
   } = useWorldStore();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -30,17 +42,30 @@ export default function WorldViewPage() {
   // ===========================================================================
   // CHARGEMENT DES DONNÉES
   // ===========================================================================
+  // FIX v2.19.4 : l'échelle 'monde' ne correspond à aucune grille hexagonale.
+  // Le backend renvoie 400 sur GET /hex/monde. On court-circuite donc
+  // l'appel à getHexGrid quand level === 'monde', et on laisse WorldView
+  // charger lui-même les grilles continent de chaque cid.
+  // ===========================================================================
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [w, g] = await Promise.all([
-        getWorldDetails(wid, continentId),
-        getHexGrid(wid, level, continentId),
-      ]);
-      setWorld(w);
-      setGrid(g);
+      if (level === 'monde') {
+        // Vue d'ensemble : on charge uniquement les détails du monde.
+        // La galerie WorldView chargera elle-même les grilles continent.
+        const w = await getWorldDetails(wid, continentId);
+        setWorld(w);
+        setGrid(null); // pas de grille à afficher à l'échelle monde
+      } else {
+        const [w, g] = await Promise.all([
+          getWorldDetails(wid, continentId),
+          getHexGrid(wid, level, continentId),
+        ]);
+        setWorld(w);
+        setGrid(g);
+      }
     } catch (e: any) {
       setError(e?.message || 'Erreur de chargement');
     } finally {
@@ -53,21 +78,18 @@ export default function WorldViewPage() {
   }, [loadData]);
 
   // ===========================================================================
-  // GESTIONNAIRE DE CHANGEMENT DE NIVEAU (pour le Breadcrumb)
+  // NAVIGATION ENTRE ÉCHELLES (Breadcrumb)
+  // ===========================================================================
+  // On se contente de changer le level : le useEffect [loadData] se déclenche
+  // automatiquement et recharge les bonnes données (grille OU vue monde).
   // ===========================================================================
 
   const handleLevelChange = (newLevel: NavigationLevel) => {
     setLevel(newLevel);
-    setLoading(true);
-    setError(null);
-    getHexGrid(wid, newLevel, continentId)
-      .then((newGrid) => setGrid(newGrid))
-      .catch((e) => setError(e?.message || 'Erreur de chargement de la carte'))
-      .finally(() => setLoading(false));
   };
 
   // ===========================================================================
-  // ÉTATS DE CHARGEMENT ET D'ERREUR
+  // ÉTATS PLEIN ÉCRAN
   // ===========================================================================
 
   if (loading && !world) {
@@ -115,10 +137,10 @@ export default function WorldViewPage() {
           </Link>
           <div className="min-w-0">
             <h1 className="text-lg font-bold text-white truncate">
-              {world?.meta.name}
+              {world?.meta?.name}
             </h1>
             <p className="text-xs text-slate-400">
-              Seed: {world?.seed} • {world?.heraldique.royaumes_count} royaumes
+              Seed: {world?.seed} • {world?.heraldique?.royaumes_count} royaumes
             </p>
           </div>
         </div>
@@ -134,35 +156,48 @@ export default function WorldViewPage() {
       </header>
 
       {/* ===================================================================== */}
-      {/* FIL D'ARIANE - NAVIGATION FRACTALE */}
+      {/* FIL D'ARIANE - NAVIGATION FRACTALE (5 échelles) */}
       {/* ===================================================================== */}
       <div className="px-4 py-2 border-b border-slate-700 bg-slate-900/50 overflow-x-auto">
         <Breadcrumb
           level={level}
           worldId={wid}
-          worldName={world?.meta.name}
+          worldName={world?.meta?.name}
           continentId={continentId}
           onLevelChange={handleLevelChange}
         />
       </div>
 
       {/* ===================================================================== */}
-      {/* BODY : CARTE + SIDEBAR */}
+      {/* BODY : CARTE (Monde OU HexMap) + SIDEBAR */}
       {/* ===================================================================== */}
       <div className="flex-1 flex overflow-hidden relative">
         {/* ------------------------------------------------------------------- */}
-        {/* CARTE HEXAGONALE */}
+        {/* ZONE CARTE : vue galerie des continents OU hexmap selon l'échelle */}
         {/* ------------------------------------------------------------------- */}
-        <div className="flex-1 relative">
-          {grid && (
+        <div className="flex-1 relative overflow-hidden">
+          {level === 'monde' ? (
+            <WorldView
+              worldId={wid}
+              continentId={continentId}
+              setContinent={setContinent}
+              setLevel={setLevel}
+            />
+          ) : grid ? (
             <HexMap
               grid={grid}
               worldId={wid}
               continentId={continentId}
               level={level}
             />
+          ) : (
+            <div className="absolute inset-0 flex items-center justify-center bg-slate-950">
+              <Loader2 className="w-8 h-8 text-blue-400 animate-spin" />
+            </div>
           )}
-          {loading && (
+
+          {/* Spinner global (sauf vue Monde qui gère son propre loading) */}
+          {loading && level !== 'monde' && (
             <div className="absolute inset-0 bg-slate-900/50 flex items-center justify-center pointer-events-none z-10">
               <Loader2 className="w-8 h-8 text-blue-400 animate-spin" />
             </div>
