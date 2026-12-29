@@ -9,92 +9,203 @@ export interface HydroOverlayProps {
   hexSize: number;
   showRivers?: boolean;
   showRoutes?: boolean;
+  smoothRivers?: boolean;
 }
 
-// Sommets 0..5 (angle = i*60° - 30°), convention HexMap.tsx.
-function hexVerts(cx: number, cy: number, size: number) {
-  return Array.from({ length: 6 }, (_, i) => {
-    const a = (Math.PI / 3) * i - Math.PI / 6;
-    return { x: cx + size * Math.cos(a), y: cy + size * Math.sin(a) };
-  });
-}
+// ---------------------------------------------------------------------------
+// Marqueurs (codes réels confirmés par votre script : c, r, v, k)
+// ---------------------------------------------------------------------------
+const RIVER_MARKERS = new Set(['c', 'r']);
+const ROUTE_MARKERS = new Set(['v', 'k']);
 
-// 3 directions "avant" → index d'edge de la tuile courante.
-const FORWARD_EDGES = (y: number) => {
-  const even = y % 2 === 0;
-  return [
-    { edge: 0, dx: 1,  dy: 0 },
-    { edge: 1, dx: even ? 0 : 1,  dy: 1 },
-    { edge: 2, dx: even ? -1 : 0, dy: 1 },
-  ];
+// ---------------------------------------------------------------------------
+// Géométrie pointy-top + table arête → voisin (odd-r, lignes impaires décalées)
+// edge i = segment entre sommet i et i+1, orienté à l'angle i*60°
+//   0=E, 1=SE, 2=SW, 3=W, 4=NW, 5=NE
+// ---------------------------------------------------------------------------
+const EDGE_NEIGHBOR: Record<'even' | 'odd', [number, number][]> = {
+  even: [[1, 0], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1]],
+  odd:  [[1, 0], [1, 1], [0, 1], [-1, 0], [0, -1], [1, -1]],
 };
+function neighborByEdge(x: number, y: number, edge: number): [number, number] {
+  const table = y % 2 === 0 ? EDGE_NEIGHBOR.even : EDGE_NEIGHBOR.odd;
+  const [dx, dy] = table[edge];
+  return [x + dx, y + dy];
+}
+// Arête opposée (pour cohérence A↔B)
+const OPPOSITE = [3, 4, 5, 0, 1, 2];
 
-// Styles par marqueur d'arête (codes réels du backend)
-const MARKER_STYLE: Record<string, { color: string; width: number; type: 'river' | 'route' | 'bridge' }> = {
-  c:   { color: '#38bdf8', width: 2.5, type: 'river' },    // cours d'eau (rivière)
-  r:   { color: '#0ea5e9', width: 2.0, type: 'river' },     // rivière (variante)
-  v:   { color: '#d97706', width: 2.0, type: 'route' },     // voie (route)
-  k:   { color: '#a78bfa', width: 2.5, type: 'bridge' },    // pont/gué
-};
-const FALLBACK = { color: '#22d3ee', width: 2.0, type: 'river' as const };
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+type Pt = { x: number; y: number };
+const key = (x: number, y: number) => `${x},${y}`;
 
-function styleFor(marker: string) {
-  const k = String(marker).toLowerCase();
-  return MARKER_STYLE[k] || FALLBACK;
+/** Catmull-Rom → path SVG (courbe fluide passant par tous les points) */
+function catmullRom(pts: Pt[]): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
+  if (pts.length === 2)
+    return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`;
+  let d = `M ${pts[0].x} ${pts[0].y}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1] || pts[i];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[i + 2] || p2;
+    const c1x = p1.x + (p2.x - p0.x) / 6;
+    const c1y = p1.y + (p2.y - p0.y) / 6;
+    const c2x = p2.x - (p3.x - p1.x) / 6;
+    const c2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`;
+  }
+  return d;
 }
 
-export function HydroOverlay({ 
-  grid, 
-  hexToPixel, 
-  hexSize, 
-  showRivers = true, 
-  showRoutes = true 
-}: HydroOverlayProps) {
-  const lines = useMemo(() => {
-    if (!grid?.tiles?.length) return null;
-    const out: JSX.Element[] = [];
-
-    for (let y = 0; y < grid.height; y++) {
-      const row = grid.tiles[y];
-      if (!row) continue;
-      for (let x = 0; x < grid.width; x++) {
-        const t = row[x];
-        if (!t || !Array.isArray(t.edges)) continue;
-
-        const c = hexToPixel(x, y);
-        const verts = hexVerts(c.x, c.y, hexSize);
-
-        for (const { edge, dx, dy } of FORWARD_EDGES(y)) {
-          const e = t.edges[edge];
-          if (!Array.isArray(e) || e.length < 2) continue;
-          const marker = e[1];
-          if (marker == null || marker === '') continue;
-
-          const style = styleFor(marker);
-          
-          // Filtres rivière/route
-          if (!showRivers && style.type === 'river') continue;
-          if (!showRoutes && style.type === 'route') continue;
-          if (!showRoutes && style.type === 'bridge') continue; // pont = route
-
-          const a = verts[edge];
-          const b = verts[(edge + 1) % 6];
-
-          out.push(
-            <line
-              key={`h-${x}-${y}-${edge}`}
-              x1={a.x} y1={a.y} x2={b.x} y2={b.y}
-              stroke={style.color}
-              strokeWidth={style.width}
-              strokeLinecap="round"
-              opacity={0.9}
-            />
-          );
-        }
+// ---------------------------------------------------------------------------
+// Extraction des segments marqués (une fois par paire de tuiles)
+// ---------------------------------------------------------------------------
+type Segment = { a: Pt; b: Pt };
+function collectSegments(
+  grid: HexGrid,
+  hexToPixel: (x: number, y: number) => Pt,
+  markers: Set<string>
+): Segment[] {
+  const seen = new Set<string>();
+  const segs: Segment[] = [];
+  for (let y = 0; y < grid.height; y++) {
+    const row = grid.tiles[y];
+    if (!row) continue;
+    for (let x = 0; x < grid.width; x++) {
+      const t = row[x];
+      if (!t || !Array.isArray(t.edges)) continue;
+      for (let e = 0; e < 6; e++) {
+        const edge = t.edges[e];
+        if (!Array.isArray(edge) || edge.length < 2) continue;
+        const m = String(edge[1] ?? '').toLowerCase();
+        if (!markers.has(m)) continue;
+        const [nx, ny] = neighborByEdge(x, y, e);
+        if (nx < 0 || ny < 0 || nx >= grid.width || ny >= grid.height) continue;
+        const canonical = x < nx || (x === nx && y < ny)
+          ? `${x},${y}|${nx},${ny}`
+          : `${nx},${ny}|${x},${y}`;
+        if (seen.has(canonical)) continue;
+        seen.add(canonical);
+        segs.push({ a: hexToPixel(x, y), b: hexToPixel(nx, ny) });
       }
     }
-    return out.length > 0 ? <g className="hydro">{out}</g> : null;
-  }, [grid, hexToPixel, hexSize, showRivers, showRoutes]);
+  }
+  return segs;
+}
 
-  return <g className="hex-overlay" pointerEvents="none">{lines}</g>;
+/** Graphe d'adjacence (tuile → voisines) à partir des segments */
+function buildGraph(segs: Segment[]) {
+  const adj = new Map<string, string[]>();
+  const pos = new Map<string, Pt>();
+  const add = (p: Pt) => { const k = key(p.x, p.y); if (!pos.has(k)) pos.set(k, p); return k; };
+  for (const s of segs) {
+    const ka = add(s.a), kb = add(s.b);
+    if (!adj.has(ka)) adj.set(ka, []);
+    if (!adj.has(kb)) adj.set(kb, []);
+    if (!adj.get(ka)!.includes(kb)) adj.get(ka)!.push(kb);
+    if (!adj.get(kb)!.includes(ka)) adj.get(kb)!.push(ka);
+  }
+  return { adj, pos };
+}
+
+/** Chaînes simples (composantes où tous les nœuds ont degré ≤ 2) */
+function extractPaths(adj: Map<string, string[]>, pos: Map<string, Pt>): Pt[][] {
+  const visited = new Set<string>();
+  const paths: Pt[][] = [];
+  for (const start of adj.keys()) {
+    if (visited.has(start)) continue;
+    // collecte de la composante
+    const comp: string[] = [];
+    const stack = [start];
+    while (stack.length) {
+      const n = stack.pop()!;
+      if (visited.has(n)) continue;
+      visited.add(n);
+      comp.push(n);
+      for (const nb of adj.get(n)!) if (!visited.has(nb)) stack.push(nb);
+    }
+    const simple = comp.every((n) => (adj.get(n)?.length ?? 0) <= 2);
+    if (!simple) {
+      // composante ramifiée → on la dessine en segments (géré par l'appelant)
+      continue;
+    }
+    // ordre de parcours : commencer par un nœud de degré ≤1
+    const head = comp.find((n) => (adj.get(n)?.length ?? 0) <= 1) ?? comp[0];
+    const ordered: Pt[] = [];
+    const localSeen = new Set<string>();
+    let cur: string | undefined = head;
+    while (cur && !localSeen.has(cur)) {
+      localSeen.add(cur);
+      ordered.push(pos.get(cur)!);
+      const next = adj.get(cur)?.find((n) => !localSeen.has(n));
+      cur = next;
+    }
+    if (ordered.length >= 2) paths.push(ordered);
+  }
+  return paths;
+}
+
+// ---------------------------------------------------------------------------
+// Composant
+// ---------------------------------------------------------------------------
+export function HydroOverlay({
+  grid, hexToPixel, hexSize,
+  showRivers = true, showRoutes = true, smoothRivers = true,
+}: HydroOverlayProps) {
+  const river = useMemo(() => {
+    if (!showRivers || !grid?.tiles?.length) return null;
+    const segs = collectSegments(grid, hexToPixel, RIVER_MARKERS);
+    if (!segs.length) return null;
+    const { adj, pos } = buildGraph(segs);
+    const paths = extractPaths(adj, pos);
+    const covered = new Set<string>();
+    for (const p of paths) for (const pt of p) covered.add(key(pt.x, pt.y));
+    // segments restants (composantes ramifiées) → lignes droites
+    const leftovers = segs.filter(
+      (s) => !covered.has(key(s.a.x, s.a.y)) || !covered.has(key(s.b.x, s.b.y))
+    );
+    return (
+      <g className="rivers">
+        {paths.map((p, i) => (
+          <path
+            key={`rv-${i}`}
+            d={smoothRivers ? catmullRom(p) : `M ${p.map((q) => `${q.x} ${q.y}`).join(' L ')}`}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth={Math.max(1.6, hexSize * 0.09)}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity={0.92}
+          />
+        ))}
+        {leftovers.map((s, i) => (
+          <line key={`rvl-${i}`} x1={s.a.x} y1={s.a.y} x2={s.b.x} y2={s.b.y}
+            stroke="#38bdf8" strokeWidth={Math.max(1.6, hexSize * 0.09)}
+            strokeLinecap="round" opacity={0.92} />
+        ))}
+      </g>
+    );
+  }, [grid, hexToPixel, hexSize, showRivers, smoothRivers]);
+
+  const route = useMemo(() => {
+    if (!showRoutes || !grid?.tiles?.length) return null;
+    const segs = collectSegments(grid, hexToPixel, ROUTE_MARKERS);
+    if (!segs.length) return null;
+    return (
+      <g className="routes">
+        {segs.map((s, i) => (
+          <line key={`rt-${i}`} x1={s.a.x} y1={s.a.y} x2={s.b.x} y2={s.b.y}
+            stroke="#d97706" strokeWidth={Math.max(1.2, hexSize * 0.07)}
+            strokeLinecap="round" strokeDasharray="3,3" opacity={0.85} />
+        ))}
+      </g>
+    );
+  }, [grid, hexToPixel, hexSize, showRoutes]);
+
+  return <g className="hex-overlay" pointerEvents="none">{river}{route}</g>;
 }
