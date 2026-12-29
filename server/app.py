@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — v2.19.6 (LISTE DES CONTINENTS RÉELS)
-========================================================================
+API FastAPI du Kit Géomorphes Web — v2.19.7 (DIAGNOSTIC TAILLES CONTINENTS)
+============================================================================
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
@@ -14,6 +14,7 @@ API FastAPI du Kit Géomorphes Web — v2.19.6 (LISTE DES CONTINENTS RÉELS)
 - Endpoint /tuile/{x}/{y} pour les infos détaillées d'une tuile
 - Protection contre les collisions de seed (409 Conflict)
 - Endpoint /continents listant les continents réellement présents
+- Diagnostic : log des tailles reçues par continent
 
 CORRECTIFS :
   v1.1  : "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
@@ -33,10 +34,10 @@ CORRECTIFS :
   v2.19.1 : Exposition des fichiers de politique (pol_*.json)
   v2.19.2 : Endpoint /tuile/{x}/{y}
   v2.19.5 : Protection contre les collisions de seed (409)
-  v2.19.6 (NOUVEAU) : Endpoint /continents
-          * Liste les identifiants de continents réellement présents
-          * Scan du dossier data/worlds/{wid}/continents/
-          * Évite au frontend de tester des cid inexistants (404)
+  v2.19.6 : Endpoint /continents (liste des continents réellement présents)
+  v2.19.7 (NOUVEAU) : Diagnostic tailles continents
+          * Log [create] continents_sizes reçus = [...] dans le terminal
+          * Permet d'isoler le bug frontend vs backend
 """
 import gzip  # NOUVEAU v2.19 : pour lire les fichiers .json.gz
 import json as _json
@@ -57,7 +58,7 @@ ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(
     title="Kit Géomorphes D&D — API",
     description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
-    version="2.19.6",
+    version="2.19.7",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -146,14 +147,14 @@ def root():
     """Page d'accueil de l'API."""
     return {
         "name": "Kit Géomorphes Web API",
-        "version": "2.19.6",
+        "version": "2.19.7",
         "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
         "endpoints": {
             "mondes": [
                 "GET /api/worlds",
                 "POST /api/worlds",
                 "GET /api/worlds/{wid}",
-                "GET /api/worlds/{wid}/continents",  # NOUVEAU v2.19.6
+                "GET /api/worlds/{wid}/continents",
             ],
             "grilles": [
                 "GET /api/worlds/{wid}/hexmap/{level}",
@@ -208,7 +209,7 @@ def create(w: WorldIn):
     """
     Crée un nouveau monde (job asynchrone).
     FIX v2.19.5 : refuse les seeds déjà utilisés (HTTP 409 Conflict).
-    Le frontend gère ce code pour régénérer automatiquement un seed unique.
+    FIX v2.19.7 : log diagnostic des tailles reçues.
     """
     import random as rnd
     seed = w.seed if w.seed is not None else rnd.randrange(10 ** 6)
@@ -224,6 +225,11 @@ def create(w: WorldIn):
     else:
         sizes = [{"w": w.w, "h": w.h, "royaumes": w.royaumes}] * w.n_continents
         n_cont = w.n_continents
+
+    # NOUVEAU v2.19.7 : diagnostic des tailles réellement reçues
+    print(f"[create] continents_sizes reçus = {sizes}")
+    print(f"[create] n_continents = {n_cont}")
+    print(f"[create] seed = {seed}")
 
     wid, jid, seed = S.submit_build(
         seed, sizes, w.ans, w.name, n_continents=n_cont
