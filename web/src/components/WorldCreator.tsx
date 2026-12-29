@@ -33,7 +33,6 @@ interface WorldForm {
   royaumes: number;
   ans: number;
   // FIX v2.19.5 : n_continents SUPPRIMÉ du state → dérivé de continents_sizes.length
-  // (source unique de vérité : plus jamais de désynchronisation compteur/blocs)
   continents_sizes: ContinentConfig[];
 }
 
@@ -48,9 +47,6 @@ const PRESETS = [
   { name: 'Continent épique', w: 40, h: 28, royaumes: 8, ans: 20 },
 ];
 
-// FIX v2.19.5 : le seed est un placeholder (0) ici. La vraie valeur est générée
-// en LAZY dans useState(() => ...) à CHAQUE montage du modal, puis rendue unique
-// après chargement des seeds existants. (Avant : const de module → seed figé.)
 const DEFAULT_FORM: Omit<WorldForm, 'seed'> = {
   name: '',
   w: 20,
@@ -64,10 +60,6 @@ const DEFAULT_FORM: Omit<WorldForm, 'seed'> = {
 // HELPER : seed garanti unique
 // ===========================================================================
 
-/**
- * Génère un seed aléatoire absent du jeu `exclude`.
- * Garde-fou : 1000 tentatives max (impossible en pratique sur 1e6).
- */
 function generateUniqueSeed(exclude: Set<number>): number {
   let s = Math.floor(Math.random() * 1_000_000);
   let guard = 0;
@@ -85,8 +77,6 @@ function generateUniqueSeed(exclude: Set<number>): number {
 export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) {
   const router = useRouter();
 
-  // FIX v2.19.5 : initialisation LAZY du seed (Math.random() à chaque MONTAGE,
-  // pas à l'évaluation du module) → plus jamais le même seed figé.
   const [form, setForm] = useState<WorldForm>(() => ({
     ...DEFAULT_FORM,
     seed: Math.floor(Math.random() * 1_000_000),
@@ -98,15 +88,13 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
   const [showAdvanced, setShowAdvanced] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Seeds déjà utilisés par les mondes existants (pour l'unicité)
   const [existingSeeds, setExistingSeeds] = useState<Set<number>>(new Set());
   const [seedsLoaded, setSeedsLoaded] = useState(false);
 
-  // FIX v2.19.5 : le nombre de continents est DÉRIVÉ → source unique de vérité
   const nContinents = form.continents_sizes.length;
 
   // ===========================================================================
-  // CHARGEMENT DES SEEDS EXISTANTS + correction de collision initiale
+  // CHARGEMENT DES SEEDS EXISTANTS
   // ===========================================================================
   useEffect(() => {
     let cancelled = false;
@@ -116,7 +104,6 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
         const seeds = new Set(worlds.map((w) => w.seed));
         setExistingSeeds(seeds);
         setSeedsLoaded(true);
-        // Si le seed initial entre en collision avec un monde existant → régénère
         setForm((f) => (seeds.has(f.seed) ? { ...f, seed: generateUniqueSeed(seeds) } : f));
       })
       .catch(() => {
@@ -143,8 +130,6 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
     });
   };
 
-  // FIX v2.19.5 : add/remove agissent UNIQUEMENT sur continents_sizes.
-  // Plus de double incrémentation de n_continents → plus de désynchronisation.
   const addContinent = () => {
     setForm((prev) => ({
       ...prev,
@@ -217,33 +202,45 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
   };
 
   // ===========================================================================
-  // SOUMISSION (garantie d'unicité du seed + retry sur 409)
+  // SOUMISSION (FIX v2.19.7 : diagnostic + garantie transmission tailles)
   // ===========================================================================
   const handleSubmit = async () => {
     setCreating(true);
     setError(null);
     setJob(null);
 
+    // FIX v2.19.7 : construction explicite du payload avec mapping strict
+    // pour garantir que continents_sizes contient bien {w, h, royaumes}
+    const continents_sizes = form.continents_sizes.map((c) => ({
+      w: Number(c.w),
+      h: Number(c.h),
+      royaumes: Number(c.royaumes),
+    }));
+
     const buildPayload = (seed: number) => ({
       name: form.name || `Monde ${seed}`,
-      seed,
-      w: form.w,
-      h: form.h,
-      royaumes: form.royaumes,
-      ans: form.ans,
-      // FIX v2.19.5 : n_continents = longueur réelle du tableau (cohérent)
-      n_continents: form.continents_sizes.length,
-      continents_sizes: form.continents_sizes,
+      seed: Number(seed),
+      w: Number(form.w),
+      h: Number(form.h),
+      royaumes: Number(form.royaumes),
+      ans: Number(form.ans),
+      n_continents: continents_sizes.length,
+      continents_sizes, // TOUJOURS envoyé, jamais conditionnel
     });
+
+    // FIX v2.19.7 : diagnostic console (F12 → Console)
+    console.debug('[WorldCreator] Payload envoyé au backend :', JSON.stringify(buildPayload(form.seed), null, 2));
+    console.debug('[WorldCreator] continents_sizes :', continents_sizes);
 
     let seed = form.seed;
     if (!seedIsUnique) seed = generateUniqueSeed(existingSeeds);
 
     try {
-      const res = await createWorld(buildPayload(seed));
+      const payload = buildPayload(seed);
+      const res = await createWorld(payload);
+      console.debug('[WorldCreator] Réponse backend :', res);
       startPolling(res.job_id);
     } catch (e: any) {
-      // FIX v2.19.5 : le backend peut renvoyer 409 si collision → on régénère et retente 1x
       if (e?.response?.status === 409) {
         try {
           const worlds = await getWorlds();
@@ -274,7 +271,7 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
         className="bg-slate-800 rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-hidden border border-slate-700 shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* ============================ HEADER ============================ */}
+        {/* HEADER */}
         <div className="p-6 border-b border-slate-700 flex items-center justify-between bg-slate-900/50">
           <div className="flex items-center gap-3">
             <div className="bg-gradient-to-br from-blue-500 to-purple-600 p-2 rounded-lg">
@@ -294,7 +291,7 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
           </button>
         </div>
 
-        {/* ============================ CONTENU ============================ */}
+        {/* CONTENU */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {/* Presets rapides */}
           <div>
@@ -355,7 +352,6 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
                       : 'border-red-600 focus:border-red-500 focus:ring-red-500/20'
                   }`}
                 />
-                {/* Indicateur d'unicité du seed */}
                 <div className="absolute right-2 top-1/2 -translate-y-1/2">
                   {seedsLoaded &&
                     (seedIsUnique ? (
@@ -376,7 +372,7 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
           {/* Paramètres globaux */}
           <div>
             <label className="block text-sm font-semibold text-slate-300 mb-2">
-              📐 Paramètres par défaut (utilisés pour chaque nouveau continent)
+              📐 Paramètres par défaut (utilisés pour chaque NOUVEAU continent)
             </label>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <NumberInput label="Largeur" value={form.w} onChange={(v) => update('w', v)} min={5} max={100} disabled={creating} icon={<Layers className="w-3 h-3" />} />
@@ -385,7 +381,7 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
               <NumberInput label="Années" value={form.ans} onChange={(v) => update('ans', v)} min={1} max={100} disabled={creating} icon={<Calendar className="w-3 h-3" />} />
             </div>
             <p className="text-xs text-slate-500 mt-2">
-              💡 La grille tactique reste toujours 20×20. Ces valeurs s'appliquent au niveau continent.
+              💡 Ces valeurs servent de défaut quand vous ajoutez un continent. Modifiez chaque continent individuellement ci-dessous.
             </p>
           </div>
 
@@ -486,12 +482,11 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
             </div>
           )}
 
-          {/* RÉSUMÉ par continent (FIX v2.19.5) */}
+          {/* RÉSUMÉ par continent */}
           {!creating && (
             <div className="bg-slate-900/50 rounded-lg p-4 border border-slate-700">
               <p className="text-xs font-bold text-slate-400 mb-3">📋 RÉSUMÉ</p>
 
-              {/* Ligne globale */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
                 <InfoRow label="Nom" value={form.name || '(auto)'} />
                 <InfoRow label="Seed" value={form.seed.toString()} mono />
@@ -499,7 +494,6 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
                 <InfoRow label="Continents" value={nContinents.toString()} />
               </div>
 
-              {/* Cartes par continent */}
               <p className="text-[10px] text-slate-500 uppercase tracking-wide mb-2">
                 Détail par continent
               </p>
@@ -520,7 +514,6 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
                 ))}
               </div>
 
-              {/* Totaux */}
               <div className="mt-3 pt-3 border-t border-slate-700/50 flex items-center justify-between text-[10px] text-slate-500">
                 <span>
                   Total royaumes :{' '}
@@ -539,7 +532,7 @@ export default function WorldCreator({ onClose, onSuccess }: WorldCreatorProps) 
           )}
         </div>
 
-        {/* ============================ FOOTER ============================ */}
+        {/* FOOTER */}
         <div className="p-6 border-t border-slate-700 bg-slate-900/50 flex gap-3">
           <button
             onClick={onClose}
