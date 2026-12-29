@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19 (ÉVÉNEMENTS MJ INTÉGRÉS)
-==========================================================================
+Couche service du Kit Géomorphes Web — v2.19.7 (TAILLES CONTINENTS DYNAMIQUES)
+===============================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
-    Continent (20×14, 25 km/hex) → Royaume (10×7, 5 km/hex)
+    Continent (taille dynamique, 25 km/hex) → Royaume (10×7, 5 km/hex)
     → Duché (10×10, 1 km/hex) → Tactique (20×20, 25 m/hex)
 
   Héritage automatique des biomes (Option B) :
@@ -72,9 +72,13 @@ CORRECTIFS :
   v2.16 : Correction bug UnboundLocalError dans get_bulletin_meteo()
   v2.17 : Intégration complète de combats_hex.py
   v2.18 : Intégration complète de donjons_hex.py
-  v2.19 (NOUVEAU) : Intégration complète de evenements_hex.py
+  v2.19 : Intégration complète de evenements_hex.py
     * Ajout de declencher_evenement, get_evenements, get_statistiques_evenements, etc.
     * Mise à jour de audit() pour inclure le module evenements_hex (16/16)
+  v2.19.7 (NOUVEAU) : Correction des tailles hardcodées dans _build_continent()
+    * Partie A : h_config.w/h et make_biome_map_advanced/generer_hex utilisent w,h
+    * Partie B : bords_politique_hex utilise w,h au lieu de 20,14
+    * Partie H : meta.json levels.continent utilise w,h au lieu de 20,14
 """
 import io
 import json
@@ -113,7 +117,7 @@ _MODULES_REQUIS = [
     'meteo_hex',
     'combats_hex',
     'donjons_hex',
-    'evenements_hex',  # NOUVEAU v2.19
+    'evenements_hex',
 ]
 
 for mod in _MODULES_REQUIS:
@@ -143,7 +147,7 @@ import pnj_rencontre_hex as PRH
 import meteo_hex as MH
 import combats_hex as CB
 import donjons_hex as DJ
-import evenements_hex as EH  # NOUVEAU v2.19
+import evenements_hex as EH
 
 # ===========================================================================
 # CONFIGURATION GLOBALE
@@ -609,26 +613,30 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.15)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.7 : TAILLES DYNAMIQUES)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
+    # NOUVEAU v2.19.7 : diagnostic des tailles reçues
+    print(f"[_build_continent cid={cid}] w={w}, h={h}, royaumes={royaumes}")
+
     job.stage = f"Continent {cid} ({nom_continent}): pipeline hex fractal"
     job.pct = 5
 
     # PARTIE A : GÉNÉRATION HEXAGONALE FRACTALE
+    # FIX v2.19.7 : utiliser w et h (paramètres) au lieu de 20 et 14 (hardcodés)
     hex_config = {
         "sea_level": 0.30, "continental_scale": 6.0, "mountain_level": 0.62,
         "temp_range": (0.0, 1.0), "river_count": 5, "route_count": 3, "feature_count": 20
     }
     h_config = GH.HexMapConfig()
     h_config.seed = c_seed
-    h_config.w = 20
-    h_config.h = 14
+    h_config.w = w  # ✅ FIX : était 20
+    h_config.h = h  # ✅ FIX : était 14
     for k, v in hex_config.items():
         setattr(h_config, k, v)
-    biome_map_c, elev_map_c, _, _ = GH.make_biome_map_advanced(20, 14, h_config)
-    grid_continent = GH.generer_hex(20, 14, seed=c_seed, biome_map=biome_map_c)
+    biome_map_c, elev_map_c, _, _ = GH.make_biome_map_advanced(w, h, h_config)  # ✅ FIX : était 20, 14
+    grid_continent = GH.generer_hex(w, h, seed=c_seed, biome_map=biome_map_c)   # ✅ FIX : était 20, 14
     GH.add_rivers(grid_continent, elev_map_c, c_seed, num_rivers=5, max_len=300)
     GH.add_routes(grid_continent, c_seed, num_routes=3)
     GH.add_smart_features(grid_continent, elev_map_c, c_seed, num_features=20)
@@ -666,11 +674,12 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     pol_continent = PH.calcul_politique_hex_contraint(
         grid_continent, c_seed, num_regions=royaumes, parent_realm=None
     )
-    bords_continent, peages_continent = PH.bords_politique_hex(pol_continent["realm"], 20, 14)
+    # FIX v2.19.7 : utiliser w et h au lieu de 20 et 14
+    bords_continent, peages_continent = PH.bords_politique_hex(pol_continent["realm"], w, h)  # ✅ FIX
     _save_politique(cb / "pol_continent.json", pol_continent, bords_continent, peages_continent)
     job.pct = 87
 
-    realm_continent_up = _upsample_realm(pol_continent["realm"], 20, 14, 10, 7)
+    realm_continent_up = _upsample_realm(pol_continent["realm"], w, h, 10, 7)  # ✅ FIX : était 20, 14
     pol_royaume = PH.calcul_politique_hex_contraint(
         grid_royaume, c_seed + 1000, num_regions=royaumes * 2, parent_realm=realm_continent_up
     )
@@ -831,11 +840,12 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.pct = 96
 
     # PARTIE H : MÉTADONNÉES
+    # FIX v2.19.7 : utiliser w et h au lieu de 20 et 14 pour le niveau continent
     _save_json(cb / "meta.json", {
         "seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
         "name": nom_continent, "created": time.time(),
         "levels": {
-            "continent": {"w": 20, "h": 14, "scale": "25km"},
+            "continent": {"w": w, "h": h, "scale": "25km"},  # ✅ FIX : était 20, 14
             "royaume": {"w": 10, "h": 7, "scale": "5km"},
             "duche": {"w": 10, "h": 10, "scale": "1km"},
             "tactique": {"w": 20, "h": 20, "scale": "25m"}
@@ -856,7 +866,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} : pipeline fractal hexagonal complet (v2.19)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.7)")
     job.pct = 97
 
     return {
@@ -1854,7 +1864,7 @@ def audit():
     modules_a_verifier = {
         'GH': GH, 'IH': IH, 'HU': HU, 'PH': PH, 'KH': KH,
         'RH': RH, 'QH': QH, 'HH': HH, 'CH': CH, 'DH': DH,
-        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH, 'CB': CB, 'DJ': DJ, 'EH': EH  # NOUVEAU v2.19
+        'PH_PNJ': PH_PNJ, 'PRH': PRH, 'MH': MH, 'CB': CB, 'DJ': DJ, 'EH': EH
     }
 
     for mod_name, mod in modules_a_verifier.items():
