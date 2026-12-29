@@ -1,4 +1,13 @@
-// Types pour l'API REST — synchronisés avec server/app.py v2.18
+// ===========================================================================
+// Types pour l'API REST — synchronisés avec server/app.py v2.19.3
+// ===========================================================================
+// Ce fichier définit tous les types TypeScript utilisés par le frontend
+// pour communiquer avec l'API backend FastAPI.
+// ===========================================================================
+
+// ===========================================================================
+// MONDES
+// ===========================================================================
 
 export interface World {
   id: string;
@@ -35,6 +44,10 @@ export interface WorldMeta {
   levels: Record<string, { w: number; h: number; scale: string }>;
 }
 
+// ===========================================================================
+// GRILLES HEXAGONALES
+// ===========================================================================
+
 export interface HexTile {
   id: string;
   nom: string;
@@ -53,6 +66,32 @@ export interface HexPosition {
   x: number;
   y: number;
 }
+
+// ===========================================================================
+// NAVIGATION (NOUVEAU v2.19.3 : ajout de 'monde')
+// ===========================================================================
+
+/**
+ * Niveaux de navigation fractale.
+ * Ordre hiérarchique : monde → continent → royaume → duché → tactique
+ * 
+ * - 'monde'     : vue d'ensemble des continents (galerie WorldView)
+ * - 'continent' : vue continentale (grille ~20×14)
+ * - 'royaume'   : vue royaume (grille ~10×7)
+ * - 'duche'     : vue duché (grille ~10×10)
+ * - 'tactique'  : vue tactique (grille 20×20)
+ */
+export type NavigationLevel = 'monde' | 'continent' | 'royaume' | 'duche' | 'tactique';
+
+// ===========================================================================
+// PANNEAUX LATÉRAUX
+// ===========================================================================
+
+export type PanelTab = 'pnj' | 'chronicle' | 'quests' | 'weather' | 'battles' | 'dungeons' | 'mj';
+
+// ===========================================================================
+// PNJ & QUÊTES
+// ===========================================================================
 
 export interface PNJ {
   id?: string;
@@ -78,12 +117,20 @@ export interface Quete {
   pnj_donneur?: PNJ;
 }
 
+// ===========================================================================
+// HÉRALDIQUE
+// ===========================================================================
+
 export interface FicheHeraldique {
   nom: string;
   titre: { titre_complet: string };
   devise: string;
   blason: { description: string };
 }
+
+// ===========================================================================
+// MONDE DYNAMIQUE & RÉGIONS
+// ===========================================================================
 
 export interface MondeDynamique {
   annee: number;
@@ -96,6 +143,7 @@ export interface MondeDynamique {
   nb_alliances: number;
   nb_paix: number;
   nb_rivalites: number;
+  regions?: Region[]; // ← NOUVEAU v2.19.3 : utilisé pour les noms de régions
 }
 
 export interface Region {
@@ -108,6 +156,10 @@ export interface Region {
   occupation?: { par_region_nom: string; fin_annee: number };
 }
 
+// ===========================================================================
+// MÉTÉO
+// ===========================================================================
+
 export interface Meteo {
   condition: string;
   icon: string;
@@ -117,6 +169,10 @@ export interface Meteo {
   description_base: string;
   impacts: { voyage: number; moral: number; recolte: number };
 }
+
+// ===========================================================================
+// COMBATS
+// ===========================================================================
 
 export interface Bataille {
   id: string;
@@ -130,6 +186,10 @@ export interface Bataille {
   commandant_att?: PNJ;
   commandant_def?: PNJ;
 }
+
+// ===========================================================================
+// DONJONS
+// ===========================================================================
 
 export interface Donjon {
   id: string;
@@ -152,6 +212,10 @@ export interface SalleDonjon {
   pnj?: PNJ;
 }
 
+// ===========================================================================
+// ÉVÉNEMENTS MJ
+// ===========================================================================
+
 export interface EvenementMJ {
   id: string;
   type: string;
@@ -166,13 +230,13 @@ export interface EvenementMJ {
   pnj_impliques: PNJ[];
 }
 
+// ===========================================================================
+// JOBS
+// ===========================================================================
+
 export interface JobStatus {
   status: 'running' | 'done' | 'error';
   stage: string;
   pct: number;
   world: string | null;
 }
-
-export type NavigationLevel = 'continent' | 'royaume' | 'duche' | 'tactique';
-
-export type PanelTab = 'pnj' | 'chronicle' | 'quests' | 'weather' | 'battles' | 'dungeons' | 'mj';
