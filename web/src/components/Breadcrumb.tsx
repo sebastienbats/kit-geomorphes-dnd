@@ -18,8 +18,10 @@ interface BreadcrumbProps {
 // ===========================================================================
 // ÉCHELLES DE NAVIGATION (ordre hiérarchique)
 // ===========================================================================
-// 'monde' est maintenant la racine cliquable qui ouvre la galerie WorldView.
+// 'monde' est la racine cliquable qui ouvre la galerie WorldView.
 // Les 4 autres niveaux sont les échelles fractales classiques.
+// FIX v2.19.6 : toutes les échelles sont TOUJOURS cliquables (navigation
+// libre monde↔tactique), seul le niveau actif est mis en évidence.
 // ===========================================================================
 
 const LEVELS: { key: NavigationLevel; label: string; icon: any }[] = [
@@ -48,7 +50,6 @@ export default function Breadcrumb({
       {LEVELS.map((l, idx) => {
         const Icon = l.icon;
         const isActive = idx === currentIndex;
-        const isPast = idx < currentIndex;
 
         // Séparateur entre niveaux (pas avant le premier)
         const separator = idx > 0 ? (
@@ -58,43 +59,28 @@ export default function Breadcrumb({
         // Étiquette : pour "Monde" on affiche le nom du monde, sinon le label
         const label = idx === 0 ? (worldName || 'Monde') : l.label;
 
-        // ------------------------------------------------------------------
-        // Cas 1 : Niveau actuel OU niveaux déjà traversés → cliquables
-        // ------------------------------------------------------------------
-        if (isActive || isPast) {
-          return (
-            <div key={l.key} className="flex items-center flex-shrink-0">
-              {separator}
-              <button
-                onClick={() => onLevelChange(l.key)}
-                className={`flex items-center gap-1.5 px-2 py-1 rounded transition-colors ${
-                  isActive
-                    ? 'bg-blue-600/20 text-blue-400 border border-blue-500/30 font-medium'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-700'
-                }`}
-                title={
-                  l.key === 'monde'
-                    ? 'Vue d’ensemble des continents'
-                    : `Aller à l’échelle ${l.label}`
-                }
-              >
-                <Icon className="w-4 h-4" />
-                <span className="truncate max-w-[120px]">{label}</span>
-              </button>
-            </div>
-          );
-        }
-
-        // ------------------------------------------------------------------
-        // Cas 2 : Niveaux futurs (non encore atteints) → grisés, non cliquables
-        // ------------------------------------------------------------------
+        // FIX v2.19.6 : toutes les échelles fractales sont TOUJOURS cliquables.
+        // Dans une navigation zoom monde↔tactique, on peut monter ET descendre
+        // librement. On ne grise plus les "niveaux futurs".
         return (
           <div key={l.key} className="flex items-center flex-shrink-0">
             {separator}
-            <span className="flex items-center gap-1.5 px-2 py-1 text-slate-600">
+            <button
+              onClick={() => onLevelChange(l.key)}
+              className={`flex items-center gap-1.5 px-2 py-1 rounded transition-colors ${
+                isActive
+                  ? 'bg-blue-600/20 text-blue-400 border border-blue-500/30 font-medium'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-700'
+              }`}
+              title={
+                l.key === 'monde'
+                  ? 'Vue d’ensemble des continents'
+                  : `Aller à l’échelle ${l.label}`
+              }
+            >
               <Icon className="w-4 h-4" />
-              <span>{l.label}</span>
-            </span>
+              <span className="truncate max-w-[120px]">{label}</span>
+            </button>
           </div>
         );
       })}
