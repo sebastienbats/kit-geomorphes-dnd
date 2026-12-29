@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import { Globe, Loader2, AlertCircle, Layers, Compass, Crown, Users, MapPin } from 'lucide-react';
-import { getHexGrid, getContinentData, getMondeDynamique } from '@/lib/api';
+import { getHexGrid, getContinentData, getMondeDynamique, getContinents } from '@/lib/api';
 import type { HexGrid, NavigationLevel } from '@/lib/types';
 
 interface WorldViewProps {
@@ -32,45 +32,67 @@ export default function WorldView({ worldId, continentId, setContinent, setLevel
   const [error, setError] = useState<string | null>(null);
   const [hoveredCid, setHoveredCid] = useState<number | null>(null);
 
+  // ===========================================================================
+  // CHARGEMENT DES CONTINENTS (FIX v2.19.6)
+  // ===========================================================================
+  // FIX v2.19.6 : on demande au backend la liste RÉELLE des continents
+  // via GET /api/worlds/{wid}/continents, au lieu de tester cid 0..7
+  // arbitrairement. Résultat : plus aucun 404 en cascade.
+  // ===========================================================================
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
 
-    const MAX = 8;
-    Promise.allSettled(
-      Array.from({ length: MAX }, (_, cid) =>
-        Promise.all([
-          getHexGrid(worldId, 'continent', cid),
-          getContinentData(worldId, cid, 'meta').catch(() => null),
-          getMondeDynamique(worldId, cid).catch(() => null),
-        ]).then(([grid, meta, dyn]) => ({ cid, grid, meta, dyn }))
-      )
-    ).then((results) => {
-      if (cancelled) return;
-      const list: ContinentCard[] = [];
-      for (const r of results) {
-        if (r.status === 'fulfilled') {
-          const { cid, grid, meta, dyn } = r.value as any;
-          if (grid && Array.isArray(grid.tiles) && grid.tiles.length > 0) {
-            list.push({
-              cid,
-              grid,
-              name: meta?.name || meta?.nom || `Continent ${cid + 1}`,
-              meta,
-              dyn,
-            });
+    getContinents(worldId)
+      .then((cids) => {
+        if (cancelled) return;
+        const ids = cids.length > 0 ? cids : [0];
+
+        return Promise.allSettled(
+          ids.map((cid) =>
+            Promise.all([
+              getHexGrid(worldId, 'continent', cid),
+              getContinentData(worldId, cid, 'meta').catch(() => null),
+              getMondeDynamique(worldId, cid).catch(() => null),
+            ]).then(([grid, meta, dyn]) => ({ cid, grid, meta, dyn }))
+          )
+        );
+      })
+      .then((results) => {
+        if (cancelled || !results) return;
+        const list: ContinentCard[] = [];
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            const { cid, grid, meta, dyn } = r.value as any;
+            if (grid && Array.isArray(grid.tiles) && grid.tiles.length > 0) {
+              list.push({
+                cid,
+                grid,
+                name: meta?.name || meta?.nom || `Continent ${cid + 1}`,
+                meta,
+                dyn,
+              });
+            }
           }
         }
-      }
-      if (list.length === 0) {
-        setError('Aucun continent détecté pour ce monde.');
-      }
-      setContinents(list);
-      setLoading(false);
-    });
+        if (list.length === 0) {
+          setError('Aucun continent détecté pour ce monde.');
+        }
+        setContinents(list);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError('Erreur de chargement des continents.');
+          setLoading(false);
+        }
+      });
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [worldId]);
 
   const selectContinent = (cid: number) => {
