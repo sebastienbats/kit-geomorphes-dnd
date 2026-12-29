@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — v2.19.5 (UNICITÉ DES SEEDS)
-================================================================
+API FastAPI du Kit Géomorphes Web — v2.19.6 (LISTE DES CONTINENTS RÉELS)
+========================================================================
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
@@ -13,6 +13,7 @@ API FastAPI du Kit Géomorphes Web — v2.19.5 (UNICITÉ DES SEEDS)
 - Exposition des fichiers de politique (pol_*.json) pour les frontières
 - Endpoint /tuile/{x}/{y} pour les infos détaillées d'une tuile
 - Protection contre les collisions de seed (409 Conflict)
+- Endpoint /continents listant les continents réellement présents
 
 CORRECTIFS :
   v1.1  : "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
@@ -31,9 +32,11 @@ CORRECTIFS :
   v2.19 : Fix lecture gzip pour les grilles hex et données brutes
   v2.19.1 : Exposition des fichiers de politique (pol_*.json)
   v2.19.2 : Endpoint /tuile/{x}/{y}
-  v2.19.5 (NOUVEAU) : Protection contre les collisions de seed
-          * Refus des seeds déjà utilisés (HTTP 409 Conflict)
-          * Message explicite pour le frontend (retry auto)
+  v2.19.5 : Protection contre les collisions de seed (409)
+  v2.19.6 (NOUVEAU) : Endpoint /continents
+          * Liste les identifiants de continents réellement présents
+          * Scan du dossier data/worlds/{wid}/continents/
+          * Évite au frontend de tester des cid inexistants (404)
 """
 import gzip  # NOUVEAU v2.19 : pour lire les fichiers .json.gz
 import json as _json
@@ -54,7 +57,7 @@ ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(
     title="Kit Géomorphes D&D — API",
     description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
-    version="2.19.5",
+    version="2.19.6",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -143,10 +146,15 @@ def root():
     """Page d'accueil de l'API."""
     return {
         "name": "Kit Géomorphes Web API",
-        "version": "2.19.5",
+        "version": "2.19.6",
         "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
         "endpoints": {
-            "mondes": ["GET /api/worlds", "POST /api/worlds", "GET /api/worlds/{wid}"],
+            "mondes": [
+                "GET /api/worlds",
+                "POST /api/worlds",
+                "GET /api/worlds/{wid}",
+                "GET /api/worlds/{wid}/continents",  # NOUVEAU v2.19.6
+            ],
             "grilles": [
                 "GET /api/worlds/{wid}/hexmap/{level}",
                 "GET /api/worlds/{wid}/tuile/{x}/{y}",
@@ -239,6 +247,25 @@ def get_world(wid: str, cid: int = 0):
         "dynamique_disponible": W.get("monde_dynamique") is not None,
         "cours_royales_disponibles": W.get("cours_royales") is not None,
     }
+
+# NOUVEAU v2.19.6 : endpoint /continents pour lister les continents réellement présents
+@app.get("/api/worlds/{wid}/continents")
+def continents_list(wid: str):
+    """
+    Liste les identifiants de continents réellement présents pour un monde.
+    NOUVEAU v2.19.6 : évite au frontend de tester des cid inexistants (404).
+    - Monde multi-continents → scan du dossier data/worlds/{wid}/continents/
+    - Monde monolithique (pas de dossier) → [0]
+    """
+    base = B(wid) / "continents"
+    if base.exists():
+        ids = sorted(
+            int(d.name)
+            for d in base.iterdir()
+            if d.is_dir() and d.name.isdigit()
+        )
+        return {"continent_ids": ids if ids else [0]}
+    return {"continent_ids": [0]}
 
 # ===========================================================================
 # ENDPOINTS : JOBS
