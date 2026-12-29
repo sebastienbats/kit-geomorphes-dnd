@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — v2.19.2 (FIX TUILE + POLITIQUE + GZIP)
-==========================================================================
+API FastAPI du Kit Géomorphes Web — v2.19.5 (UNICITÉ DES SEEDS)
+================================================================
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
@@ -12,6 +12,7 @@ API FastAPI du Kit Géomorphes Web — v2.19.2 (FIX TUILE + POLITIQUE + GZIP)
 - Gestion transparente des fichiers JSON compressés (.json.gz)
 - Exposition des fichiers de politique (pol_*.json) pour les frontières
 - Endpoint /tuile/{x}/{y} pour les infos détaillées d'une tuile
+- Protection contre les collisions de seed (409 Conflict)
 
 CORRECTIFS :
   v1.1  : "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
@@ -29,10 +30,10 @@ CORRECTIFS :
   v2.18 : Intégration événements MJ (evenements_hex.py)
   v2.19 : Fix lecture gzip pour les grilles hex et données brutes
   v2.19.1 : Exposition des fichiers de politique (pol_*.json)
-  v2.19.2 (NOUVEAU) : Endpoint /tuile/{x}/{y}
-          * Ajout de GET /api/worlds/{wid}/tuile/{x}/{y}
-          * Retourne id, nom, biome dominant, edges, rotation, x, y
-          * Gère le format backend [id, rotation, edges]
+  v2.19.2 : Endpoint /tuile/{x}/{y}
+  v2.19.5 (NOUVEAU) : Protection contre les collisions de seed
+          * Refus des seeds déjà utilisés (HTTP 409 Conflict)
+          * Message explicite pour le frontend (retry auto)
 """
 import gzip  # NOUVEAU v2.19 : pour lire les fichiers .json.gz
 import json as _json
@@ -53,7 +54,7 @@ ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(
     title="Kit Géomorphes D&D — API",
     description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
-    version="2.19.2",
+    version="2.19.5",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -142,13 +143,13 @@ def root():
     """Page d'accueil de l'API."""
     return {
         "name": "Kit Géomorphes Web API",
-        "version": "2.19.2",
+        "version": "2.19.5",
         "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
         "endpoints": {
             "mondes": ["GET /api/worlds", "POST /api/worlds", "GET /api/worlds/{wid}"],
             "grilles": [
                 "GET /api/worlds/{wid}/hexmap/{level}",
-                "GET /api/worlds/{wid}/tuile/{x}/{y}",  # NOUVEAU v2.19.2
+                "GET /api/worlds/{wid}/tuile/{x}/{y}",
             ],
             "dynamique": ["GET /api/worlds/{wid}/dynamique", "GET /api/worlds/{wid}/dynamique/regions_guerre"],
             "chroniques": ["GET /api/worlds/{wid}/chronique", "GET /api/worlds/{wid}/chronique/texte"],
@@ -196,17 +197,26 @@ def worlds():
 
 @app.post("/api/worlds")
 def create(w: WorldIn):
-    """Crée un nouveau monde (job asynchrone)."""
+    """
+    Crée un nouveau monde (job asynchrone).
+    FIX v2.19.5 : refuse les seeds déjà utilisés (HTTP 409 Conflict).
+    Le frontend gère ce code pour régénérer automatiquement un seed unique.
+    """
     import random as rnd
     seed = w.seed if w.seed is not None else rnd.randrange(10 ** 6)
-    
+
+    # NOUVEAU v2.19.5 : refus des seeds déjà utilisés (409)
+    existing = {m["seed"] for m in S.list_worlds()}
+    if seed in existing:
+        raise HTTPException(409, f"Le seed {seed} est déjà utilisé par un autre monde")
+
     if w.continents_sizes and len(w.continents_sizes) > 0:
         sizes = [{"w": cs.w, "h": cs.h, "royaumes": cs.royaumes} for cs in w.continents_sizes]
         n_cont = len(sizes)
     else:
         sizes = [{"w": w.w, "h": w.h, "royaumes": w.royaumes}] * w.n_continents
         n_cont = w.n_continents
-    
+
     wid, jid, seed = S.submit_build(
         seed, sizes, w.ans, w.name, n_continents=n_cont
     )
@@ -218,7 +228,7 @@ def get_world(wid: str, cid: int = 0):
     W = S.load_world(wid, cid)
     if not W:
         raise HTTPException(status_code=404, detail="Monde introuvable")
-    
+
     return {
         "id": wid,
         "cid": cid,
@@ -320,7 +330,7 @@ def hex_continent(wid: str, cid: int, level: str):
     }
     if level not in level_files:
         raise HTTPException(400, "level doit être continent, royaume, duche ou tactique")
-    
+
     data = load_json_any(continent_path(wid, cid) / level_files[level])
     if data is None:
         raise HTTPException(404, f"Carte {level} non générée pour continent {cid}")
@@ -400,7 +410,7 @@ def continent_data(wid: str, cid: int, key: str):
     }
     if key not in allowed:
         raise HTTPException(400, f"clé inconnue : {key}")
-    
+
     data = load_json_any(continent_path(wid, cid) / (key + ".json"))
     if data is None:
         raise HTTPException(404, f"Donnée {key} indisponible pour continent {cid}")
@@ -527,7 +537,7 @@ def get_cour_specifique(wid: str, niveau: str, nom: str, cid: int = 0):
         cour = S.get_cour_baronnie(wid, nom, cid)
     else:
         raise HTTPException(400, f"Niveau invalide : {niveau}")
-    
+
     if not cour:
         raise HTTPException(404, f"{niveau} '{nom}' introuvable")
     return cour
@@ -664,7 +674,7 @@ def simuler_bataille(wid: str, data: BatailleIn, cid: int = 0):
 
 @app.get("/api/worlds/{wid}/batailles")
 def get_batailles(
-    wid: str, 
+    wid: str,
     cid: int = 0,
     region_id: Optional[int] = None,
     annee: Optional[int] = None
@@ -678,7 +688,7 @@ def get_stats_batailles(wid: str, cid: int = 0):
     return S.get_statistiques_batailles(wid, cid)
 
 @app.get("/api/worlds/{wid}/batailles/{bataille_id}/recit")
-def get_recit_bataille(wid: str, bataille_id: str, cid: int = 0, 
+def get_recit_bataille(wid: str, bataille_id: str, cid: int = 0,
                        style: str = "annales_royales"):
     """Retourne le récit narratif d'une bataille."""
     texte = S.get_recit_bataille(wid, bataille_id, cid, style)
@@ -821,14 +831,14 @@ def hex_map(wid: str, type: str, cid: int = 0):
     """Sert les données JSON des cartes hex — gère gzip + multi-continent."""
     if type not in ("continent", "duche", "royaume", "tactique"):
         raise HTTPException(400, "type invalide")
-    
+
     level_files = {
         "continent": "grid_continent.json",
         "royaume": "grid_royaume.json",
         "duche": "grid_duche.json",
         "tactique": "grid_tactique.json",
     }
-    
+
     # Cherche d'abord le continent demandé, puis la racine (rétrocompat)
     data = load_json_any(continent_path(wid, cid) / level_files[type])
     if data is None:
@@ -842,7 +852,7 @@ def hex_map_png(wid: str, type: str):
     """Sert directement l'image PNG de la carte hex — cid=0 implicite."""
     if type not in ("continent", "duche", "royaume", "tactique"):
         raise HTTPException(400, "type invalide")
-    
+
     p_png = B(wid) / f"{type}.png"
     if not p_png.exists():
         p_png = continent_path(wid, 0) / f"{type}.png"
@@ -902,7 +912,7 @@ def data(wid: str, key: str):
     }
     if key not in allowed:
         raise HTTPException(400, "clé inconnue")
-    
+
     # Cherche d'abord à la racine, puis dans le continent 0
     p = B(wid) / (key + ".json")
     data = load_json_any(p)
@@ -956,22 +966,22 @@ def tuile_info(wid: str, x: int, y: int, cid: int = 0):
     W = S.load_world(wid, cid)
     if not W:
         raise HTTPException(404, "monde absent")
-    
+
     grid = W.get("grid_tactique") or W.get("grid")
     if not grid:
         raise HTTPException(404, "grille non disponible")
-    
+
     h = len(grid)
     w = len(grid[0]) if h > 0 else 0
     if not (0 <= x < w and 0 <= y < h):
         raise HTTPException(400, f"coordonnées hors limites : grille {w}x{h}, reçu ({x},{y})")
-    
+
     cell = grid[y][x]
-    
+
     # Format backend : [id, rotation, edges]
     if isinstance(cell, (list, tuple)) and len(cell) >= 3:
         tile_id, rotation, edges = cell[0], cell[1], cell[2]
-        
+
         # Extraire le biome dominant depuis les 6 arêtes
         biome_counts: Dict[str, int] = {}
         if isinstance(edges, list):
@@ -979,9 +989,9 @@ def tuile_info(wid: str, x: int, y: int, cid: int = 0):
                 if isinstance(edge, (list, tuple)) and len(edge) >= 1 and isinstance(edge[0], str):
                     b = edge[0]
                     biome_counts[b] = biome_counts.get(b, 0) + 1
-        
+
         dominant_biome = max(biome_counts, key=biome_counts.get) if biome_counts else "PL"
-        
+
         return {
             "id": tile_id,
             "nom": tile_id,
@@ -991,11 +1001,11 @@ def tuile_info(wid: str, x: int, y: int, cid: int = 0):
             "x": x,
             "y": y,
         }
-    
+
     # Fallback si format objet
     if isinstance(cell, dict):
         return {**cell, "x": x, "y": y}
-    
+
     raise HTTPException(500, f"format de cellule inconnu : {type(cell)}")
 
 @app.get("/api/worlds/{wid}/interieur/{x}/{y}")
@@ -1113,11 +1123,11 @@ def _mount_frontend():
         assets_dir = static_dir / "assets"
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
-        
+
         @app.get("/")
         async def index():
             return FileResponse(static_dir / "index.html")
-        
+
         @app.get("/{path:path}")
         async def spa_fallback(path: str):
             if path.startswith("api/"):
