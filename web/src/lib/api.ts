@@ -1,5 +1,5 @@
 // ===========================================================================
-// API Client — Kit Géomorphes Web v2.19.3
+// API Client — Kit Géomorphes Web v2.19.6
 // ===========================================================================
 // Client HTTP centralisé pour communiquer avec le backend FastAPI.
 // Tous les endpoints REST sont exposés sous forme de fonctions asynchrones.
@@ -239,6 +239,16 @@ export const getWorlds = async (): Promise<World[]> =>
 /** Récupère les détails d'un monde */
 export const getWorldDetails = async (wid: string, cid = 0): Promise<WorldDetails> =>
   (await api.get(`/worlds/${wid}`, { params: { cid } })).data;
+
+/**
+ * Liste les identifiants de continents réellement présents pour un monde.
+ * NOUVEAU v2.19.6 : évite au frontend de tester des cid inexistants (404).
+ * Utilise l'endpoint GET /api/worlds/{wid}/continents du backend.
+ */
+export const getContinents = async (wid: string): Promise<number[]> => {
+  const d = (await api.get(`/worlds/${wid}/continents`)).data;
+  return Array.isArray(d?.continent_ids) ? d.continent_ids : [0];
+};
 
 /** Crée un nouveau monde (job asynchrone) */
 export const createWorld = async (params: {
