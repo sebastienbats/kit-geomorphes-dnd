@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowLeft, Loader2, AlertCircle, Compass } from 'lucide-react';
-import { getWorldDetails, getHexGrid } from '@/lib/api';
+import { getWorldDetails, getHexGrid, getContinents } from '@/lib/api';
 import type { WorldDetails, HexGrid, NavigationLevel } from '@/lib/types';
 import HexMap from '@/components/HexMap';
 import WorldView from '@/components/WorldView';
@@ -21,6 +21,13 @@ import { useWorldStore } from '@/lib/store';
 // L'échelle 'monde' est spéciale : elle n'a PAS de grille hexagonale
 // associée (le backend ne connaît pas /hex/monde). Elle affiche à la
 // place la galerie WorldView (une mini-hexmap par continent).
+//
+// FIX v2.19.8 : le continentId vit dans le store Zustand GLOBAL et persiste
+// entre les navigations. Sans réinitialisation, passer d'un monde à 2
+// continents (où l'on a visité cid=1) vers un monde à 1 continent provoque
+// des requêtes ?cid=1 → 404 → écran d'erreur. On réinitialise donc cid=0
+// à chaque changement de `wid`, et on ne charge qu'après validation via
+// getContinents(wid) (garde `ready` contre la course d'effets React).
 // ===========================================================================
 
 export default function WorldViewPage() {
@@ -39,6 +46,58 @@ export default function WorldViewPage() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
+  // FIX v2.19.8 : garde « prêt à charger » + détection du changement de monde.
+  const [ready, setReady] = useState(false);
+  const prevWid = useRef<string | null>(null);
+
+  // ===========================================================================
+  // RÉINITIALISATION À CHAQUE CHANGEMENT DE MONDE (FIX v2.19.8)
+  // ===========================================================================
+  // Quand `wid` change, on repart du continent 0, on purge l'ancien monde/
+  // grille/erreur, puis on valide que le continent 0 existe via
+  // getContinents(wid) AVANT d'autoriser loadData. Sans ce garde, React
+  // exécuterait loadData avec l'ancien continentId périmé (course d'effets).
+  // ===========================================================================
+  useEffect(() => {
+    if (prevWid.current === wid) {
+      // Même monde : rien à réinitialiser.
+      if (!ready) setReady(true);
+      return;
+    }
+
+    // Nouveau monde → reset complet de l'état de navigation.
+    prevWid.current = wid;
+    setReady(false);
+    setContinent(0);
+    setLevel('continent');
+    setWorld(null);
+    setGrid(null);
+    setError(null);
+
+    let cancelled = false;
+    getContinents(wid)
+      .then((cids) => {
+        if (cancelled) return;
+        // Défensive : si 0 n'était pas présent, retomber sur le premier
+        // continent disponible.
+        if (cids.length > 0 && !cids.includes(0)) {
+          setContinent(cids[0]);
+        }
+        setReady(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // getContinents a échoué : on autorise quand même loadData pour
+        // afficher l'erreur proprement (getWorldDetails renverra 404).
+        setReady(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wid]);
+
   // ===========================================================================
   // CHARGEMENT DES DONNÉES
   // ===========================================================================
@@ -46,9 +105,13 @@ export default function WorldViewPage() {
   // Le backend renvoie 400 sur GET /hex/monde. On court-circuite donc
   // l'appel à getHexGrid quand level === 'monde', et on laisse WorldView
   // charger lui-même les grilles continent de chaque cid.
+  //
+  // FIX v2.19.8 : garde `if (!ready) return;` pour ne JAMAIS charger avec un
+  // continentId périmé (hérité d'un monde précédent).
   // ===========================================================================
 
   const loadData = useCallback(async () => {
+    if (!ready) return; // ne jamais charger avec un cid non validé
     setLoading(true);
     setError(null);
     try {
@@ -71,7 +134,7 @@ export default function WorldViewPage() {
     } finally {
       setLoading(false);
     }
-  }, [wid, continentId, level, setWorld, setGrid, setLoading, setError]);
+  }, [wid, continentId, level, ready, setWorld, setGrid, setLoading, setError]);
 
   useEffect(() => {
     loadData();
@@ -92,7 +155,7 @@ export default function WorldViewPage() {
   // ÉTATS PLEIN ÉCRAN
   // ===========================================================================
 
-  if (loading && !world) {
+  if ((loading && !world) || (!ready && !error)) {
     return (
       <div className="min-h-screen bg-slate-900 flex items-center justify-center">
         <div className="text-center">
