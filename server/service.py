@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.8 (ÉLÉVATION PERSISTÉE)
-=====================================================================
+Couche service du Kit Géomorphes Web — v2.19.9 (SYMÉTRISATION MARQUEURS)
+=========================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -79,11 +79,15 @@ CORRECTIFS :
     * Partie A : h_config.w/h et make_biome_map_advanced/generer_hex utilisent w,h
     * Partie B : bords_politique_hex utilise w,h au lieu de 20,14
     * Partie H : meta.json levels.continent utilise w,h au lieu de 20,14
-  v2.19.8 (NOUVEAU) : Persistance de l'élévation (elev_map)
+  v2.19.8 : Persistance de l'élévation (elev_map)
     * _generate_hex_level() retourne désormais (grid, elev_map)
     * Sauvegarde de elev_continent/royaume/duche/tactique.json
     * Nouvelle fonction get_elevation(wid, level, cid) pour le frontend
-    * Permet de pondérer le tracé des rivières par l'altitude (Strahler)
+  v2.19.9 (NOUVEAU) : Symétrisation des marqueurs d'arêtes
+    * Fonction _symetrize_markers() duplique les marqueurs sur le côté opposé
+    * Appelée après add_rivers() et add_routes() à chaque niveau
+    * Permet le mode 'center' de HydroOverlay (chemins fluides Catmull-Rom)
+    * Nécessite la régénération des mondes existants
 """
 import io
 import json
@@ -264,6 +268,68 @@ def _est_nom_par_defaut(nom):
     return False
 
 # ===========================================================================
+# 3.C) SYMÉTRISATION DES MARQUEURS D'ARÊTES (NOUVEAU v2.19.9)
+# ===========================================================================
+def _symetrize_markers(grid):
+    """
+    Duplique les marqueurs d'arêtes sur le côté opposé.
+    NOUVEAU v2.19.9 : permet au frontend d'utiliser le mode 'center'
+    de HydroOverlay pour des chemins fluides (Catmull-Rom).
+    
+    Pour chaque arête marquée (marker != None), si le voisin dans la
+    direction i n'a pas de marqueur sur son arête opposée (i+3)%6,
+    on lui donne le même marqueur.
+    """
+    if not grid:
+        return
+    
+    H = len(grid)
+    W = len(grid[0]) if H > 0 else 0
+    
+    # Tables de voisins pour odd-r (lignes impaires décalées à droite)
+    t_even = [(1,0), (0,1), (-1,1), (-1,0), (-1,-1), (0,-1)]
+    t_odd  = [(1,0), (1,1), (0,1), (-1,0), (0,-1), (1,-1)]
+    
+    count = 0
+    for y in range(H):
+        for x in range(W):
+            cell = grid[y][x]
+            if not isinstance(cell, (list, tuple)) or len(cell) < 3:
+                continue
+            edges = cell[2]
+            if not isinstance(edges, list):
+                continue
+            
+            for i in range(6):
+                if i >= len(edges):
+                    continue
+                edge = edges[i]
+                if not isinstance(edge, (list, tuple)) or len(edge) < 2:
+                    continue
+                marker = edge[1]
+                if marker is None:
+                    continue
+                
+                # Voisin dans la direction i
+                even = y % 2 == 0
+                dx, dy = (t_even if even else t_odd)[i]
+                nx, ny = x + dx, y + dy
+                
+                if 0 <= nx < W and 0 <= ny < H:
+                    ncell = grid[ny][nx]
+                    if isinstance(ncell, (list, tuple)) and len(ncell) >= 3:
+                        nedges = ncell[2]
+                        if isinstance(nedges, list) and len(nedges) > i:
+                            opp = (i + 3) % 6
+                            if opp < len(nedges) and isinstance(nedges[opp], (list, tuple)):
+                                if nedges[opp][1] is None:
+                                    nedges[opp][1] = marker
+                                    count += 1
+    
+    if count > 0:
+        print(f"[symetrize] {count} marqueurs symétrisés")
+
+# ===========================================================================
 # 4) HÉRITAGE FRACTAL (biomes)
 # ===========================================================================
 def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
@@ -316,6 +382,8 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
     GH.add_rivers(grid, elev_map, seed, num_rivers=level_params.get('river_count', 2),
                   mountain_level=config.mountain_level, max_len=300)
     GH.add_routes(grid, seed, num_routes=level_params.get('route_count', 2))
+    # NOUVEAU v2.19.9 : symétrisation des marqueurs pour chemins fluides
+    _symetrize_markers(grid)
     GH.add_smart_features(grid, elev_map, seed, num_features=level_params.get('feature_count', 5))
     GH.replace_tiles_with_traversals(grid, elev_map, seed)
 
@@ -672,7 +740,7 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.8 : TAILLES DYNAMIQUES + ÉLÉVATION)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.9 : SYMÉTRISATION MARQUEURS)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
@@ -698,6 +766,8 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     grid_continent = GH.generer_hex(w, h, seed=c_seed, biome_map=biome_map_c)   # ✅ FIX : était 20, 14
     GH.add_rivers(grid_continent, elev_map_c, c_seed, num_rivers=5, max_len=300)
     GH.add_routes(grid_continent, c_seed, num_routes=3)
+    # NOUVEAU v2.19.9 : symétrisation des marqueurs pour chemins fluides
+    _symetrize_markers(grid_continent)
     GH.add_smart_features(grid_continent, elev_map_c, c_seed, num_features=20)
     GH.replace_tiles_with_traversals(grid_continent, elev_map_c, c_seed)
     _save_grid_hex(cb / "grid_continent.json", grid_continent)
@@ -706,6 +776,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.pct = 20
 
     # FIX v2.19.8 : _generate_hex_level retourne désormais (grid, elev_map)
+    # NOUVEAU v2.19.9 : _generate_hex_level appelle _symetrize_markers en interne
     grid_royaume, elev_royaume = _generate_hex_level(grid_continent, 10, 7, c_seed + 1000, "Royaume", {
         "sea_level": 0.25, "continental_scale": 5.0, "mountain_level": 0.65,
         "temp_range": (0.1, 0.9), "river_count": 3, "route_count": 2, "feature_count": 10
@@ -731,6 +802,8 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         sea_level=0.20, scale=8.0, mountain_level=0.75,
         temp_range=(0.30, 0.60), river_max_len=300
     )
+    # NOUVEAU v2.19.9 : symétrisation des marqueurs tactiques
+    _symetrize_markers(grid_tactique)
     _save_grid_hex(cb / "grid_tactique.json", grid_tactique)
     # NOUVEAU v2.19.8 : persistance de l'élévation tactique
     _save_elev(cb / "elev_tactique.json", elev_tactique, 20, 20)
@@ -942,7 +1015,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.8)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.9)")
     job.pct = 97
 
     return {
