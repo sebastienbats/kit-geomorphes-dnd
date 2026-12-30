@@ -30,35 +30,46 @@ export interface HexOverlayProps {
 }
 
 // ===========================================================================
-// GÉOMÉTRIE HEXAGONALE (pointy-top, convention identique à HexMap.tsx)
+// GÉOMÉTRIE HEXAGONALE (FLAT-TOP ODD-Q — alignée sur le backend)
+// ===========================================================================
+// Le backend utilise flat-top odd-q :
+//   - Hexagones avec pointes à gauche/droite (angles 0°, 60°, 120°...)
+//   - Colonnes impaires (x%2==1) décalées vers le BAS
+//   - Offsets voisins : EDGE_OFFSETS[0] pour colonnes paires, [1] pour impaires
 // ===========================================================================
 
 /**
- * Calcule les 6 sommets d'un hexagone pointy-top.
- * Convention identique à HexMap.tsx : angle de départ -π/6.
- * Indices : 0=NE-est, 1=SE-est, 2=bas, 3=SO-ouest, 4=NO-ouest, 5=haut
+ * Calcule les 6 sommets d'un hexagone FLAT-TOP.
+ * Angle de départ 0° (droite), puis 60°, 120°, 180°, 240°, 300°.
+ * Indices : 0=droite, 1=bas-droite, 2=bas-gauche, 3=gauche, 4=haut-gauche, 5=haut-droite
  */
 function hexVerts(cx: number, cy: number, size: number): { x: number; y: number }[] {
   return Array.from({ length: 6 }, (_, i) => {
-    const a = (Math.PI / 3) * i - Math.PI / 6;
+    const a = (Math.PI / 3) * i;  // ← 0° au lieu de -30°
     return { x: cx + size * Math.cos(a), y: cy + size * Math.sin(a) };
   });
 }
 
 /**
- * Table des 3 directions "avant" (est, SE, SO) avec les indices des 2 sommets partagés.
- * Les 3 directions inverses (ouest, NO, NE) sont couvertes depuis l'autre cellule,
- * ce qui évite tout doublon SANS clé canonique fragile.
+ * Table des 3 directions "avant" (N, NE, SE) avec les indices des 2 sommets partagés.
+ * Les 3 directions inverses (S, SW, NW) sont couvertes depuis l'autre cellule,
+ * ce qui évite tout doublon.
  * 
- * FIX v2.19.4 : remplace la recherche par distance (Math.hypot < 1.5) qui pouvait
- * rater des arêtes à cause des arrondis flottants → frontières discontinues.
+ * Basé sur EDGE_OFFSETS du backend (flat-top odd-q) :
+ *   - Colonnes paires (x%2==0) : N=[0,-1], NE=[1,-1], SE=[1,0]
+ *   - Colonnes impaires (x%2==1) : N=[0,-1], NE=[1,0], SE=[1,1]
+ * 
+ * Sommets partagés :
+ *   - Edge 0 (N) : sommets 5-0
+ *   - Edge 1 (NE) : sommets 0-1
+ *   - Edge 2 (SE) : sommets 1-2
  */
-const FORWARD_DIRS = (y: number) => {
-  const even = y % 2 === 0;
+const FORWARD_DIRS = (x: number) => {  // ← x au lieu de y
+  const even = x % 2 === 0;
   return [
-    { dx: 1,  dy: 0, v: [0, 1] as [number, number] },            // est : sommets 0-1
-    { dx: even ? 0 : 1,  dy: 1, v: [1, 2] as [number, number] }, // sud-est : sommets 1-2
-    { dx: even ? -1 : 0, dy: 1, v: [2, 3] as [number, number] }, // sud-ouest : sommets 2-3
+    { dx: 0, dy: -1, v: [5, 0] as [number, number] },            // N : sommets 5-0
+    { dx: even ? 1 : 1, dy: even ? -1 : 0, v: [0, 1] as [number, number] }, // NE : sommets 0-1
+    { dx: even ? 1 : 1, dy: even ? 0 : 1, v: [1, 2] as [number, number] },  // SE : sommets 1-2
   ];
 };
 
@@ -103,22 +114,8 @@ export function HexOverlay({
 }
 
 // ===========================================================================
-// CALCUL DES FRONTIÈRES POLITIQUES (FIX v2.19.4 : table de directions)
+// CALCUL DES FRONTIÈRES POLITIQUES (flat-top odd-q)
 // ===========================================================================
-/**
- * Dessine les frontières politiques en suivant les ARÊTES PARTAGÉES
- * entre hexagones de régions différentes.
- * 
- * FIX v2.19.4 : utilise une table direction → indices de sommets au lieu
- * de la recherche par distance (Math.hypot < 1.5) qui pouvait rater des
- * arêtes à cause des arrondis flottants → frontières discontinues.
- * 
- * Algorithme :
- * 1. Pour chaque cellule, tester les 3 directions "avant" (est, SE, SO)
- * 2. Si le voisin est dans une région différente, dessiner l'arête
- * 3. Les 3 directions inverses sont couvertes depuis l'autre cellule
- * → zéro trou, zéro doublon, zéro clé canonique fragile
- */
 function computeBorders(
   grid: HexGrid,
   realm?: number[][],
@@ -137,7 +134,7 @@ function computeBorders(
       const cA = hexToPixel(x, y);
       const vertsA = hexVerts(cA.x, cA.y, hexSize);
 
-      for (const d of FORWARD_DIRS(y)) {
+      for (const d of FORWARD_DIRS(x)) {  // ← x au lieu de y
         const nx = x + d.dx;
         const ny = y + d.dy;
         if (nx < 0 || nx >= grid.width || ny < 0 || ny >= grid.height) continue;
