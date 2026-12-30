@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-API FastAPI du Kit Géomorphes Web — v2.19.7 (DIAGNOSTIC TAILLES CONTINENTS)
-============================================================================
+API FastAPI du Kit Géomorphes Web — v2.19.8 (ÉLÉVATION PERSISTÉE)
+==================================================================
 - Sert aussi le frontend statique depuis web/ (ou web/dist/ après build)
 - CORS ouvert en dev
 - Tous les endpoints attendus par le React frontend
@@ -14,7 +14,7 @@ API FastAPI du Kit Géomorphes Web — v2.19.7 (DIAGNOSTIC TAILLES CONTINENTS)
 - Endpoint /tuile/{x}/{y} pour les infos détaillées d'une tuile
 - Protection contre les collisions de seed (409 Conflict)
 - Endpoint /continents listant les continents réellement présents
-- Diagnostic : log des tailles reçues par continent
+- Endpoint /elev/{level} exposant l'élévation (altimétrie) par niveau fractal
 
 CORRECTIFS :
   v1.1  : "meta" ajouté à la liste blanche de /api/worlds/{wid}/data/{key}
@@ -35,9 +35,12 @@ CORRECTIFS :
   v2.19.2 : Endpoint /tuile/{x}/{y}
   v2.19.5 : Protection contre les collisions de seed (409)
   v2.19.6 : Endpoint /continents (liste des continents réellement présents)
-  v2.19.7 (NOUVEAU) : Diagnostic tailles continents
-          * Log [create] continents_sizes reçus = [...] dans le terminal
-          * Permet d'isoler le bug frontend vs backend
+  v2.19.7 : Diagnostic tailles continents
+  v2.19.8 (NOUVEAU) : Endpoint /elev/{level}
+          * Expose l'élévation (altimétrie) par niveau fractal
+          * Format : { w, h, elev: [[float,...], ...] }
+          * Permet au frontend de pondérer les rivières par altitude
+          * Clés elev_* ajoutées à la whitelist de /data/{key}
 """
 import gzip  # NOUVEAU v2.19 : pour lire les fichiers .json.gz
 import json as _json
@@ -58,7 +61,7 @@ ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(
     title="Kit Géomorphes D&D — API",
     description="API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
-    version="2.19.7",
+    version="2.19.8",
 )
 app.add_middleware(
     CORSMiddleware,
@@ -147,7 +150,7 @@ def root():
     """Page d'accueil de l'API."""
     return {
         "name": "Kit Géomorphes Web API",
-        "version": "2.19.7",
+        "version": "2.19.8",
         "description": "API REST pour la génération de mondes hexagonaux fractals avec narration, PNJ, météo, combats, donjons et événements MJ",
         "endpoints": {
             "mondes": [
@@ -159,6 +162,7 @@ def root():
             "grilles": [
                 "GET /api/worlds/{wid}/hexmap/{level}",
                 "GET /api/worlds/{wid}/tuile/{x}/{y}",
+                "GET /api/worlds/{wid}/continent/{cid}/elev/{level}",  # NOUVEAU v2.19.8
             ],
             "dynamique": ["GET /api/worlds/{wid}/dynamique", "GET /api/worlds/{wid}/dynamique/regions_guerre"],
             "chroniques": ["GET /api/worlds/{wid}/chronique", "GET /api/worlds/{wid}/chronique/texte"],
@@ -192,6 +196,9 @@ def root():
             ],
             "politique": [
                 "GET /api/worlds/{wid}/continent/{cid}/data/pol_{level}"
+            ],
+            "elevation": [  # NOUVEAU v2.19.8
+                "GET /api/worlds/{wid}/continent/{cid}/elev/{level}"
             ],
         },
     }
@@ -378,6 +385,25 @@ def hex_continent_png(wid: str, cid: int, level: str):
     return FileResponse(p, media_type="image/png")
 
 # ===========================================================================
+# ENDPOINTS : ÉLÉVATION PAR CONTINENT (NOUVEAU v2.19.8)
+# ===========================================================================
+@app.get("/api/worlds/{wid}/continent/{cid}/elev/{level}")
+def elev_continent(wid: str, cid: int, level: str):
+    """
+    Élévation (altimétrie) d'un niveau fractal.
+    NOUVEAU v2.19.8 : expose elev_{level}.json pour le frontend.
+    Format : { "w": int, "h": int, "elev": [[float,...], ...] }
+    level ∈ {continent, royaume, duche, tactique}
+    """
+    if level not in ("continent", "royaume", "duche", "tactique"):
+        raise HTTPException(400, "level doit être continent, royaume, duche ou tactique")
+
+    data = S.get_elevation(wid, level, cid)
+    if data is None:
+        raise HTTPException(404, f"Élévation {level} indisponible pour continent {cid}")
+    return JSONResponse(data)
+
+# ===========================================================================
 # ENDPOINTS : ROYAUMES ET DUCHÉS PAR CONTINENT
 # ===========================================================================
 @app.get("/api/worlds/{wid}/continent/{cid}/royaumes")
@@ -429,7 +455,7 @@ def duche_png(wid: str, cid: int, rid: int):
     return FileResponse(p, media_type="image/png")
 
 # ===========================================================================
-# ENDPOINTS : DONNÉES BRUTES PAR CONTINENT (FIX v2.19.1 : politique ajoutée)
+# ENDPOINTS : DONNÉES BRUTES PAR CONTINENT (FIX v2.19.1 + v2.19.8)
 # ===========================================================================
 @app.get("/api/worlds/{wid}/continent/{cid}/data/{key}")
 def continent_data(wid: str, cid: int, key: str):
@@ -440,6 +466,8 @@ def continent_data(wid: str, cid: int, key: str):
         "bords", "monde_dynamique", "cours_royales", "meteo", "batailles", "donjons", "evenements",
         # NOUVEAU v2.19.1 : fichiers de politique pour les frontières à chaque échelle
         "pol_continent", "pol_royaume", "pol_duche", "pol_tactique",
+        # NOUVEAU v2.19.8 : fichiers d'élévation (altimétrie)
+        "elev_continent", "elev_royaume", "elev_duche", "elev_tactique",
     }
     if key not in allowed:
         raise HTTPException(400, f"clé inconnue : {key}")
@@ -942,6 +970,8 @@ def data(wid: str, key: str):
         "bords", "monde_dynamique", "cours_royales", "meteo", "batailles", "donjons", "evenements",
         # NOUVEAU v2.19.1 : fichiers de politique pour les frontières à chaque échelle
         "pol_continent", "pol_royaume", "pol_duche", "pol_tactique",
+        # NOUVEAU v2.19.8 : fichiers d'élévation (altimétrie)
+        "elev_continent", "elev_royaume", "elev_duche", "elev_tactique",
     }
     if key not in allowed:
         raise HTTPException(400, "clé inconnue")
