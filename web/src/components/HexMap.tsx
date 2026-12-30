@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
 import type { HexGrid, HexPosition, NavigationLevel } from '@/lib/types';
 import { useWorldStore } from '@/lib/store';
-import { getPolitique, getRegionsEnGuerre, getFichesHeraldique, getContinentData } from '@/lib/api';
+import { getPolitique, getRegionsEnGuerre, getFichesHeraldique, getContinentData, getElevation } from '@/lib/api';
 import TileTooltip from './TileTooltip';
 import { HexOverlay } from './HexOverlay';
 import { HydroOverlay } from './HydroOverlay';
@@ -62,6 +62,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [realm, setRealm] = useState<number[][] | null>(null);
   const [zonesGuerre, setZonesGuerre] = useState<[number, number, string, string][] | null>(null);
   const [regionNames, setRegionNames] = useState<Record<number, string>>({});
+  const [elevation, setElevation] = useState<number[][] | null>(null);
   const [showBorders, setShowBorders] = useState(true);
   const [showWars, setShowWars] = useState(true);
   const [showLabels, setShowLabels] = useState(false);
@@ -71,12 +72,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   // ===========================================================================
   // CALCULS GÉOMÉTRIQUES — FLAT-TOP ODD-Q (aligné sur le backend)
   // ===========================================================================
-  // Le backend utilise flat-top odd-q :
-  //   - Hexagones avec pointes à gauche/droite (angles 0°, 60°, 120°...)
-  //   - Colonnes impaires (x%2==1) décalées vers le BAS
-  //   - Offsets voisins : EDGE_OFFSETS[0] pour colonnes paires, [1] pour impaires
-  // ===========================================================================
-
   const size = 30; // Rayon d'un hexagone en pixels
   const w = 1.5 * size;                // pas horizontal entre colonnes
   const h = Math.sqrt(3) * size;       // hauteur d'un hexagone flat-top
@@ -92,13 +87,14 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const totalH = h * grid.height + h / 2;
 
   // ===========================================================================
-  // CHARGEMENT DES DONNÉES POLITIQUES ET DE GUERRE (FIX v2.19.3)
+  // CHARGEMENT DES DONNÉES (politique, guerre, noms, élévation)
   // ===========================================================================
 
   useEffect(() => {
     setRealm(null);
     setZonesGuerre(null);
     setRegionNames({});
+    setElevation(null);
     setLoadingOverlays(true);
 
     Promise.all([
@@ -106,7 +102,9 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       getRegionsEnGuerre(worldId, continentId).catch(() => null),
       getContinentData(worldId, continentId, 'monde_dynamique').catch(() => null),
       getFichesHeraldique(worldId, continentId).catch(() => null),
-    ]).then(([politique, guerres, dynamique, heraldique]) => {
+      getElevation(worldId, level, continentId).catch(() => null),
+    ]).then(([politique, guerres, dynamique, heraldique, elev]) => {
+      // 1. Frontières politiques
       if (
         politique?.realm &&
         Array.isArray(politique.realm) &&
@@ -118,10 +116,12 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
         setRealm(null);
       }
 
+      // 2. Zones de guerre
       if (Array.isArray(guerres)) {
         setZonesGuerre(guerres);
       }
 
+      // 3. Noms des régions (source fiable = monde_dynamique.regions)
       const names: Record<number, string> = {};
       if (dynamique && Array.isArray(dynamique.regions)) {
         dynamique.regions.forEach((r: any) => {
@@ -137,6 +137,13 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
         heraldique.baronnies?.forEach((f: any) => { names[idx++] = f.nom; });
       }
       setRegionNames(names);
+
+      // 4. Élévation (matrice [y][x] ∈ [0,1])
+      if (elev && Array.isArray(elev.elev)) {
+        setElevation(elev.elev);
+      } else {
+        setElevation(null);
+      }
     }).finally(() => {
       setLoadingOverlays(false);
     });
@@ -369,7 +376,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* OVERLAY HYDRO (rivières, routes, ponts) */}
+          {/* OVERLAY HYDRO (rivières, routes) avec pondération altitude */}
           {/* ---------------------------------------------------------------- */}
           {showHydro && (
             <HydroOverlay
@@ -378,6 +385,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
               hexSize={size}
               showRivers={true}
               showRoutes={true}
+              elevation={elevation}
             />
           )}
         </g>
