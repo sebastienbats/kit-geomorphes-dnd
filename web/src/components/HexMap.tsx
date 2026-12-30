@@ -33,6 +33,94 @@ const BIOME_ICONS: Record<string, string> = {
 };
 
 // ===========================================================================
+// UTILITAIRES : CONVERSION DE COULEURS ET MODULATION PAR ALTITUDE
+// ===========================================================================
+
+/** Convertit une couleur hex (#RRGGBB) en RGB [0-255] */
+function hexToRgb(hex: string): [number, number, number] {
+  const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+  if (!result) return [128, 128, 128];
+  return [
+    parseInt(result[1], 16),
+    parseInt(result[2], 16),
+    parseInt(result[3], 16),
+  ];
+}
+
+/** Convertit RGB [0-255] en HSL [0-1] */
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  let h = 0, s = 0;
+  const l = (max + min) / 2;
+
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+      case g: h = (b - r) / d + 2; break;
+      case b: h = (r - g) / d + 4; break;
+    }
+    h /= 6;
+  }
+
+  return [h, s, l];
+}
+
+/** Convertit HSL [0-1] en hex (#RRGGBB) */
+function hslToHex(h: number, s: number, l: number): string {
+  const hue2rgb = (p: number, q: number, t: number) => {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1/6) return p + (q - p) * 6 * t;
+    if (t < 1/2) return q;
+    if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+    return p;
+  };
+
+  let r, g, b;
+  if (s === 0) {
+    r = g = b = l;
+  } else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = hue2rgb(p, q, h + 1/3);
+    g = hue2rgb(p, q, h);
+    b = hue2rgb(p, q, h - 1/3);
+  }
+
+  const toHex = (x: number) => {
+    const hex = Math.round(x * 255).toString(16);
+    return hex.length === 1 ? '0' + hex : hex;
+  };
+
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+/**
+ * Module la luminosité d'une couleur selon l'altitude.
+ * Altitude haute (montagne, ~1.0) → luminosité réduite de 35%
+ * Altitude basse (mer, ~0.0) → luminosité augmentée de 10%
+ * Altitude moyenne (0.5) → luminosité originale
+ *
+ * Formule : L_new = L * (0.65 + 0.45 * (1 - elevation))
+ *   - elevation=1.0 → L * 0.65 (sombre)
+ *   - elevation=0.5 → L * 0.875 (légèrement sombre)
+ *   - elevation=0.0 → L * 1.10 (clair, clampé à 1.0)
+ */
+function modulateColorByElevation(hexColor: string, elevation: number): string {
+  const [r, g, b] = hexToRgb(hexColor);
+  const [h, s, l] = rgbToHsl(r, g, b);
+
+  // Facteur de modulation : 0.65 (sombre) à 1.10 (clair)
+  const factor = 0.65 + 0.45 * (1 - elevation);
+  const newL = Math.min(1.0, Math.max(0.0, l * factor));
+
+  return hslToHex(h, s, newL);
+}
+
+// ===========================================================================
 // TYPES
 // ===========================================================================
 
@@ -67,6 +155,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [showWars, setShowWars] = useState(true);
   const [showLabels, setShowLabels] = useState(false);
   const [showHydro, setShowHydro] = useState(true);
+  const [showRelief, setShowRelief] = useState(true); // NOUVEAU : toggle relief ombré
   const [loadingOverlays, setLoadingOverlays] = useState(false);
 
   // ===========================================================================
@@ -85,6 +174,25 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   // Dimensions totales de la grille
   const totalW = w * (grid.width - 1) + 2 * size;
   const totalH = h * grid.height + h / 2;
+
+  // ===========================================================================
+  // CACHE DE COULEURS MODULÉES (performance)
+  // ===========================================================================
+  // Quantifie l'élévation à 20 niveaux (0.00, 0.05, 0.10, ..., 1.00)
+  // pour limiter le nombre de calculs de couleur (max 240 combinaisons)
+  const colorCache = useMemo(() => {
+    const cache = new Map<string, string>();
+    return {
+      get: (biome: string, elev: number): string => {
+        const quantized = Math.round(elev * 20) / 20; // Quantification à 0.05
+        const key = `${biome}_${quantized}`;
+        if (!cache.has(key)) {
+          cache.set(key, modulateColorByElevation(BIOME_COLORS[biome] || '#888', quantized));
+        }
+        return cache.get(key)!;
+      },
+    };
+  }, []);
 
   // ===========================================================================
   // CHARGEMENT DES DONNÉES (politique, guerre, noms, élévation)
@@ -252,6 +360,16 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
         >
           💧
         </button>
+        {/* NOUVEAU : toggle relief ombré */}
+        <button
+          onClick={() => setShowRelief(!showRelief)}
+          className={`bg-slate-800 hover:bg-slate-700 text-white w-10 h-10 rounded-lg border shadow-lg text-xs transition-colors ${
+            showRelief ? 'border-purple-500' : 'border-slate-600'
+          }`}
+          title="Relief ombré (altitude)"
+        >
+          🏔️
+        </button>
       </div>
 
       {/* =================================================================== */}
@@ -315,6 +433,13 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
                 const isSel = selectedTile?.x === x && selectedTile?.y === y;
                 const isHov = hovered?.x === x && hovered?.y === y;
 
+                // NOUVEAU : couleur modulée par altitude si relief activé
+                let fillColor = BIOME_COLORS[t.fam] || '#888';
+                if (showRelief && elevation) {
+                  const elev = elevation[y]?.[x] ?? 0.5;
+                  fillColor = colorCache.get(t.fam, elev);
+                }
+
                 return (
                   <g
                     key={`${x}-${y}`}
@@ -325,7 +450,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
                   >
                     <polygon
                       points={points}
-                      fill={BIOME_COLORS[t.fam] || '#888'}
+                      fill={fillColor}
                       stroke={isSel ? '#FFD700' : isHov ? '#fff' : '#1e293b'}
                       strokeWidth={isSel ? 2.5 : isHov ? 1.5 : 0.5}
                       opacity={isHov ? 0.9 : 1}
