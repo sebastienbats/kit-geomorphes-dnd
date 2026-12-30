@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.9 (SYMÉTRISATION MARQUEURS)
-=========================================================================
+Couche service du Kit Géomorphes Web — v2.19.9 corrigée (SYMÉTRISATION FLAT-TOP)
+=================================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -83,8 +83,9 @@ CORRECTIFS :
     * _generate_hex_level() retourne désormais (grid, elev_map)
     * Sauvegarde de elev_continent/royaume/duche/tactique.json
     * Nouvelle fonction get_elevation(wid, level, cid) pour le frontend
-  v2.19.9 (NOUVEAU) : Symétrisation des marqueurs d'arêtes
-    * Fonction _symetrize_markers() duplique les marqueurs sur le côté opposé
+  v2.19.9 (CORRIGÉ) : Symétrisation des marqueurs d'arêtes avec table FLAT-TOP ODD-Q
+    * Fonction _symetrize_markers() utilise les offsets du backend (x%2, pas y%2)
+    * Tables de voisins identiques à EDGE_OFFSETS de generateur_geomorphes_hex.py
     * Appelée après add_rivers() et add_routes() à chaque niveau
     * Permet le mode 'center' de HydroOverlay (chemins fluides Catmull-Rom)
     * Nécessite la régénération des mondes existants
@@ -268,17 +269,22 @@ def _est_nom_par_defaut(nom):
     return False
 
 # ===========================================================================
-# 3.C) SYMÉTRISATION DES MARQUEURS D'ARÊTES (NOUVEAU v2.19.9)
+# 3.C) SYMÉTRISATION DES MARQUEURS D'ARÊTES (v2.19.9 CORRIGÉ : FLAT-TOP ODD-Q)
 # ===========================================================================
 def _symetrize_markers(grid):
     """
     Duplique les marqueurs d'arêtes sur le côté opposé.
-    NOUVEAU v2.19.9 : permet au frontend d'utiliser le mode 'center'
-    de HydroOverlay pour des chemins fluides (Catmull-Rom).
+    NOUVEAU v2.19.9 CORRIGÉ : utilise la table FLAT-TOP ODD-Q du backend
+    (offsets selon x%2, pas y%2).
     
     Pour chaque arête marquée (marker != None), si le voisin dans la
     direction i n'a pas de marqueur sur son arête opposée (i+3)%6,
     on lui donne le même marqueur.
+    
+    Les offsets sont EXACTEMENT ceux de EDGE_OFFSETS dans
+    generateur_geomorphes_hex.py :
+      - Colonnes paires (x%2==0) : [(0,-1), (1,-1), (1,0), (0,1), (-1,0), (-1,-1)]
+      - Colonnes impaires (x%2==1) : [(0,-1), (1,0), (1,1), (0,1), (-1,1), (-1,0)]
     """
     if not grid:
         return
@@ -286,9 +292,10 @@ def _symetrize_markers(grid):
     H = len(grid)
     W = len(grid[0]) if H > 0 else 0
     
-    # Tables de voisins pour odd-r (lignes impaires décalées à droite)
-    t_even = [(1,0), (0,1), (-1,1), (-1,0), (-1,-1), (0,-1)]
-    t_odd  = [(1,0), (1,1), (0,1), (-1,0), (0,-1), (1,-1)]
+    # Tables de voisins FLAT-TOP ODD-Q (identiques au backend)
+    # edge 0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW
+    t_even = [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (-1, -1)]  # colonnes paires
+    t_odd  = [(0, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]    # colonnes impaires
     
     count = 0
     for y in range(H):
@@ -310,8 +317,8 @@ def _symetrize_markers(grid):
                 if marker is None:
                     continue
                 
-                # Voisin dans la direction i
-                even = y % 2 == 0
+                # Voisin dans la direction i (table flat-top odd-q)
+                even = x % 2 == 0  # ← x, pas y !
                 dx, dy = (t_even if even else t_odd)[i]
                 nx, ny = x + dx, y + dy
                 
@@ -327,7 +334,7 @@ def _symetrize_markers(grid):
                                     count += 1
     
     if count > 0:
-        print(f"[symetrize] {count} marqueurs symétrisés")
+        print(f"[symetrize] {count} marqueurs symétrisés (flat-top odd-q)")
 
 # ===========================================================================
 # 4) HÉRITAGE FRACTAL (biomes)
@@ -740,7 +747,7 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.9 : SYMÉTRISATION MARQUEURS)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.9 CORRIGÉ : FLAT-TOP)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
@@ -766,7 +773,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     grid_continent = GH.generer_hex(w, h, seed=c_seed, biome_map=biome_map_c)   # ✅ FIX : était 20, 14
     GH.add_rivers(grid_continent, elev_map_c, c_seed, num_rivers=5, max_len=300)
     GH.add_routes(grid_continent, c_seed, num_routes=3)
-    # NOUVEAU v2.19.9 : symétrisation des marqueurs pour chemins fluides
+    # NOUVEAU v2.19.9 CORRIGÉ : symétrisation avec table flat-top odd-q
     _symetrize_markers(grid_continent)
     GH.add_smart_features(grid_continent, elev_map_c, c_seed, num_features=20)
     GH.replace_tiles_with_traversals(grid_continent, elev_map_c, c_seed)
@@ -802,7 +809,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         sea_level=0.20, scale=8.0, mountain_level=0.75,
         temp_range=(0.30, 0.60), river_max_len=300
     )
-    # NOUVEAU v2.19.9 : symétrisation des marqueurs tactiques
+    # NOUVEAU v2.19.9 CORRIGÉ : symétrisation avec table flat-top odd-q
     _symetrize_markers(grid_tactique)
     _save_grid_hex(cb / "grid_tactique.json", grid_tactique)
     # NOUVEAU v2.19.8 : persistance de l'élévation tactique
@@ -1015,7 +1022,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.9)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.9 corrigé)")
     job.pct = 97
 
     return {
