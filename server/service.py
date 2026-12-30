@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.9 corrigée (SYMÉTRISATION FLAT-TOP)
-=================================================================================
+Couche service du Kit Géomorphes Web — v2.19.10 (FIX TUPLES IMMUTABLES)
+========================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -73,22 +73,16 @@ CORRECTIFS :
   v2.17 : Intégration complète de combats_hex.py
   v2.18 : Intégration complète de donjons_hex.py
   v2.19 : Intégration complète de evenements_hex.py
-    * Ajout de declencher_evenement, get_evenements, get_statistiques_evenements, etc.
-    * Mise à jour de audit() pour inclure le module evenements_hex (16/16)
   v2.19.7 : Correction des tailles hardcodées dans _build_continent()
-    * Partie A : h_config.w/h et make_biome_map_advanced/generer_hex utilisent w,h
-    * Partie B : bords_politique_hex utilise w,h au lieu de 20,14
-    * Partie H : meta.json levels.continent utilise w,h au lieu de 20,14
   v2.19.8 : Persistance de l'élévation (elev_map)
-    * _generate_hex_level() retourne désormais (grid, elev_map)
-    * Sauvegarde de elev_continent/royaume/duche/tactique.json
-    * Nouvelle fonction get_elevation(wid, level, cid) pour le frontend
-  v2.19.9 (CORRIGÉ) : Symétrisation des marqueurs d'arêtes avec table FLAT-TOP ODD-Q
-    * Fonction _symetrize_markers() utilise les offsets du backend (x%2, pas y%2)
-    * Tables de voisins identiques à EDGE_OFFSETS de generateur_geomorphes_hex.py
-    * Appelée après add_rivers() et add_routes() à chaque niveau
-    * Permet le mode 'center' de HydroOverlay (chemins fluides Catmull-Rom)
-    * Nécessite la régénération des mondes existants
+  v2.19.9 : Symétrisation des marqueurs d'arêtes
+  v2.19.10 (NOUVEAU) : FIX TUPLES IMMUTABLES dans _symetrize_markers
+    * Les arêtes (edges) sont des tuples immutables en Python.
+    * La v2.19.9 échouait silencieusement (count=0) car elle tentait
+      de modifier un tuple ou vérifiait isinstance(..., list).
+    * Cette version reconstruit proprement le tuple via list() et
+      réassigne la cellule : grid[ny][nx] = (tile, k, tuple(new_edges)).
+    * Utilise la table FLAT-TOP ODD-Q (x%2) identique à hex_utils.py.
 """
 import io
 import json
@@ -269,34 +263,24 @@ def _est_nom_par_defaut(nom):
     return False
 
 # ===========================================================================
-# 3.C) SYMÉTRISATION DES MARQUEURS D'ARÊTES (v2.19.9 CORRIGÉ : FLAT-TOP ODD-Q)
+# 3.C) SYMÉTRISATION DES MARQUEURS D'ARÊTES (v2.19.10 : FIX TUPLES + FLAT-TOP)
 # ===========================================================================
 def _symetrize_markers(grid):
     """
-    Duplique les marqueurs d'arêtes sur le côté opposé.
-    NOUVEAU v2.19.9 CORRIGÉ : utilise la table FLAT-TOP ODD-Q du backend
-    (offsets selon x%2, pas y%2).
-    
-    Pour chaque arête marquée (marker != None), si le voisin dans la
-    direction i n'a pas de marqueur sur son arête opposée (i+3)%6,
-    on lui donne le même marqueur.
-    
-    Les offsets sont EXACTEMENT ceux de EDGE_OFFSETS dans
-    generateur_geomorphes_hex.py :
-      - Colonnes paires (x%2==0) : [(0,-1), (1,-1), (1,0), (0,1), (-1,0), (-1,-1)]
-      - Colonnes impaires (x%2==1) : [(0,-1), (1,0), (1,1), (0,1), (-1,1), (-1,0)]
+    Duplique les marqueurs d'arêtes sur le côté opposé (FLAT-TOP ODD-Q).
+    FIX v2.19.10 : gère les tuples immutables en reconstruisant via list().
+    Les arêtes (edges) sont des tuples dans la grille, on ne peut pas faire
+    nedges[opp][1] = marker. Il faut reconstruire le tuple complet.
     """
     if not grid:
         return
-    
     H = len(grid)
     W = len(grid[0]) if H > 0 else 0
-    
-    # Tables de voisins FLAT-TOP ODD-Q (identiques au backend)
-    # edge 0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW
-    t_even = [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (-1, -1)]  # colonnes paires
-    t_odd  = [(0, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]    # colonnes impaires
-    
+
+    # Tables FLAT-TOP ODD-Q (identiques à hex_utils.py EDGE_OFFSETS)
+    t_even = [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (-1, -1)]
+    t_odd  = [(0, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
+
     count = 0
     for y in range(H):
         for x in range(W):
@@ -304,9 +288,9 @@ def _symetrize_markers(grid):
             if not isinstance(cell, (list, tuple)) or len(cell) < 3:
                 continue
             edges = cell[2]
-            if not isinstance(edges, list):
+            if not isinstance(edges, (list, tuple)):
                 continue
-            
+
             for i in range(6):
                 if i >= len(edges):
                     continue
@@ -316,25 +300,33 @@ def _symetrize_markers(grid):
                 marker = edge[1]
                 if marker is None:
                     continue
-                
-                # Voisin dans la direction i (table flat-top odd-q)
-                even = x % 2 == 0  # ← x, pas y !
+
+                # Voisin selon table flat-top odd-q (basé sur x, pas y !)
+                even = x % 2 == 0
                 dx, dy = (t_even if even else t_odd)[i]
                 nx, ny = x + dx, y + dy
-                
+
                 if 0 <= nx < W and 0 <= ny < H:
                     ncell = grid[ny][nx]
-                    if isinstance(ncell, (list, tuple)) and len(ncell) >= 3:
-                        nedges = ncell[2]
-                        if isinstance(nedges, list) and len(nedges) > i:
-                            opp = (i + 3) % 6
-                            if opp < len(nedges) and isinstance(nedges[opp], (list, tuple)):
-                                if nedges[opp][1] is None:
-                                    nedges[opp][1] = marker
-                                    count += 1
-    
-    if count > 0:
-        print(f"[symetrize] {count} marqueurs symétrisés (flat-top odd-q)")
+                    if not isinstance(ncell, (list, tuple)) or len(ncell) < 3:
+                        continue
+                    nedges = ncell[2]
+                    if not isinstance(nedges, (list, tuple)):
+                        continue
+                    opp = (i + 3) % 6
+                    if opp >= len(nedges):
+                        continue
+                    ne = nedges[opp]
+                    if not isinstance(ne, (list, tuple)) or len(ne) < 2:
+                        continue
+                    if ne[1] is None:
+                        # Reconstruire le tuple d'arêtes du voisin avec le marqueur copié
+                        new_nedges = list(nedges)
+                        new_nedges[opp] = (ne[0], marker)
+                        grid[ny][nx] = (ncell[0], ncell[1], tuple(new_nedges))
+                        count += 1
+
+    print(f"[symetrize] {count} marqueurs symétrisés (flat-top odd-q)")
 
 # ===========================================================================
 # 4) HÉRITAGE FRACTAL (biomes)
@@ -389,13 +381,12 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
     GH.add_rivers(grid, elev_map, seed, num_rivers=level_params.get('river_count', 2),
                   mountain_level=config.mountain_level, max_len=300)
     GH.add_routes(grid, seed, num_routes=level_params.get('route_count', 2))
-    # NOUVEAU v2.19.9 : symétrisation des marqueurs pour chemins fluides
+    # NOUVEAU v2.19.9/10 : symétrisation des marqueurs pour chemins fluides
     _symetrize_markers(grid)
     GH.add_smart_features(grid, elev_map, seed, num_features=level_params.get('feature_count', 5))
     GH.replace_tiles_with_traversals(grid, elev_map, seed)
 
     print(f"[{level_name}] OK. Distribution: {GH.count_biomes(grid)}")
-    # FIX v2.19.8 : retourne aussi elev_map pour persistance de l'élévation
     return grid, elev_map
 
 # ===========================================================================
@@ -446,15 +437,8 @@ def _load_grid_hex(path):
 # 4.C) PERSISTANCE DE L'ÉLÉVATION (NOUVEAU v2.19.8)
 # ===========================================================================
 def _to_elev_payload(elev_map, w, h):
-    """
-    Convertit une elev_map (numpy 2D ou list[list[float]]) en dict JSON-safe
-    { "w": int, "h": int, "elev": [[float,...], ...] }.
-    Retourne None si l'objet n'a pas une forme exploitable (défensive).
-    """
     if elev_map is None:
         return None
-
-    # numpy.ndarray ?
     if hasattr(elev_map, "tolist"):
         try:
             rows = elev_map.tolist()
@@ -465,7 +449,6 @@ def _to_elev_payload(elev_map, w, h):
     else:
         return None
 
-    # Vérification de la forme 2D numérique
     if not rows or not isinstance(rows[0], (list, tuple)):
         return None
 
@@ -489,7 +472,6 @@ def _to_elev_payload(elev_map, w, h):
     }
 
 def _save_elev(path, elev_map, w, h):
-    """Sauvegarde elev_{level}.json si elev_map est une matrice valide."""
     payload = _to_elev_payload(elev_map, w, h)
     if payload is None:
         return None
@@ -747,49 +729,43 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.9 CORRIGÉ : FLAT-TOP)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.10 : FLAT-TOP + TUPLES FIX)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
-    # NOUVEAU v2.19.7 : diagnostic des tailles reçues
     print(f"[_build_continent cid={cid}] w={w}, h={h}, royaumes={royaumes}")
 
     job.stage = f"Continent {cid} ({nom_continent}): pipeline hex fractal"
     job.pct = 5
 
     # PARTIE A : GÉNÉRATION HEXAGONALE FRACTALE
-    # FIX v2.19.7 : utiliser w et h (paramètres) au lieu de 20 et 14 (hardcodés)
     hex_config = {
         "sea_level": 0.30, "continental_scale": 6.0, "mountain_level": 0.62,
         "temp_range": (0.0, 1.0), "river_count": 5, "route_count": 3, "feature_count": 20
     }
     h_config = GH.HexMapConfig()
     h_config.seed = c_seed
-    h_config.w = w  # ✅ FIX : était 20
-    h_config.h = h  # ✅ FIX : était 14
+    h_config.w = w
+    h_config.h = h
     for k, v in hex_config.items():
         setattr(h_config, k, v)
-    biome_map_c, elev_map_c, _, _ = GH.make_biome_map_advanced(w, h, h_config)  # ✅ FIX : était 20, 14
-    grid_continent = GH.generer_hex(w, h, seed=c_seed, biome_map=biome_map_c)   # ✅ FIX : était 20, 14
+    biome_map_c, elev_map_c, _, _ = GH.make_biome_map_advanced(w, h, h_config)
+    grid_continent = GH.generer_hex(w, h, seed=c_seed, biome_map=biome_map_c)
     GH.add_rivers(grid_continent, elev_map_c, c_seed, num_rivers=5, max_len=300)
     GH.add_routes(grid_continent, c_seed, num_routes=3)
-    # NOUVEAU v2.19.9 CORRIGÉ : symétrisation avec table flat-top odd-q
+    # NOUVEAU v2.19.10 : symétrisation flat-top avec fix tuples
     _symetrize_markers(grid_continent)
     GH.add_smart_features(grid_continent, elev_map_c, c_seed, num_features=20)
     GH.replace_tiles_with_traversals(grid_continent, elev_map_c, c_seed)
     _save_grid_hex(cb / "grid_continent.json", grid_continent)
-    # NOUVEAU v2.19.8 : persistance de l'élévation continent
     _save_elev(cb / "elev_continent.json", elev_map_c, w, h)
     job.pct = 20
 
-    # FIX v2.19.8 : _generate_hex_level retourne désormais (grid, elev_map)
-    # NOUVEAU v2.19.9 : _generate_hex_level appelle _symetrize_markers en interne
     grid_royaume, elev_royaume = _generate_hex_level(grid_continent, 10, 7, c_seed + 1000, "Royaume", {
         "sea_level": 0.25, "continental_scale": 5.0, "mountain_level": 0.65,
         "temp_range": (0.1, 0.9), "river_count": 3, "route_count": 2, "feature_count": 10
     })
     _save_grid_hex(cb / "grid_royaume.json", grid_royaume)
-    # NOUVEAU v2.19.8 : persistance de l'élévation royaume
     _save_elev(cb / "elev_royaume.json", elev_royaume, 10, 7)
     job.pct = 40
 
@@ -798,21 +774,18 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         "temp_range": (0.2, 0.8), "river_count": 2, "route_count": 2, "feature_count": 8
     })
     _save_grid_hex(cb / "grid_duche.json", grid_duche)
-    # NOUVEAU v2.19.8 : persistance de l'élévation duché
     _save_elev(cb / "elev_duche.json", elev_duche, 10, 10)
     job.pct = 60
 
-    # FIX v2.19.8 : capture de l'élévation tactique (2e valeur retournée)
     grid_tactique, elev_tactique, _ = GH.generer_tactique_hex(
         w=20, h=20, seed=c_seed + 3000,
         biome_dominant='auto', grid_parent=grid_duche,
         sea_level=0.20, scale=8.0, mountain_level=0.75,
         temp_range=(0.30, 0.60), river_max_len=300
     )
-    # NOUVEAU v2.19.9 CORRIGÉ : symétrisation avec table flat-top odd-q
+    # NOUVEAU v2.19.10 : symétrisation tactique
     _symetrize_markers(grid_tactique)
     _save_grid_hex(cb / "grid_tactique.json", grid_tactique)
-    # NOUVEAU v2.19.8 : persistance de l'élévation tactique
     _save_elev(cb / "elev_tactique.json", elev_tactique, 20, 20)
     job.pct = 80
 
@@ -823,12 +796,11 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     pol_continent = PH.calcul_politique_hex_contraint(
         grid_continent, c_seed, num_regions=royaumes, parent_realm=None
     )
-    # FIX v2.19.7 : utiliser w et h au lieu de 20 et 14
-    bords_continent, peages_continent = PH.bords_politique_hex(pol_continent["realm"], w, h)  # ✅ FIX
+    bords_continent, peages_continent = PH.bords_politique_hex(pol_continent["realm"], w, h)
     _save_politique(cb / "pol_continent.json", pol_continent, bords_continent, peages_continent)
     job.pct = 87
 
-    realm_continent_up = _upsample_realm(pol_continent["realm"], w, h, 10, 7)  # ✅ FIX : était 20, 14
+    realm_continent_up = _upsample_realm(pol_continent["realm"], w, h, 10, 7)
     pol_royaume = PH.calcul_politique_hex_contraint(
         grid_royaume, c_seed + 1000, num_regions=royaumes * 2, parent_realm=realm_continent_up
     )
@@ -989,12 +961,11 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.pct = 96
 
     # PARTIE H : MÉTADONNÉES
-    # FIX v2.19.7 : utiliser w et h au lieu de 20 et 14 pour le niveau continent
     _save_json(cb / "meta.json", {
         "seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
         "name": nom_continent, "created": time.time(),
         "levels": {
-            "continent": {"w": w, "h": h, "scale": "25km"},  # ✅ FIX : était 20, 14
+            "continent": {"w": w, "h": h, "scale": "25km"},
             "royaume": {"w": 10, "h": 7, "scale": "5km"},
             "duche": {"w": 10, "h": 10, "scale": "1km"},
             "tactique": {"w": 20, "h": 20, "scale": "25m"}
@@ -1013,7 +984,6 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         "pnj": {
             "cours_royales_generees": cours_royales is not None,
         },
-        # NOUVEAU v2.19.8 : signale la disponibilité de l'élévation
         "elevation": {
             "continent": (cb / "elev_continent.json").exists() or (cb / "elev_continent.json.gz").exists(),
             "royaume": (cb / "elev_royaume.json").exists() or (cb / "elev_royaume.json.gz").exists(),
@@ -1022,7 +992,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.9 corrigé)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.10)")
     job.pct = 97
 
     return {
@@ -1437,12 +1407,6 @@ def voyage(wid, dep, arr, cid=0):
 
 # NOUVEAU v2.19.8 : exposition de l'élévation au frontend
 def get_elevation(wid, level, cid=0):
-    """
-    Retourne l'élévation d'un niveau fractal :
-      { "w": int, "h": int, "elev": [[float,...], ...] }
-    level ∈ {continent, royaume, duche, tactique}.
-    Retourne None si le fichier est absent (défensive).
-    """
     if level not in ("continent", "royaume", "duche", "tactique"):
         return None
     W = load_world(wid, cid)
@@ -2086,7 +2050,6 @@ def catalog_hex():
 # 18) MÉTÉO DYNAMIQUE (v2.16 : FIX get_bulletin_meteo)
 # ===========================================================================
 def get_meteo_actuelle(wid, x, y, cid=0):
-    """Retourne la météo actuelle à une position (x, y)."""
     W = load_world(wid, cid)
     if not W:
         return None
@@ -2107,7 +2070,6 @@ def get_meteo_actuelle(wid, x, y, cid=0):
     )
 
 def get_meteo_region(wid, region_id, cid=0):
-    """Retourne la météo actuelle d'une région."""
     W = load_world(wid, cid)
     if not W:
         return None
@@ -2128,7 +2090,6 @@ def get_meteo_region(wid, region_id, cid=0):
     )
 
 def get_prevision_meteo(wid, x, y, nb_mois=3, cid=0):
-    """Retourne les prévisions météo pour les N prochains mois."""
     W = load_world(wid, cid)
     if not W:
         return []
@@ -2149,25 +2110,16 @@ def get_prevision_meteo(wid, x, y, nb_mois=3, cid=0):
     )
 
 def get_bulletin_meteo(wid, cid=0):
-    """
-    Retourne le bulletin météo complet du continent.
-    
-    CORRECTIF v2.16 :
-      * La variable 'monde' est maintenant définie AVANT le bloc conditionnel
-      * Résout l'erreur UnboundLocalError quand meteo est déjà en cache
-    """
     W = load_world(wid, cid)
     if not W:
         return ""
     
-    # v2.16 FIX : définir monde AVANT le bloc conditionnel
     monde = W.get("monde_dynamique")
     if monde is None:
         monde = get_monde_dynamique(wid, cid)
     
     meteo = W.get("meteo")
     if not meteo:
-        # Générer à la volée si pas disponible
         if not monde:
             return ""
         mois_ecoule = monde.get("mois_ecoule", 0)
@@ -2177,7 +2129,6 @@ def get_bulletin_meteo(wid, cid=0):
             grid_tactique, pol_tactique, mois_ecoule, W["seed"]
         )
     
-    # v2.16 FIX : monde est maintenant toujours défini à ce point
     return MH.generer_resume_meteo(meteo, monde)
 
 # ===========================================================================
@@ -2185,7 +2136,6 @@ def get_bulletin_meteo(wid, cid=0):
 # ===========================================================================
 def simuler_bataille(wid, region_att_id, region_def_id, cid=0, 
                      type_bataille=None, echelle="mixte"):
-    """Simule une bataille entre deux régions."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return {"erreur": "Monde dynamique non disponible"}
@@ -2210,21 +2160,18 @@ def simuler_bataille(wid, region_att_id, region_def_id, cid=0,
     return resultat
 
 def get_batailles(wid, cid=0, region_id=None, annee=None):
-    """Retourne l'historique des batailles."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return []
     return CB.get_historique_batailles(monde, region_id=region_id, annee=annee)
 
 def get_statistiques_batailles(wid, cid=0):
-    """Retourne les statistiques globales des batailles."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return {}
     return CB.get_statistiques_batailles(monde)
 
 def get_recit_bataille(wid, bataille_id, cid=0, style="annales_royales"):
-    """Retourne le récit narratif d'une bataille spécifique."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return ""
@@ -2236,7 +2183,6 @@ def get_recit_bataille(wid, bataille_id, cid=0, style="annales_royales"):
     return ""
 
 def get_bulletin_batailles(wid, cid=0, max_batailles=10):
-    """Retourne le bulletin textuel des dernières batailles."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return ""
@@ -2246,18 +2192,6 @@ def get_bulletin_batailles(wid, cid=0, max_batailles=10):
 # 20) DONJONS HEXAGONAUX (v2.18)
 # ===========================================================================
 def generer_donjon(wid, x, y, difficulte="moyenne", type_donjon=None, cid=0):
-    """
-    Génère un donjon à une position donnée.
-    
-    PARAMÈTRES :
-      wid : ID du monde
-      x, y : position de la tuile DN/UD
-      difficulte : "facile", "moyenne", "élevée", "légendaire"
-      type_donjon : type spécifique (auto si None)
-      cid : ID du continent
-    
-    RETOURNE : dict donjon complet
-    """
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None:
         return {"erreur": "Monde ou grille non disponible"}
@@ -2269,7 +2203,6 @@ def generer_donjon(wid, x, y, difficulte="moyenne", type_donjon=None, cid=0):
     tile_hex, k, e = grid_tact[y][x]
     biome = tile_hex.get("fam", "PL")
     
-    # Vérifier que la tuile est un donjon ou underdark
     if biome not in ("DN", "UD"):
         return {"erreur": f"La tuile ({x}, {y}) n'est pas un donjon (biome: {biome})"}
     
@@ -2277,14 +2210,12 @@ def generer_donjon(wid, x, y, difficulte="moyenne", type_donjon=None, cid=0):
     if monde_dynamique is None:
         monde_dynamique = get_monde_dynamique(wid, cid)
     
-    # Déterminer la région
     region_id = None
     if monde_dynamique and W.get("pol_tactique"):
         realm = W["pol_tactique"].get("realm", [])
         if realm and 0 <= y < len(realm) and 0 <= x < len(realm[0]):
             region_id = realm[y][x]
     
-    # Générer le donjon
     donjon = DJ.generer_donjon(
         x=x, y=y, biome=biome, difficulte=difficulte,
         seed=W["seed"] + x * 31 + y * 17,
@@ -2293,7 +2224,6 @@ def generer_donjon(wid, x, y, difficulte="moyenne", type_donjon=None, cid=0):
         region_id=region_id
     )
     
-    # Sauvegarder le donjon
     donjons_dir = W["bundle"] / "donjons"
     donjons_dir.mkdir(parents=True, exist_ok=True)
     DJ.sauvegarder_donjon(donjon, donjons_dir / f"{donjon['id']}.json")
@@ -2301,7 +2231,6 @@ def generer_donjon(wid, x, y, difficulte="moyenne", type_donjon=None, cid=0):
     return donjon
 
 def get_donjon(wid, donjon_id, cid=0):
-    """Récupère un donjon existant par son ID."""
     W = load_world(wid, cid)
     if not W:
         return None
@@ -2312,14 +2241,12 @@ def get_donjon(wid, donjon_id, cid=0):
     return DJ.charger_donjon(path)
 
 def regenerer_monstres_donjon(wid, donjon_id, cid=0):
-    """Régénère les monstres d'un donjon existant."""
     donjon = get_donjon(wid, donjon_id, cid)
     if not donjon:
         return None
     
     donjon = DJ.regenerer_monstres(donjon)
     
-    # Sauvegarder
     W = load_world(wid, cid)
     if W:
         donjons_dir = W["bundle"] / "donjons"
@@ -2328,7 +2255,6 @@ def regenerer_monstres_donjon(wid, donjon_id, cid=0):
     return donjon
 
 def lister_donjons(wid, cid=0):
-    """Liste tous les donjons générés pour un monde."""
     W = load_world(wid, cid)
     if not W:
         return []
@@ -2356,16 +2282,6 @@ def lister_donjons(wid, cid=0):
 # 21) ÉVÉNEMENTS MJ — OPÉRATIONS À LA DEMANDE (NOUVEAU v2.19)
 # ===========================================================================
 def declencher_evenement(wid, categorie, region_id=None, intensite=None, cid=0):
-    """
-    Déclenche manuellement un événement MJ.
-    
-    PARAMÈTRES :
-      wid : ID du monde
-      categorie : "crise", "opportunite", "mystere", "social", "naturel", "magique"
-      region_id : région ciblée (None = aléatoire)
-      intensite : "mineure", "moyenne", "majeure" (None = auto)
-      cid : ID du continent
-    """
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return {"erreur": "Monde dynamique non disponible"}
@@ -2374,7 +2290,6 @@ def declencher_evenement(wid, categorie, region_id=None, intensite=None, cid=0):
     if not W:
         return {"erreur": "Monde introuvable"}
     
-    # Sélectionner un événement de la catégorie
     evenements_categorie = [
         (type_evt, data) 
         for type_evt, data in EH.EVENEMENTS.items() 
@@ -2386,7 +2301,6 @@ def declencher_evenement(wid, categorie, region_id=None, intensite=None, cid=0):
     
     type_evenement, _ = random.choice(evenements_categorie)
     
-    # Générer l'événement
     evenement = EH.generer_evenement(
         type_evenement, monde,
         region_id=region_id,
@@ -2397,16 +2311,12 @@ def declencher_evenement(wid, categorie, region_id=None, intensite=None, cid=0):
     if "erreur" in evenement:
         return evenement
     
-    # Appliquer les conséquences
     EH.appliquer_consequences_evenement(evenement, monde)
-    
-    # Sauvegarder
     DH.sauvegarder_monde(monde, W["bundle"] / "monde_dynamique.json")
     
     return evenement
 
 def get_evenements(wid, cid=0, categorie=None, region_id=None):
-    """Retourne les événements, éventuellement filtrés."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return []
@@ -2419,28 +2329,24 @@ def get_evenements(wid, cid=0, categorie=None, region_id=None):
     return monde.get("evenements_globaux", [])
 
 def get_statistiques_evenements(wid, cid=0):
-    """Retourne les statistiques globales des événements."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return {}
     return EH.get_statistiques_evenements(monde)
 
 def get_chaines_actives(wid, cid=0):
-    """Retourne les chaînes narratives actives."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return []
     return EH.get_chaines_actives(monde)
 
 def get_chaine_evenements(wid, chaine_id, cid=0):
-    """Retourne l'historique d'une chaîne spécifique."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return None
     return EH.get_chaine_evenements(monde, chaine_id)
 
 def get_bulletin_evenements(wid, cid=0, max_evenements=10):
-    """Retourne le bulletin textuel des événements."""
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return ""
