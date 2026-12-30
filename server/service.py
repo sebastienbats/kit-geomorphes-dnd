@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.7 (TAILLES CONTINENTS DYNAMIQUES)
-===============================================================================
+Couche service du Kit Géomorphes Web — v2.19.8 (ÉLÉVATION PERSISTÉE)
+=====================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -55,7 +55,7 @@ ARCHITECTURE :
     8 types × 10 biomes = 80 thèmes uniques.
     Semi-persistants : salles conservées, monstres régénérés.
 
-  Événements MJ (v2.19 — NOUVEAU) :
+  Événements MJ (v2.19) :
     Orchestrateur d'événements narratifs et gameplay (evenements_hex v1.0).
     6 catégories × 5 sous-types = 30 événements uniques.
     Chaînes narratives (2-3 actes) avec mémoire d'état.
@@ -75,10 +75,15 @@ CORRECTIFS :
   v2.19 : Intégration complète de evenements_hex.py
     * Ajout de declencher_evenement, get_evenements, get_statistiques_evenements, etc.
     * Mise à jour de audit() pour inclure le module evenements_hex (16/16)
-  v2.19.7 (NOUVEAU) : Correction des tailles hardcodées dans _build_continent()
+  v2.19.7 : Correction des tailles hardcodées dans _build_continent()
     * Partie A : h_config.w/h et make_biome_map_advanced/generer_hex utilisent w,h
     * Partie B : bords_politique_hex utilise w,h au lieu de 20,14
     * Partie H : meta.json levels.continent utilise w,h au lieu de 20,14
+  v2.19.8 (NOUVEAU) : Persistance de l'élévation (elev_map)
+    * _generate_hex_level() retourne désormais (grid, elev_map)
+    * Sauvegarde de elev_continent/royaume/duche/tactique.json
+    * Nouvelle fonction get_elevation(wid, level, cid) pour le frontend
+    * Permet de pondérer le tracé des rivières par l'altitude (Strahler)
 """
 import io
 import json
@@ -315,7 +320,8 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
     GH.replace_tiles_with_traversals(grid, elev_map, seed)
 
     print(f"[{level_name}] OK. Distribution: {GH.count_biomes(grid)}")
-    return grid
+    # FIX v2.19.8 : retourne aussi elev_map pour persistance de l'élévation
+    return grid, elev_map
 
 # ===========================================================================
 # 4.B) SAUVEGARDE/CHARGEMENT AVEC COMPRESSION GZIP (v2.14)
@@ -360,6 +366,59 @@ def _load_grid_hex(path):
     if data is None:
         return None
     return GH.deserialiser_grid_hex(data)
+
+# ===========================================================================
+# 4.C) PERSISTANCE DE L'ÉLÉVATION (NOUVEAU v2.19.8)
+# ===========================================================================
+def _to_elev_payload(elev_map, w, h):
+    """
+    Convertit une elev_map (numpy 2D ou list[list[float]]) en dict JSON-safe
+    { "w": int, "h": int, "elev": [[float,...], ...] }.
+    Retourne None si l'objet n'a pas une forme exploitable (défensive).
+    """
+    if elev_map is None:
+        return None
+
+    # numpy.ndarray ?
+    if hasattr(elev_map, "tolist"):
+        try:
+            rows = elev_map.tolist()
+        except Exception:
+            return None
+    elif isinstance(elev_map, (list, tuple)):
+        rows = [list(r) if isinstance(r, (list, tuple)) else r for r in elev_map]
+    else:
+        return None
+
+    # Vérification de la forme 2D numérique
+    if not rows or not isinstance(rows[0], (list, tuple)):
+        return None
+
+    clean = []
+    for r in rows:
+        cr = []
+        for v in r:
+            try:
+                cr.append(round(float(v), 4))
+            except (TypeError, ValueError):
+                return None
+        clean.append(cr)
+
+    if not clean or not clean[0]:
+        return None
+
+    return {
+        "w": len(clean[0]) if clean else w,
+        "h": len(clean),
+        "elev": clean,
+    }
+
+def _save_elev(path, elev_map, w, h):
+    """Sauvegarde elev_{level}.json si elev_map est une matrice valide."""
+    payload = _to_elev_payload(elev_map, w, h)
+    if payload is None:
+        return None
+    return _save_json(path, payload, compress=True)
 
 # ===========================================================================
 # 5) HELPERS POLITIQUE HIÉRARCHIQUE
@@ -613,7 +672,7 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.7 : TAILLES DYNAMIQUES)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.8 : TAILLES DYNAMIQUES + ÉLÉVATION)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
@@ -642,29 +701,39 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     GH.add_smart_features(grid_continent, elev_map_c, c_seed, num_features=20)
     GH.replace_tiles_with_traversals(grid_continent, elev_map_c, c_seed)
     _save_grid_hex(cb / "grid_continent.json", grid_continent)
+    # NOUVEAU v2.19.8 : persistance de l'élévation continent
+    _save_elev(cb / "elev_continent.json", elev_map_c, w, h)
     job.pct = 20
 
-    grid_royaume = _generate_hex_level(grid_continent, 10, 7, c_seed + 1000, "Royaume", {
+    # FIX v2.19.8 : _generate_hex_level retourne désormais (grid, elev_map)
+    grid_royaume, elev_royaume = _generate_hex_level(grid_continent, 10, 7, c_seed + 1000, "Royaume", {
         "sea_level": 0.25, "continental_scale": 5.0, "mountain_level": 0.65,
         "temp_range": (0.1, 0.9), "river_count": 3, "route_count": 2, "feature_count": 10
     })
     _save_grid_hex(cb / "grid_royaume.json", grid_royaume)
+    # NOUVEAU v2.19.8 : persistance de l'élévation royaume
+    _save_elev(cb / "elev_royaume.json", elev_royaume, 10, 7)
     job.pct = 40
 
-    grid_duche = _generate_hex_level(grid_royaume, 10, 10, c_seed + 2000, "Duché", {
+    grid_duche, elev_duche = _generate_hex_level(grid_royaume, 10, 10, c_seed + 2000, "Duché", {
         "sea_level": 0.20, "continental_scale": 4.0, "mountain_level": 0.70,
         "temp_range": (0.2, 0.8), "river_count": 2, "route_count": 2, "feature_count": 8
     })
     _save_grid_hex(cb / "grid_duche.json", grid_duche)
+    # NOUVEAU v2.19.8 : persistance de l'élévation duché
+    _save_elev(cb / "elev_duche.json", elev_duche, 10, 10)
     job.pct = 60
 
-    grid_tactique, _, _ = GH.generer_tactique_hex(
+    # FIX v2.19.8 : capture de l'élévation tactique (2e valeur retournée)
+    grid_tactique, elev_tactique, _ = GH.generer_tactique_hex(
         w=20, h=20, seed=c_seed + 3000,
         biome_dominant='auto', grid_parent=grid_duche,
         sea_level=0.20, scale=8.0, mountain_level=0.75,
         temp_range=(0.30, 0.60), river_max_len=300
     )
     _save_grid_hex(cb / "grid_tactique.json", grid_tactique)
+    # NOUVEAU v2.19.8 : persistance de l'élévation tactique
+    _save_elev(cb / "elev_tactique.json", elev_tactique, 20, 20)
     job.pct = 80
 
     # PARTIE B : POLITIQUE HIÉRARCHIQUE
@@ -864,9 +933,16 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         "pnj": {
             "cours_royales_generees": cours_royales is not None,
         },
+        # NOUVEAU v2.19.8 : signale la disponibilité de l'élévation
+        "elevation": {
+            "continent": (cb / "elev_continent.json").exists() or (cb / "elev_continent.json.gz").exists(),
+            "royaume": (cb / "elev_royaume.json").exists() or (cb / "elev_royaume.json.gz").exists(),
+            "duche": (cb / "elev_duche.json").exists() or (cb / "elev_duche.json.gz").exists(),
+            "tactique": (cb / "elev_tactique.json").exists() or (cb / "elev_tactique.json.gz").exists(),
+        },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.7)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.8)")
     job.pct = 97
 
     return {
@@ -1278,6 +1354,23 @@ def voyage(wid, dep, arr, cid=0):
     chemin, journal = RH.voyage_hex(W["grid_tactique"], W["P"], W["tables"],
                                      tuple(dep), tuple(arr), rng)
     return {"chemin": chemin, "journal": journal}
+
+# NOUVEAU v2.19.8 : exposition de l'élévation au frontend
+def get_elevation(wid, level, cid=0):
+    """
+    Retourne l'élévation d'un niveau fractal :
+      { "w": int, "h": int, "elev": [[float,...], ...] }
+    level ∈ {continent, royaume, duche, tactique}.
+    Retourne None si le fichier est absent (défensive).
+    """
+    if level not in ("continent", "royaume", "duche", "tactique"):
+        return None
+    W = load_world(wid, cid)
+    if not W:
+        return None
+    cb = W["bundle"]
+    data = _load_json(cb / f"elev_{level}.json")
+    return data
 
 # ===========================================================================
 # 12) QUÊTES NARRATIVES
