@@ -30,7 +30,7 @@ export interface HexOverlayProps {
 }
 
 // ===========================================================================
-// GÉOMÉTRIE HEXAGONALE (FLAT-TOP ODD-Q — alignée sur le backend)
+// GÉOMÉTRIE FLAT-TOP ODD-Q (identique à hex_utils.py)
 // ===========================================================================
 // Le backend utilise flat-top odd-q :
 //   - Hexagones avec pointes à gauche/droite (angles 0°, 60°, 120°...)
@@ -64,21 +64,20 @@ function hexVerts(cx: number, cy: number, size: number): { x: number; y: number 
 }
 
 /**
- * Table des 3 directions "avant" (N, NE, SE) avec les indices des 2 sommets partagés.
- * Les 3 directions inverses (S, SW, NW) sont couvertes depuis l'autre cellule.
- * 
- * FIX v2.19.10 : sommets alignés sur la formule arête i → [(i+4)%6, (i+5)%6]
- *   - N   (edge 0) → [4, 5]
- *   - NE  (edge 1) → [5, 0]
- *   - SE  (edge 2) → [0, 1]
+ * Arête i → sommets [(i+4)%6, (i+5)%6]
+ * Utilisée pour dessiner l'arête entre deux cellules voisines.
  */
-const FORWARD_DIRS = (x: number) => {
-  const even = x % 2 === 0;
-  return [
-    { dx: 0,  dy: -1, v: [4, 5] as [number, number] },              // N   : sommets 4-5 (NW→NE)
-    { dx: 1,  dy: even ? -1 : 0, v: [5, 0] as [number, number] },   // NE  : sommets 5-0 (NE→E)
-    { dx: 1,  dy: even ? 0 : 1,  v: [0, 1] as [number, number] },   // SE  : sommets 0-1 (E→SE)
-  ];
+function edgeToVerts(edgeIdx: number): [number, number] {
+  return [(edgeIdx + 4) % 6, (edgeIdx + 5) % 6];
+}
+
+/**
+ * Offsets voisins FLAT-TOP ODD-Q (identiques à hex_utils.py EDGE_OFFSETS).
+ * edge 0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW
+ */
+const EDGE_OFFSETS: Record<0 | 1, [number, number][]> = {
+  0: [[0, -1], [1, -1], [1, 0], [0, 1], [-1, 0], [-1, -1]],  // colonnes paires
+  1: [[0, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]],    // colonnes impaires
 };
 
 // ===========================================================================
@@ -116,7 +115,12 @@ export function HexOverlay({
 }
 
 // ===========================================================================
-// CALCUL DES FRONTIÈRES POLITIQUES (flat-top odd-q, sommets corrigés)
+// CALCUL DES FRONTIÈRES POLITIQUES
+// Logique identique à hex_utils.get_borders() :
+//   - Parcours TOUTES les cellules et TOUTES les 6 arêtes
+//   - Clé canonique pour éviter les doublons (chaque arête dessinée 1 fois)
+//   - Utilise EDGE_OFFSETS pour trouver le voisin
+//   - Utilise edgeToVerts pour placer les sommets
 // ===========================================================================
 function computeBorders(
   grid: HexGrid,
@@ -127,27 +131,41 @@ function computeBorders(
   if (!realm || !hexToPixel || !hexSize) return null;
 
   const lines: JSX.Element[] = [];
+  const seen = new Set<string>(); // Clé canonique pour éviter les doublons
 
   for (let y = 0; y < grid.height; y++) {
     for (let x = 0; x < grid.width; x++) {
       const rA = realm[y]?.[x];
       if (rA === undefined || rA === null || rA < 0) continue;
 
-      const cA = hexToPixel(x, y);
-      const vertsA = hexVerts(cA.x, cA.y, hexSize);
+      const offsets = EDGE_OFFSETS[(x % 2 === 0 ? 0 : 1) as 0 | 1];
 
-      for (const d of FORWARD_DIRS(x)) {
-        const nx = x + d.dx;
-        const ny = y + d.dy;
+      for (let edgeIdx = 0; edgeIdx < 6; edgeIdx++) {
+        const [dx, dy] = offsets[edgeIdx];
+        const nx = x + dx;
+        const ny = y + dy;
+
         if (nx < 0 || nx >= grid.width || ny < 0 || ny >= grid.height) continue;
 
         const rB = realm[ny]?.[nx];
         if (rB === undefined || rB === null || rB < 0 || rB === rA) continue;
 
-        const [i, j] = d.v;
+        // Clé canonique : toujours (min, max) pour éviter les doublons
+        const keyA = `${x},${y}`;
+        const keyB = `${nx},${ny}`;
+        const canonical = keyA < keyB ? `${keyA}|${keyB}` : `${keyB}|${keyA}`;
+
+        if (seen.has(canonical)) continue;
+        seen.add(canonical);
+
+        // Dessiner l'arête entre les sommets correspondants
+        const cA = hexToPixel(x, y);
+        const vertsA = hexVerts(cA.x, cA.y, hexSize);
+        const [i, j] = edgeToVerts(edgeIdx);
+
         lines.push(
           <line
-            key={`b-${x}-${y}-${d.dx}-${d.dy}`}
+            key={`b-${canonical}`}
             x1={vertsA[i].x}
             y1={vertsA[i].y}
             x2={vertsA[j].x}
@@ -155,7 +173,7 @@ function computeBorders(
             stroke="#FFD700"
             strokeWidth={2}
             strokeLinecap="round"
-            opacity={0.75}
+            opacity={0.85}
           />
         );
       }
