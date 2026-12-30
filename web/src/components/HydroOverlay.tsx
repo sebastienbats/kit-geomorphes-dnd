@@ -27,11 +27,11 @@ const RIVER_MARKERS = new Set(['v']);
 const ROUTE_MARKERS = new Set(['r', 'c', 'k']);
 
 // ===========================================================================
-// TABLE DE VOISINS FLAT-TOP ODD-Q (identique au backend)
+// TABLE DE VOISINS FLAT-TOP ODD-Q (identique à hex_utils.py EDGE_OFFSETS)
 // ===========================================================================
 // Le backend numérote les arêtes : 0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW
 // Les colonnes impaires (x%2===1) sont décalées vers le BAS.
-// Ces offsets sont EXACTEMENT ceux de EDGE_OFFSETS dans generateur_geomorphes_hex.py
+// Ces offsets sont EXACTEMENT ceux de EDGE_OFFSETS dans hex_utils.py
 // ===========================================================================
 const EDGE_OFFSETS: Record<0 | 1, [number, number][]> = {
   0: [[0, -1], [1, -1], [1, 0], [0, 1], [-1, 0], [-1, -1]],  // colonnes paires
