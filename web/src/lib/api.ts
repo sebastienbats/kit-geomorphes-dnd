@@ -1,5 +1,5 @@
 // ===========================================================================
-// API Client — Kit Géomorphes Web v2.19.6
+// API Client — Kit Géomorphes Web v2.19.8
 // ===========================================================================
 // Client HTTP centralisé pour communiquer avec le backend FastAPI.
 // Tous les endpoints REST sont exposés sous forme de fonctions asynchrones.
@@ -272,7 +272,7 @@ export const getJobStatus = async (jid: string): Promise<JobStatus> =>
   (await api.get(`/jobs/${jid}`)).data;
 
 // ===========================================================================
-// HEXMAPS & POLITIQUE
+// HEXMAPS, POLITIQUE & ÉLÉVATION
 // ===========================================================================
 
 /**
@@ -340,6 +340,23 @@ export const getContinentData = async (
   key: string
 ): Promise<any> =>
   (await api.get(`/worlds/${wid}/continent/${cid}/data/${key}`)).data;
+
+/**
+ * Récupère l'élévation d'un niveau fractal (pour pondérer rivières/relief).
+ * NOUVEAU v2.19.8 : utilise l'endpoint /elev/{level} du backend.
+ * Retourne { w, h, elev: [[float,...], ...] } ou null si indisponible.
+ */
+export const getElevation = async (
+  wid: string,
+  level: NavigationLevel,
+  cid = 0
+): Promise<{ w: number; h: number; elev: number[][] } | null> => {
+  try {
+    return (await api.get(`/worlds/${wid}/continent/${cid}/elev/${level}`)).data;
+  } catch {
+    return null;
+  }
+};
 
 // ===========================================================================
 // DYNAMIQUE
