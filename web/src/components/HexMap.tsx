@@ -65,39 +65,37 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [showBorders, setShowBorders] = useState(true);
   const [showWars, setShowWars] = useState(true);
   const [showLabels, setShowLabels] = useState(false);
-  const [showHydro, setShowHydro] = useState(true); // NOUVEAU : toggle rivières/routes
+  const [showHydro, setShowHydro] = useState(true);
   const [loadingOverlays, setLoadingOverlays] = useState(false);
 
   // ===========================================================================
-  // CALCULS GÉOMÉTRIQUES
+  // CALCULS GÉOMÉTRIQUES — FLAT-TOP ODD-Q (aligné sur le backend)
+  // ===========================================================================
+  // Le backend utilise flat-top odd-q :
+  //   - Hexagones avec pointes à gauche/droite (angles 0°, 60°, 120°...)
+  //   - Colonnes impaires (x%2==1) décalées vers le BAS
+  //   - Offsets voisins : EDGE_OFFSETS[0] pour colonnes paires, [1] pour impaires
   // ===========================================================================
 
   const size = 30; // Rayon d'un hexagone en pixels
-  const w = Math.sqrt(3) * size; // Largeur d'un hexagone
-  const h = 2 * size; // Hauteur d'un hexagone
+  const w = 1.5 * size;                // pas horizontal entre colonnes
+  const h = Math.sqrt(3) * size;       // hauteur d'un hexagone flat-top
 
-  // Conversion coordonnées hex → pixel SVG (pointy-top)
+  // Conversion coordonnées hex → pixel SVG (flat-top odd-q)
   const hexToPixel = useMemo(() => (x: number, y: number) => ({
-    x: w * (x + 0.5 * (y % 2)),
-    y: h * 0.75 * y,
+    x: w * x,
+    y: h * (y + 0.5 * (x % 2)),
   }), [w, h]);
 
   // Dimensions totales de la grille
-  const totalW = grid.width * w + w / 2;
-  const totalH = h * 0.75 * (grid.height - 1) + h;
+  const totalW = w * (grid.width - 1) + 2 * size;
+  const totalH = h * grid.height + h / 2;
 
   // ===========================================================================
   // CHARGEMENT DES DONNÉES POLITIQUES ET DE GUERRE (FIX v2.19.3)
   // ===========================================================================
-  // FIX v2.19.3 :
-  //   1. Charge les VRAIS noms depuis monde_dynamique.regions (id → nom)
-  //      au lieu de l'héraldique séquentielle (qui produisait "Région 29/30")
-  //   2. Vérifie que le realm a les mêmes dimensions que la grille affichée
-  //      (évite d'appliquer un realm continent 20×14 sur une grille tactique 20×20)
-  // ===========================================================================
 
   useEffect(() => {
-    // Réinitialiser les overlays
     setRealm(null);
     setZonesGuerre(null);
     setRegionNames({});
@@ -109,7 +107,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       getContinentData(worldId, continentId, 'monde_dynamique').catch(() => null),
       getFichesHeraldique(worldId, continentId).catch(() => null),
     ]).then(([politique, guerres, dynamique, heraldique]) => {
-      // 1. FRONTIÈRES : n'accepter le realm que s'il correspond à la grille affichée
       if (
         politique?.realm &&
         Array.isArray(politique.realm) &&
@@ -118,16 +115,13 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       ) {
         setRealm(politique.realm);
       } else {
-        // Échelle incohérente → pas de frontières (évite les zigzags)
         setRealm(null);
       }
 
-      // 2. ZONES DE GUERRE
       if (Array.isArray(guerres)) {
         setZonesGuerre(guerres);
       }
 
-      // 3. NOMS : source fiable = monde_dynamique.regions (id → nom)
       const names: Record<number, string> = {};
       if (dynamique && Array.isArray(dynamique.regions)) {
         dynamique.regions.forEach((r: any) => {
@@ -136,7 +130,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           }
         });
       }
-      // Fallback héraldique uniquement si le monde dynamique est absent
       if (Object.keys(names).length === 0 && heraldique) {
         let idx = 0;
         heraldique.royaumes?.forEach((f: any) => { names[idx++] = f.nom; });
@@ -176,7 +169,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
     dragging.current = false;
   };
 
-  // FIX DÉFENSIF : Tuile survolée avec protection contre undefined
   const tile = hovered
     ? grid?.tiles?.[hovered.y]?.[hovered.x] ?? null
     : null;
@@ -185,7 +177,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   // RENDU
   // ===========================================================================
 
-  // FIX DÉFENSIF : grille vide ou invalide → message SVG au lieu de crash
   const hasTiles = grid?.tiles && grid.tiles.length > 0;
 
   return (
@@ -194,7 +185,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       {/* CONTRÔLES (zoom + overlays) */}
       {/* =================================================================== */}
       <div className="absolute top-4 right-4 z-10 flex flex-col gap-2">
-        {/* Zoom */}
         <button
           onClick={() => setZoom(z => Math.min(4, z * 1.3))}
           className="bg-slate-800 hover:bg-slate-700 text-white w-10 h-10 rounded-lg border border-slate-600 shadow-lg text-lg font-bold transition-colors"
@@ -217,10 +207,8 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           ⟲
         </button>
 
-        {/* Séparateur */}
         <div className="h-px bg-slate-600 my-1" />
 
-        {/* Toggles overlays */}
         <button
           onClick={() => setShowBorders(!showBorders)}
           className={`bg-slate-800 hover:bg-slate-700 text-white w-10 h-10 rounded-lg border shadow-lg text-xs transition-colors ${
@@ -248,7 +236,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
         >
           🏷️
         </button>
-        {/* NOUVEAU : toggle rivières & routes */}
         <button
           onClick={() => setShowHydro(!showHydro)}
           className={`bg-slate-800 hover:bg-slate-700 text-white w-10 h-10 rounded-lg border shadow-lg text-xs transition-colors ${
@@ -304,17 +291,17 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       >
         <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
           {/* ---------------------------------------------------------------- */}
-          {/* RENDU DES TUILES (avec garde défensive) */}
+          {/* RENDU DES TUILES (flat-top : angle de départ 0°) */}
           {/* ---------------------------------------------------------------- */}
           {hasTiles ? (
             grid.tiles.map((row, y) =>
               row?.map?.((t, x) => {
-                // FIX DÉFENSIF : skip les tuiles undefined / null
                 if (!t) return null;
 
                 const { x: px, y: py } = hexToPixel(x, y);
+                // FLAT-TOP : sommets à 0°, 60°, 120°, 180°, 240°, 300°
                 const points = Array.from({ length: 6 }, (_, i) => {
-                  const a = (Math.PI / 3) * i - Math.PI / 6;
+                  const a = (Math.PI / 3) * i;
                   return `${px + size * Math.cos(a)},${py + size * Math.sin(a)}`;
                 }).join(' ');
 
@@ -329,7 +316,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
                     onMouseLeave={() => setHovered(null)}
                     className="cursor-pointer"
                   >
-                    {/* Hexagone principal */}
                     <polygon
                       points={points}
                       fill={BIOME_COLORS[t.fam] || '#888'}
@@ -339,7 +325,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
                       className="transition-opacity"
                     />
 
-                    {/* Icône pour les tuiles spéciales */}
                     {(t.fam === 'DN' || t.fam === 'UD' || t.fam === 'CD' || t.fam === 'VI') && (
                       <text
                         x={px}
@@ -356,7 +341,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
               })
             )
           ) : (
-            // FIX DÉFENSIF : message SVG au lieu de crash
             <text
               x={400}
               y={300}
@@ -385,7 +369,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* NOUVEAU : OVERLAY HYDRO (rivières, routes, ponts) */}
+          {/* OVERLAY HYDRO (rivières, routes, ponts) */}
           {/* ---------------------------------------------------------------- */}
           {showHydro && (
             <HydroOverlay
@@ -400,7 +384,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       </svg>
 
       {/* =================================================================== */}
-      {/* TOOLTIP AU SURVOL (avec garde) */}
+      {/* TOOLTIP AU SURVOL */}
       {/* =================================================================== */}
       {hovered && tile && (
         <TileTooltip
