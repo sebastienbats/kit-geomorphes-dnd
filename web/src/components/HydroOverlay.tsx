@@ -3,6 +3,9 @@
 import { useMemo } from 'react';
 import type { HexGrid } from '@/lib/types';
 
+// ===========================================================================
+// TYPES
+// ===========================================================================
 export interface HydroOverlayProps {
   grid: HexGrid;
   hexToPixel: (x: number, y: number) => { x: number; y: number };
@@ -12,19 +15,24 @@ export interface HydroOverlayProps {
   smoothRivers?: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// Marqueurs (codes du backend : v=rivière, c=chemin, r=route, k=couloir)
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// MARQUEURS (codes du backend)
+// ===========================================================================
+// v = rivière/chenal (traversée "v")
+// r = route (traversée "r")
+// c = chemin/piste (traversée "c")
+// k = couloir de donjon (traversée "k")
+// ===========================================================================
 const RIVER_MARKERS = new Set(['v']);
 const ROUTE_MARKERS = new Set(['r', 'c', 'k']);
 
-// ---------------------------------------------------------------------------
-// Table de voisins du BACKEND (flat-top odd-q)
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// TABLE DE VOISINS FLAT-TOP ODD-Q (identique au backend)
+// ===========================================================================
 // Le backend numérote les arêtes : 0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW
-// Les colonnes impaires (x%2===1) sont décalées vers le bas.
+// Les colonnes impaires (x%2===1) sont décalées vers le BAS.
 // Ces offsets sont EXACTEMENT ceux de EDGE_OFFSETS dans generateur_geomorphes_hex.py
-// ---------------------------------------------------------------------------
+// ===========================================================================
 const EDGE_OFFSETS: Record<0 | 1, [number, number][]> = {
   0: [[0, -1], [1, -1], [1, 0], [0, 1], [-1, 0], [-1, -1]],  // colonnes paires
   1: [[0, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]],    // colonnes impaires
@@ -36,9 +44,9 @@ function neighborBackend(x: number, y: number, edgeIdx: number): [number, number
   return [x + dx, y + dy];
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// HELPERS GÉOMÉTRIQUES
+// ===========================================================================
 type Pt = { x: number; y: number };
 const key = (x: number, y: number) => `${x},${y}`;
 
@@ -63,9 +71,9 @@ function catmullRom(pts: Pt[]): string {
   return d;
 }
 
-// ---------------------------------------------------------------------------
-// Extraction des segments marqués (une fois par paire de tuiles)
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// EXTRACTION DES SEGMENTS MARQUÉS
+// ===========================================================================
 type Segment = { a: Pt; b: Pt };
 function collectSegments(
   grid: HexGrid,
@@ -99,11 +107,17 @@ function collectSegments(
   return segs;
 }
 
-/** Graphe d'adjacence (tuile → voisines) à partir des segments */
+// ===========================================================================
+// GRAPHE D'ADJACENCE (tuile → voisines)
+// ===========================================================================
 function buildGraph(segs: Segment[]) {
   const adj = new Map<string, string[]>();
   const pos = new Map<string, Pt>();
-  const add = (p: Pt) => { const k = key(p.x, p.y); if (!pos.has(k)) pos.set(k, p); return k; };
+  const add = (p: Pt) => {
+    const k = key(p.x, p.y);
+    if (!pos.has(k)) pos.set(k, p);
+    return k;
+  };
   for (const s of segs) {
     const ka = add(s.a), kb = add(s.b);
     if (!adj.has(ka)) adj.set(ka, []);
@@ -114,7 +128,9 @@ function buildGraph(segs: Segment[]) {
   return { adj, pos };
 }
 
-/** Chaînes simples (composantes où tous les nœuds ont degré ≤ 2) */
+// ===========================================================================
+// EXTRACTION DES CHEMINS (composantes où tous les nœuds ont degré ≤ 2)
+// ===========================================================================
 function extractPaths(adj: Map<string, string[]>, pos: Map<string, Pt>): Pt[][] {
   const visited = new Set<string>();
   const paths: Pt[][] = [];
@@ -146,13 +162,14 @@ function extractPaths(adj: Map<string, string[]>, pos: Map<string, Pt>): Pt[][] 
   return paths;
 }
 
-// ---------------------------------------------------------------------------
-// Composant
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// COMPOSANT PRINCIPAL
+// ===========================================================================
 export function HydroOverlay({
   grid, hexToPixel, hexSize,
   showRivers = true, showRoutes = true, smoothRivers = true,
 }: HydroOverlayProps) {
+  // --- RIVIÈRES ---
   const river = useMemo(() => {
     if (!showRivers || !grid?.tiles?.length) return null;
     const segs = collectSegments(grid, hexToPixel, RIVER_MARKERS);
@@ -187,6 +204,7 @@ export function HydroOverlay({
     );
   }, [grid, hexToPixel, hexSize, showRivers, smoothRivers]);
 
+  // --- ROUTES ---
   const route = useMemo(() => {
     if (!showRoutes || !grid?.tiles?.length) return null;
     const segs = collectSegments(grid, hexToPixel, ROUTE_MARKERS);
