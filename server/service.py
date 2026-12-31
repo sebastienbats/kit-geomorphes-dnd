@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.10 (FIX TUPLES IMMUTABLES)
-========================================================================
+Couche service du Kit Géomorphes Web — v2.19.11 (RÉCONCILIATION BIOME ↔ ÉLÉVATION)
+===================================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
@@ -76,13 +76,14 @@ CORRECTIFS :
   v2.19.7 : Correction des tailles hardcodées dans _build_continent()
   v2.19.8 : Persistance de l'élévation (elev_map)
   v2.19.9 : Symétrisation des marqueurs d'arêtes
-  v2.19.10 (NOUVEAU) : FIX TUPLES IMMUTABLES dans _symetrize_markers
-    * Les arêtes (edges) sont des tuples immutables en Python.
-    * La v2.19.9 échouait silencieusement (count=0) car elle tentait
-      de modifier un tuple ou vérifiait isinstance(..., list).
-    * Cette version reconstruit proprement le tuple via list() et
-      réassigne la cellule : grid[ny][nx] = (tile, k, tuple(new_edges)).
-    * Utilise la table FLAT-TOP ODD-Q (x%2) identique à hex_utils.py.
+  v2.19.10 : FIX TUPLES IMMUTABLES dans _symetrize_markers
+  v2.19.11 (NOUVEAU) : RÉCONCILIATION BIOME ↔ ÉLÉVATION
+    * Ajoute BIOME_ELEV_RANGE (plages d'altitude par biome)
+    * Ajoute _reconcile_elevation_with_biome() qui recale l'élévation
+      dans la plage correspondant au biome FINAL (post-héritage)
+    * Appelée APRÈS _apply_biome_inheritance et AVANT generer_hex/add_rivers
+    * Résout l'incohérence : "Plaine à 20% sur un biome MO"
+    * Nécessite la régénération des mondes existants
 """
 import io
 import json
@@ -269,15 +270,12 @@ def _symetrize_markers(grid):
     """
     Duplique les marqueurs d'arêtes sur le côté opposé (FLAT-TOP ODD-Q).
     FIX v2.19.10 : gère les tuples immutables en reconstruisant via list().
-    Les arêtes (edges) sont des tuples dans la grille, on ne peut pas faire
-    nedges[opp][1] = marker. Il faut reconstruire le tuple complet.
     """
     if not grid:
         return
     H = len(grid)
     W = len(grid[0]) if H > 0 else 0
 
-    # Tables FLAT-TOP ODD-Q (identiques à hex_utils.py EDGE_OFFSETS)
     t_even = [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 0), (-1, -1)]
     t_odd  = [(0, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
 
@@ -301,7 +299,6 @@ def _symetrize_markers(grid):
                 if marker is None:
                     continue
 
-                # Voisin selon table flat-top odd-q (basé sur x, pas y !)
                 even = x % 2 == 0
                 dx, dy = (t_even if even else t_odd)[i]
                 nx, ny = x + dx, y + dy
@@ -320,13 +317,84 @@ def _symetrize_markers(grid):
                     if not isinstance(ne, (list, tuple)) or len(ne) < 2:
                         continue
                     if ne[1] is None:
-                        # Reconstruire le tuple d'arêtes du voisin avec le marqueur copié
                         new_nedges = list(nedges)
                         new_nedges[opp] = (ne[0], marker)
                         grid[ny][nx] = (ncell[0], ncell[1], tuple(new_nedges))
                         count += 1
 
     print(f"[symetrize] {count} marqueurs symétrisés (flat-top odd-q)")
+
+# ===========================================================================
+# 3.D) RÉCONCILIATION BIOME ↔ ÉLÉVATION (NOUVEAU v2.19.11)
+# ===========================================================================
+# Plages d'altitude normalisées [lo, hi] cohérentes avec chaque biome.
+# Alignées sur altitudeLabel() du frontend :
+#   <0.2 Mer | 0.2-0.4 Plaine | 0.4-0.6 Plateau | 0.6-0.8 Collines | >0.8 Montagne
+BIOME_ELEV_RANGE = {
+    "EA": (0.00, 0.12),  # Mer
+    "MA": (0.10, 0.28),  # Marais (bas)
+    "DE": (0.15, 0.30),  # Désert (bas)
+    "PL": (0.22, 0.42),  # Plaine
+    "VI": (0.22, 0.42),  # Village (sur plaine)
+    "CD": (0.22, 0.42),  # Cité (sur plaine)
+    "FO": (0.32, 0.58),  # Forêt
+    "JU": (0.28, 0.48),  # Jungle
+    "TU": (0.55, 0.82),  # Toundra (haut)
+    "MO": (0.62, 1.00),  # Montagne (seuil Whittaker = 0.62)
+    "DN": (0.50, 0.90),  # Donjon
+    "UD": (0.45, 0.85),  # Underdark
+}
+
+def _reconcile_elevation_with_biome(biome_map, elev_map):
+    """
+    Recalcule elev_map pour qu'elle soit cohérente avec biome_map.
+    Préserve la variation locale (bruit) mais la recale dans la plage
+    d'altitude du biome :  new = lo + elev * (hi - lo)
+    Retourne une nouvelle matrice (list[list[float]]).
+    """
+    h = len(biome_map)
+    w = len(biome_map[0]) if h > 0 else 0
+    is_np = hasattr(elev_map, "tolist")
+    data = elev_map.tolist() if is_np else [list(r) for r in elev_map]
+    for y in range(h):
+        for x in range(w):
+            fam = biome_map[y][x]
+            lo, hi = BIOME_ELEV_RANGE.get(fam, (0.30, 0.60))
+            e = data[y][x]
+            data[y][x] = round(lo + e * (hi - lo), 4)
+    if is_np:
+        try:
+            import numpy as np
+            return np.array(data)
+        except Exception:
+            pass
+    return data
+
+def _reconcile_elevation_with_grid(grid, elev_map):
+    """
+    Version de réconciliation qui extrait le biome depuis la grille
+    (utilisée pour le niveau tactique où biome_map n'est pas retourné).
+    """
+    h = len(grid)
+    w = len(grid[0]) if h > 0 else 0
+    is_np = hasattr(elev_map, "tolist")
+    data = elev_map.tolist() if is_np else [list(r) for r in elev_map]
+    for y in range(h):
+        for x in range(w):
+            tile = grid[y][x]
+            if not isinstance(tile, (list, tuple)) or len(tile) < 1:
+                continue
+            fam = tile[0].get("fam", "PL") if isinstance(tile[0], dict) else "PL"
+            lo, hi = BIOME_ELEV_RANGE.get(fam, (0.30, 0.60))
+            e = data[y][x]
+            data[y][x] = round(lo + e * (hi - lo), 4)
+    if is_np:
+        try:
+            import numpy as np
+            return np.array(data)
+        except Exception:
+            pass
+    return data
 
 # ===========================================================================
 # 4) HÉRITAGE FRACTAL (biomes)
@@ -377,11 +445,14 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
     biome_map, elev_map, _, _ = GH.make_biome_map_advanced(w, h, config)
     _apply_biome_inheritance(biome_map, dominant, seed, strength=0.60)
 
+    # ✅ NOUVEAU v2.19.11 : recale l'élévation sur le biome FINAL (post-héritage)
+    elev_map = _reconcile_elevation_with_biome(biome_map, elev_map)
+    print(f"[{level_name}] Élévation réconciliée avec les biomes")
+
     grid = GH.generer_hex(w, h, seed=seed, biome_map=biome_map)
     GH.add_rivers(grid, elev_map, seed, num_rivers=level_params.get('river_count', 2),
                   mountain_level=config.mountain_level, max_len=300)
     GH.add_routes(grid, seed, num_routes=level_params.get('route_count', 2))
-    # NOUVEAU v2.19.9/10 : symétrisation des marqueurs pour chemins fluides
     _symetrize_markers(grid)
     GH.add_smart_features(grid, elev_map, seed, num_features=level_params.get('feature_count', 5))
     GH.replace_tiles_with_traversals(grid, elev_map, seed)
@@ -729,7 +800,7 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.10 : FLAT-TOP + TUPLES FIX)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.11 : RÉCONCILIATION BIOME/ÉLÉVATION)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
@@ -750,10 +821,14 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     for k, v in hex_config.items():
         setattr(h_config, k, v)
     biome_map_c, elev_map_c, _, _ = GH.make_biome_map_advanced(w, h, h_config)
+
+    # ✅ NOUVEAU v2.19.11 : réconciliation continent (Whittaker pur, pas d'héritage)
+    elev_map_c = _reconcile_elevation_with_biome(biome_map_c, elev_map_c)
+    print(f"[continent] Élévation réconciliée avec les biomes")
+
     grid_continent = GH.generer_hex(w, h, seed=c_seed, biome_map=biome_map_c)
     GH.add_rivers(grid_continent, elev_map_c, c_seed, num_rivers=5, max_len=300)
     GH.add_routes(grid_continent, c_seed, num_routes=3)
-    # NOUVEAU v2.19.10 : symétrisation flat-top avec fix tuples
     _symetrize_markers(grid_continent)
     GH.add_smart_features(grid_continent, elev_map_c, c_seed, num_features=20)
     GH.replace_tiles_with_traversals(grid_continent, elev_map_c, c_seed)
@@ -783,7 +858,11 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         sea_level=0.20, scale=8.0, mountain_level=0.75,
         temp_range=(0.30, 0.60), river_max_len=300
     )
-    # NOUVEAU v2.19.10 : symétrisation tactique
+
+    # ✅ NOUVEAU v2.19.11 : réconciliation tactique a posteriori (via la grille)
+    elev_tactique = _reconcile_elevation_with_grid(grid_tactique, elev_tactique)
+    print(f"[tactique] Élévation réconciliée avec la grille")
+
     _symetrize_markers(grid_tactique)
     _save_grid_hex(cb / "grid_tactique.json", grid_tactique)
     _save_elev(cb / "elev_tactique.json", elev_tactique, 20, 20)
@@ -919,7 +998,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
             meteo_continent = MH.generer_meteo_continent(
                 grid_tactique, pol_tactique, mois, c_seed + mois
             )
-        
+
         MH.sauvegarder_meteo(meteo_continent, cb / "meteo.json")
         print(f"[meteo] Météo initiale générée : {len(meteo_continent)} régions")
     except Exception as e:
@@ -992,7 +1071,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.10)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.11)")
     job.pct = 97
 
     return {
@@ -2053,17 +2132,17 @@ def get_meteo_actuelle(wid, x, y, cid=0):
     W = load_world(wid, cid)
     if not W:
         return None
-    
+
     monde = W.get("monde_dynamique")
     if not monde:
         monde = get_monde_dynamique(wid, cid)
         if not monde:
             return None
-    
+
     mois_ecoule = monde.get("mois_ecoule", 0)
     grid_tactique = monde.get("grid_tactique") or W.get("grid_tactique")
     pol_tactique = monde.get("pol_tactique") or W.get("pol_tactique")
-    
+
     return MH.get_meteo_actuelle(
         grid_tactique, pol_tactique, x, y,
         mois_ecoule, W["seed"]
@@ -2073,17 +2152,17 @@ def get_meteo_region(wid, region_id, cid=0):
     W = load_world(wid, cid)
     if not W:
         return None
-    
+
     monde = W.get("monde_dynamique")
     if not monde:
         monde = get_monde_dynamique(wid, cid)
         if not monde:
             return None
-    
+
     mois_ecoule = monde.get("mois_ecoule", 0)
     grid_tactique = monde.get("grid_tactique") or W.get("grid_tactique")
     pol_tactique = monde.get("pol_tactique") or W.get("pol_tactique")
-    
+
     return MH.generer_meteo_region(
         region_id, grid_tactique, pol_tactique,
         mois_ecoule, W["seed"]
@@ -2093,17 +2172,17 @@ def get_prevision_meteo(wid, x, y, nb_mois=3, cid=0):
     W = load_world(wid, cid)
     if not W:
         return []
-    
+
     monde = W.get("monde_dynamique")
     if not monde:
         monde = get_monde_dynamique(wid, cid)
         if not monde:
             return []
-    
+
     mois_ecoule = monde.get("mois_ecoule", 0)
     grid_tactique = monde.get("grid_tactique") or W.get("grid_tactique")
     pol_tactique = monde.get("pol_tactique") or W.get("pol_tactique")
-    
+
     return MH.get_prevision_meteo(
         grid_tactique, pol_tactique, x, y,
         mois_ecoule, W["seed"], nb_mois
@@ -2113,11 +2192,11 @@ def get_bulletin_meteo(wid, cid=0):
     W = load_world(wid, cid)
     if not W:
         return ""
-    
+
     monde = W.get("monde_dynamique")
     if monde is None:
         monde = get_monde_dynamique(wid, cid)
-    
+
     meteo = W.get("meteo")
     if not meteo:
         if not monde:
@@ -2128,35 +2207,35 @@ def get_bulletin_meteo(wid, cid=0):
         meteo = MH.generer_meteo_continent(
             grid_tactique, pol_tactique, mois_ecoule, W["seed"]
         )
-    
+
     return MH.generer_resume_meteo(meteo, monde)
 
 # ===========================================================================
 # 19) COMBATS HEXAGONAUX (v2.17)
 # ===========================================================================
-def simuler_bataille(wid, region_att_id, region_def_id, cid=0, 
+def simuler_bataille(wid, region_att_id, region_def_id, cid=0,
                      type_bataille=None, echelle="mixte"):
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return {"erreur": "Monde dynamique non disponible"}
-    
+
     W = load_world(wid, cid)
     if not W:
         return {"erreur": "Monde introuvable"}
-    
+
     resultat = CB.resoudre_bataille(
         region_att_id, region_def_id, monde,
         seed=W["seed"] + int(time.time()) % 100000,
         type_bataille=type_bataille,
         echelle=echelle
     )
-    
+
     if "erreur" in resultat:
         return resultat
-    
+
     CB.appliquer_consequences_bataille(resultat, monde)
     DH.sauvegarder_monde(monde, W["bundle"] / "monde_dynamique.json")
-    
+
     return resultat
 
 def get_batailles(wid, cid=0, region_id=None, annee=None):
@@ -2175,11 +2254,11 @@ def get_recit_bataille(wid, bataille_id, cid=0, style="annales_royales"):
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return ""
-    
+
     for b in monde.get("batailles", []):
         if b.get("id") == bataille_id:
             return CB.generer_recit_bataille_narratif(b, style=style)
-    
+
     return ""
 
 def get_bulletin_batailles(wid, cid=0, max_batailles=10):
@@ -2195,27 +2274,27 @@ def generer_donjon(wid, x, y, difficulte="moyenne", type_donjon=None, cid=0):
     W = load_world(wid, cid)
     if not W or W.get("grid_tactique") is None:
         return {"erreur": "Monde ou grille non disponible"}
-    
+
     grid_tact = W["grid_tactique"]
     if not (0 <= y < len(grid_tact) and 0 <= x < len(grid_tact[0])):
         return {"erreur": "Position hors limites"}
-    
+
     tile_hex, k, e = grid_tact[y][x]
     biome = tile_hex.get("fam", "PL")
-    
+
     if biome not in ("DN", "UD"):
         return {"erreur": f"La tuile ({x}, {y}) n'est pas un donjon (biome: {biome})"}
-    
+
     monde_dynamique = W.get("monde_dynamique")
     if monde_dynamique is None:
         monde_dynamique = get_monde_dynamique(wid, cid)
-    
+
     region_id = None
     if monde_dynamique and W.get("pol_tactique"):
         realm = W["pol_tactique"].get("realm", [])
         if realm and 0 <= y < len(realm) and 0 <= x < len(realm[0]):
             region_id = realm[y][x]
-    
+
     donjon = DJ.generer_donjon(
         x=x, y=y, biome=biome, difficulte=difficulte,
         seed=W["seed"] + x * 31 + y * 17,
@@ -2223,46 +2302,46 @@ def generer_donjon(wid, x, y, difficulte="moyenne", type_donjon=None, cid=0):
         monde_dynamique=monde_dynamique,
         region_id=region_id
     )
-    
+
     donjons_dir = W["bundle"] / "donjons"
     donjons_dir.mkdir(parents=True, exist_ok=True)
     DJ.sauvegarder_donjon(donjon, donjons_dir / f"{donjon['id']}.json")
-    
+
     return donjon
 
 def get_donjon(wid, donjon_id, cid=0):
     W = load_world(wid, cid)
     if not W:
         return None
-    
+
     donjons_dir = W["bundle"] / "donjons"
     path = donjons_dir / f"{donjon_id}.json"
-    
+
     return DJ.charger_donjon(path)
 
 def regenerer_monstres_donjon(wid, donjon_id, cid=0):
     donjon = get_donjon(wid, donjon_id, cid)
     if not donjon:
         return None
-    
+
     donjon = DJ.regenerer_monstres(donjon)
-    
+
     W = load_world(wid, cid)
     if W:
         donjons_dir = W["bundle"] / "donjons"
         DJ.sauvegarder_donjon(donjon, donjons_dir / f"{donjon_id}.json")
-    
+
     return donjon
 
 def lister_donjons(wid, cid=0):
     W = load_world(wid, cid)
     if not W:
         return []
-    
+
     donjons_dir = W["bundle"] / "donjons"
     if not donjons_dir.exists():
         return []
-    
+
     donjons = []
     for path in donjons_dir.glob("*.json"):
         donjon = DJ.charger_donjon(path)
@@ -2275,7 +2354,7 @@ def lister_donjons(wid, cid=0):
                 "position": donjon.get("position"),
                 "nb_salles": donjon.get("nb_salles"),
             })
-    
+
     return donjons
 
 # ===========================================================================
@@ -2285,47 +2364,47 @@ def declencher_evenement(wid, categorie, region_id=None, intensite=None, cid=0):
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return {"erreur": "Monde dynamique non disponible"}
-    
+
     W = load_world(wid, cid)
     if not W:
         return {"erreur": "Monde introuvable"}
-    
+
     evenements_categorie = [
-        (type_evt, data) 
-        for type_evt, data in EH.EVENEMENTS.items() 
+        (type_evt, data)
+        for type_evt, data in EH.EVENEMENTS.items()
         if data["categorie"] == categorie
     ]
-    
+
     if not evenements_categorie:
         return {"erreur": f"Catégorie inconnue : {categorie}"}
-    
+
     type_evenement, _ = random.choice(evenements_categorie)
-    
+
     evenement = EH.generer_evenement(
         type_evenement, monde,
         region_id=region_id,
         intensite=intensite,
         seed=W["seed"] + int(time.time()) % 100000
     )
-    
+
     if "erreur" in evenement:
         return evenement
-    
+
     EH.appliquer_consequences_evenement(evenement, monde)
     DH.sauvegarder_monde(monde, W["bundle"] / "monde_dynamique.json")
-    
+
     return evenement
 
 def get_evenements(wid, cid=0, categorie=None, region_id=None):
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return []
-    
+
     if categorie:
         return EH.get_evenements_par_categorie(monde, categorie)
     if region_id is not None:
         return EH.get_evenements_par_region(monde, region_id)
-    
+
     return monde.get("evenements_globaux", [])
 
 def get_statistiques_evenements(wid, cid=0):
