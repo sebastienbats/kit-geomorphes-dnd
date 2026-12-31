@@ -7,7 +7,6 @@ import { getPolitique, getRegionsEnGuerre, getFichesHeraldique, getContinentData
 import TileTooltip from './TileTooltip';
 import { HexOverlay } from './HexOverlay';
 import { HydroOverlay } from './HydroOverlay';
-import AltitudeLegend from './AltitudeLegend';
 
 // ===========================================================================
 // CONSTANTES : COULEURS ET ICÔNES PAR BIOME
@@ -116,17 +115,6 @@ function modulateColorByElevation(hexColor: string, elevation: number): string {
   return hslToHex(h, s, newL);
 }
 
-/**
- * Retourne une description textuelle d'une altitude.
- */
-function altitudeLabel(elev: number): string {
-  if (elev > 0.8) return '⛰️ Montagne';
-  if (elev > 0.6) return '🏔️ Collines';
-  if (elev > 0.4) return '🌾 Plateau';
-  if (elev > 0.2) return '🌿 Plaine';
-  return '🌊 Mer';
-}
-
 // ===========================================================================
 // TYPES
 // ===========================================================================
@@ -165,9 +153,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [showRelief, setShowRelief] = useState(true);
   const [loadingOverlays, setLoadingOverlays] = useState(false);
 
-  // NOUVEAU : altitude au survol (pour tooltip)
-  const [hoveredAltitude, setHoveredAltitude] = useState<number | null>(null);
-
   // ===========================================================================
   // CALCULS GÉOMÉTRIQUES — FLAT-TOP ODD-Q
   // ===========================================================================
@@ -179,9 +164,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
     x: w * x,
     y: h * (y + 0.5 * (x % 2)),
   }), [w, h]);
-
-  const totalW = w * (grid.width - 1) + 2 * size;
-  const totalH = h * grid.height + h / 2;
 
   // ===========================================================================
   // CACHE DE COULEURS MODULÉES (performance)
@@ -208,7 +190,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
     setZonesGuerre(null);
     setRegionNames({});
     setElevation(null);
-    setHoveredAltitude(null);
     setLoadingOverlays(true);
 
     Promise.all([
@@ -291,6 +272,11 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
 
   const tile = hovered
     ? grid?.tiles?.[hovered.y]?.[hovered.x] ?? null
+    : null;
+
+  // Altitude calculée à la volée (plus de state séparé)
+  const hoveredAltitude = hovered && elevation
+    ? (elevation[hovered.y]?.[hovered.x] ?? null)
     : null;
 
   // ===========================================================================
@@ -396,35 +382,11 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       </div>
 
       {/* =================================================================== */}
-      {/* NOUVEAU : LÉGENDE D'ALTITUDE INTERACTIVE */}
-      {/* =================================================================== */}
-      {elevation && (
-        <AltitudeLegend
-          elevation={elevation}
-          biomeColors={BIOME_COLORS}
-        />
-      )}
-
-      {/* =================================================================== */}
       {/* INDICATEUR DE CHARGEMENT DES OVERLAYS */}
       {/* =================================================================== */}
       {loadingOverlays && realm === null && (
         <div className="absolute top-4 left-4 z-10 bg-slate-800/90 backdrop-blur rounded-lg px-3 py-2 border border-slate-700 shadow-lg text-xs text-slate-300">
           Chargement des frontières...
-        </div>
-      )}
-
-      {/* =================================================================== */}
-      {/* NOUVEAU : TOOLTIP ALTITUDE AU SURVOL DES TUILES */}
-      {/* =================================================================== */}
-      {hovered && hoveredAltitude !== null && (
-        <div className="absolute top-20 left-1/2 transform -translate-x-1/2 z-20 bg-slate-900/95 backdrop-blur rounded-lg px-4 py-2 border border-cyan-500 shadow-lg pointer-events-none">
-          <p className="text-sm font-bold text-cyan-400">
-            Altitude : {(hoveredAltitude * 100).toFixed(1)}%
-          </p>
-          <p className="text-xs text-slate-300">
-            {altitudeLabel(hoveredAltitude)}
-          </p>
         </div>
       )}
 
@@ -469,19 +431,8 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
                   <g
                     key={`${x}-${y}`}
                     onClick={() => selectTile({ x, y })}
-                    onMouseEnter={() => {
-                      setHovered({ x, y });
-                      // NOUVEAU : capturer l'altitude au survol
-                      if (elevation && elevation[y]?.[x] !== undefined) {
-                        setHoveredAltitude(elevation[y][x]);
-                      } else {
-                        setHoveredAltitude(null);
-                      }
-                    }}
-                    onMouseLeave={() => {
-                      setHovered(null);
-                      setHoveredAltitude(null);
-                    }}
+                    onMouseEnter={() => setHovered({ x, y })}
+                    onMouseLeave={() => setHovered(null)}
                     className="cursor-pointer"
                   >
                     <polygon
@@ -553,7 +504,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       </svg>
 
       {/* =================================================================== */}
-      {/* TOOLTIP AU SURVOL (tuile) */}
+      {/* TOOLTIP UNIQUE AU SURVOL (ID + position + biome + altitude) */}
       {/* =================================================================== */}
       {hovered && tile && (
         <TileTooltip
@@ -562,6 +513,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           worldId={worldId}
           continentId={continentId}
           level={level}
+          altitude={hoveredAltitude}
         />
       )}
     </div>
