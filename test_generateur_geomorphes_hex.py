@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST D'INTÉGRATION COMPLÈTE — generateur_geomorphes_hex.py v2.9.26
+TEST D'INTÉGRATION COMPLÈTE — generateur_geomorphes_hex.py v2.9.28
 ====================================================================
 
 Vérifie :
@@ -20,6 +20,12 @@ Vérifie :
   13. Calcul de biomes depuis élévation (compute_biome_from_elev)
   14. Sélection de ROI (_choose_roi)
   15. Héritage topographique Niveau 2 (generer_tactique_hex avec parent)
+  16. Distance aux bords (_border_distance) — NOUVEAU v2.9.28
+  17. Falloff côtier avec bruit (_coastal_falloff) — NOUVEAU v2.9.28
+  18. Paramètres océan côtier dans HexMapConfig — NOUVEAU v2.9.28
+  19. make_biome_map_advanced avec ocean_border_strength — NOUVEAU v2.9.28
+  20. make_biome_map_advanced avec coastal_fringe_strength — NOUVEAU v2.9.28
+  21. generer_tactique_hex avec coastal_fringe_strength — NOUVEAU v2.9.28
 
 Usage :
   python3 test_generateur_geomorphes_hex.py [--seed 42] [--w 10] [--h 10]
@@ -97,6 +103,14 @@ def test_config(result):
     result.check("_upsample_elev existe", hasattr(GH, "_upsample_elev"))
     result.check("compute_biome_from_elev existe", hasattr(GH, "compute_biome_from_elev"))
     result.check("_choose_roi existe", hasattr(GH, "_choose_roi"))
+    # NOUVEAU v2.9.28 : océan côtier
+    result.check("_border_distance existe", hasattr(GH, "_border_distance"))
+    result.check("_coastal_falloff existe", hasattr(GH, "_coastal_falloff"))
+    result.check("ocean_border_strength dans config", hasattr(config, 'ocean_border_strength'))
+    result.check("coastal_fringe_strength dans config", hasattr(config, 'coastal_fringe_strength'))
+    result.check("coastal_noise_seed_offset dans config", hasattr(config, 'coastal_noise_seed_offset'))
+    result.check("ocean_border_strength par défaut = 0.0", config.ocean_border_strength == 0.0)
+    result.check("coastal_fringe_strength par défaut = 0.0", config.coastal_fringe_strength == 0.0)
 
 # ===========================================================================
 # TEST 2 : GÉNÉRATION DE BIOMES
@@ -426,7 +440,7 @@ def test_catalogue(result):
     print(f"  Familles: {sorted(fams)}")
 
 # ===========================================================================
-# TEST 11 : UPSAMPLE BILINÉAIRE (NOUVEAU v2.9.26)
+# TEST 11 : UPSAMPLE BILINÉAIRE (v2.9.26)
 # ===========================================================================
 def test_upsample_elev(result):
     print("\n[TEST 11] _upsample_elev (upsample bilinéaire)")
@@ -456,7 +470,6 @@ def test_upsample_elev(result):
     result.check("Toutes les valeurs dans [0, 1]", all_in_range)
 
     # Vérifier la monotonie (en général, l'upscale préserve les gradients)
-    # Au moins vérifier que le centre est proche de la moyenne
     center_val = dst[4][4]
     expected_center = 0.5  # milieu de la grille source
     result.check("Valeur centrale proche de 0.5", abs(center_val - expected_center) < 0.15, f"center={center_val:.3f}")
@@ -468,7 +481,7 @@ def test_upsample_elev(result):
     return dst
 
 # ===========================================================================
-# TEST 12 : COMPUTE BIOME FROM ELEV (NOUVEAU v2.9.26)
+# TEST 12 : COMPUTE BIOME FROM ELEV (v2.9.26)
 # ===========================================================================
 def test_compute_biome_from_elev(result):
     print("\n[TEST 12] compute_biome_from_elev")
@@ -519,7 +532,7 @@ def test_compute_biome_from_elev(result):
     return biome_map
 
 # ===========================================================================
-# TEST 13 : CHOIX DE ROI (NOUVEAU v2.9.26)
+# TEST 13 : CHOIX DE ROI (v2.9.26)
 # ===========================================================================
 def test_choose_roi(result):
     print("\n[TEST 13] _choose_roi")
@@ -552,7 +565,7 @@ def test_choose_roi(result):
     return roi
 
 # ===========================================================================
-# TEST 14 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (NOUVEAU v2.9.26)
+# TEST 14 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (v2.9.26)
 # ===========================================================================
 def test_heritage_topographique(result, w=8, h=8, seed=42):
     print(f"\n[TEST 14] Héritage topographique Niveau 2 (mix 85/15)")
@@ -614,7 +627,6 @@ def test_heritage_topographique(result, w=8, h=8, seed=42):
     result.check("Cohérence biome/altitude avec héritage", len(errors) == 0, f"{len(errors)} erreurs")
 
     # 6. Vérifier que l'héritage préserve la topographie parente (corrélation)
-    # Calculer la corrélation entre elev_map_parent (upsamplée) et elev_avec
     elev_parent_up = GH._upsample_elev(elev_map_parent, w, h)
     correlation_sum = 0.0
     for y in range(h):
@@ -631,23 +643,330 @@ def test_heritage_topographique(result, w=8, h=8, seed=42):
     return grid_avec, elev_avec, biome_avec
 
 # ===========================================================================
+# TEST 16 : DISTANCE AUX BORDS (NOUVEAU v2.9.28)
+# ===========================================================================
+def test_border_distance(result):
+    print("\n[TEST 16] _border_distance")
+
+    # Grille 10x10
+    w, h = 10, 10
+
+    # Coin (0,0) : distance = 0
+    d = GH._border_distance(0, 0, w, h)
+    result.check("Coin (0,0) distance = 0", abs(d - 0.0) < 0.01, f"d={d:.3f}")
+
+    # Centre (5,5) : distance = 1 (max)
+    d = GH._border_distance(5, 5, w, h)
+    result.check("Centre (5,5) distance = 1", abs(d - 1.0) < 0.01, f"d={d:.3f}")
+
+    # Bord (0,5) : distance = 0
+    d = GH._border_distance(0, 5, w, h)
+    result.check("Bord (0,5) distance = 0", abs(d - 0.0) < 0.01, f"d={d:.3f}")
+
+    # Milieu d'un côté (5,0) : distance = 0
+    d = GH._border_distance(5, 0, w, h)
+    result.check("Milieu côté (5,0) distance = 0", abs(d - 0.0) < 0.01, f"d={d:.3f}")
+
+    # Case proche du bord (1,5) : distance faible
+    d = GH._border_distance(1, 5, w, h)
+    result.check("Case (1,5) distance faible", 0.0 < d < 0.5, f"d={d:.3f}")
+
+    # Case proche du centre (4,5) : distance élevée
+    d = GH._border_distance(4, 5, w, h)
+    result.check("Case (4,5) distance élevée", d > 0.5, f"d={d:.3f}")
+
+    # Symétrie : (2,3) et (7,6) doivent avoir la même distance dans une grille 10x10
+    d1 = GH._border_distance(2, 3, w, h)
+    d2 = GH._border_distance(7, 6, w, h)
+    result.check("Symétrie (2,3) == (7,6)", abs(d1 - d2) < 0.01, f"d1={d1:.3f}, d2={d2:.3f}")
+
+# ===========================================================================
+# TEST 17 : FALLOFF CÔTIER AVEC BRUIT (NOUVEAU v2.9.28)
+# ===========================================================================
+def test_coastal_falloff(result):
+    print("\n[TEST 17] _coastal_falloff (Option C avec bruit)")
+
+    w, h = 10, 10
+    seed = 42
+
+    # strength=0 → pas d'effet
+    f = GH._coastal_falloff(5, 5, w, h, 0.0, seed)
+    result.check("strength=0 → falloff=0", f == 0.0, f"f={f:.3f}")
+
+    # strength=0.4 au centre → falloff faible (car dist_norm=1)
+    f_center = GH._coastal_falloff(5, 5, w, h, 0.4, seed)
+    result.check("Centre avec strength=0.4 → falloff faible", f_center < 0.1, f"f={f_center:.3f}")
+
+    # strength=0.4 au bord → falloff élevé (car dist_norm=0)
+    f_border = GH._coastal_falloff(0, 0, w, h, 0.4, seed)
+    result.check("Bord avec strength=0.4 → falloff élevé", f_border > 0.3, f"f={f_border:.3f}")
+
+    # strength=0.6 au bord → falloff très élevé (jusqu'à 0.6)
+    f_border_strong = GH._coastal_falloff(0, 0, w, h, 0.6, seed)
+    result.check("Bord avec strength=0.6 → falloff très élevé", f_border_strong > 0.4, f"f={f_border_strong:.3f}")
+
+    # Le falloff doit être dans [0, 0.6] (car * 0.60 à la fin)
+    all_valid = True
+    for y in range(h):
+        for x in range(w):
+            f = GH._coastal_falloff(x, y, w, h, 0.4, seed)
+            if not (0.0 <= f <= 0.61):  # petite tolérance pour le bruit
+                all_valid = False
+                break
+    result.check("Tous les falloffs dans [0, 0.6]", all_valid)
+
+    # Le bruit doit créer de la variation (pas tous les bords identiques)
+    border_falloffs = set()
+    for x in range(w):
+        border_falloffs.add(round(GH._coastal_falloff(x, 0, w, h, 0.4, seed), 3))
+        border_falloffs.add(round(GH._coastal_falloff(x, h-1, w, h, 0.4, seed), 3))
+    for y in range(h):
+        border_falloffs.add(round(GH._coastal_falloff(0, y, w, h, 0.4, seed), 3))
+        border_falloffs.add(round(GH._coastal_falloff(w-1, y, w, h, 0.4, seed), 3))
+    result.check("Bruit crée variation sur les bords", len(border_falloffs) > 3, f"{len(border_falloffs)} valeurs uniques")
+    print(f"  {len(border_falloffs)} valeurs de falloff uniques sur les bords (bruit)")
+
+# ===========================================================================
+# TEST 18 : PARAMÈTRES OCÉAN CÔTIER DANS CONFIG (NOUVEAU v2.9.28)
+# ===========================================================================
+def test_ocean_config(result):
+    print("\n[TEST 18] Paramètres océan côtier dans HexMapConfig")
+
+    config = GH.HexMapConfig()
+
+    # Valeurs par défaut
+    result.check("ocean_border_strength par défaut = 0.0", config.ocean_border_strength == 0.0)
+    result.check("coastal_fringe_strength par défaut = 0.0", config.coastal_fringe_strength == 0.0)
+    result.check("coastal_noise_seed_offset par défaut = 999", config.coastal_noise_seed_offset == 999)
+
+    # Modification
+    config.ocean_border_strength = 0.45
+    config.coastal_fringe_strength = 0.15
+    result.check("ocean_border_strength modifiable", config.ocean_border_strength == 0.45)
+    result.check("coastal_fringe_strength modifiable", config.coastal_fringe_strength == 0.15)
+
+# ===========================================================================
+# TEST 19 : MAKE_BIOME_MAP_ADVANCED AVEC OCEAN_BORDER_STRENGTH (NOUVEAU v2.9.28)
+# ===========================================================================
+def test_ocean_border(result, w=12, h=12, seed=42):
+    print(f"\n[TEST 19] make_biome_map_advanced avec ocean_border_strength={0.45}")
+
+    # Sans océan (référence)
+    config_ref = GH.HexMapConfig()
+    config_ref.seed = seed
+    config_ref.w = w
+    config_ref.h = h
+    config_ref.ocean_border_strength = 0.0
+    biome_ref, elev_ref, _, _ = GH.make_biome_map_advanced(w, h, config_ref)
+
+    # Avec océan
+    config_ocean = GH.HexMapConfig()
+    config_ocean.seed = seed
+    config_ocean.w = w
+    config_ocean.h = h
+    config_ocean.ocean_border_strength = 0.45
+    biome_ocean, elev_ocean, _, _ = GH.make_biome_map_advanced(w, h, config_ocean)
+
+    result.check("biome_ocean créé", biome_ocean is not None)
+    result.check("elev_ocean créé", elev_ocean is not None)
+
+    # Compter les tuiles EA sur les bords (première et dernière ligne/colonne)
+    def count_ea_on_borders(biome_map):
+        ea_count = 0
+        total = 0
+        h = len(biome_map)
+        w = len(biome_map[0])
+        for y in range(h):
+            for x in range(w):
+                if y == 0 or y == h-1 or x == 0 or x == w-1:
+                    total += 1
+                    if biome_map[y][x] == "EA":
+                        ea_count += 1
+        return ea_count, total
+
+    ea_ref, total = count_ea_on_borders(biome_ref)
+    ea_ocean, _ = count_ea_on_borders(biome_ocean)
+
+    result.check("Plus de EA sur les bords avec ocean", ea_ocean > ea_ref, f"ref={ea_ref}, ocean={ea_ocean}")
+    print(f"  Tuiles EA sur les bords : ref={ea_ref}/{total}, ocean={ea_ocean}/{total}")
+
+    # L'élévation moyenne des bords doit être plus basse avec ocean
+    def avg_elev_on_borders(elev_map):
+        h = len(elev_map)
+        w = len(elev_map[0])
+        total = 0.0
+        count = 0
+        for y in range(h):
+            for x in range(w):
+                if y == 0 or y == h-1 or x == 0 or x == w-1:
+                    total += elev_map[y][x]
+                    count += 1
+        return total / count if count > 0 else 0
+
+    avg_ref = avg_elev_on_borders(elev_ref)
+    avg_ocean = avg_elev_on_borders(elev_ocean)
+    result.check("Élévation moyenne des bords plus basse avec ocean", avg_ocean < avg_ref, f"ref={avg_ref:.3f}, ocean={avg_ocean:.3f}")
+    print(f"  Élévation moyenne des bords : ref={avg_ref:.3f}, ocean={avg_ocean:.3f}")
+
+    # Le centre doit être moins affecté
+    def avg_elev_center(elev_map, margin=2):
+        h = len(elev_map)
+        w = len(elev_map[0])
+        total = 0.0
+        count = 0
+        for y in range(margin, h-margin):
+            for x in range(margin, w-margin):
+                total += elev_map[y][x]
+                count += 1
+        return total / count if count > 0 else 0
+
+    avg_center_ref = avg_elev_center(elev_ref)
+    avg_center_ocean = avg_elev_center(elev_ocean)
+    # Le centre peut être légèrement affecté par le bruit, mais beaucoup moins que les bords
+    diff_borders = abs(avg_ref - avg_ocean)
+    diff_center = abs(avg_center_ref - avg_center_ocean)
+    result.check("Centre moins affecté que les bords", diff_center < diff_borders, f"diff_borders={diff_borders:.3f}, diff_center={diff_center:.3f}")
+    print(f"  Différence élévation : bords={diff_borders:.3f}, centre={diff_center:.3f}")
+
+    return biome_ocean, elev_ocean
+
+# ===========================================================================
+# TEST 20 : MAKE_BIOME_MAP_ADVANCED AVEC COASTAL_FRINGE_STRENGTH (NOUVEAU v2.9.28)
+# ===========================================================================
+def test_coastal_fringe(result, w=10, h=10, seed=42):
+    print(f"\n[TEST 20] make_biome_map_advanced avec coastal_fringe_strength={0.15}")
+
+    # Sans fringe (référence)
+    config_ref = GH.HexMapConfig()
+    config_ref.seed = seed
+    config_ref.w = w
+    config_ref.h = h
+    config_ref.coastal_fringe_strength = 0.0
+    biome_ref, elev_ref, _, _ = GH.make_biome_map_advanced(w, h, config_ref)
+
+    # Avec fringe léger
+    config_fringe = GH.HexMapConfig()
+    config_fringe.seed = seed
+    config_fringe.w = w
+    config_fringe.h = h
+    config_fringe.coastal_fringe_strength = 0.15
+    biome_fringe, elev_fringe, _, _ = GH.make_biome_map_advanced(w, h, config_fringe)
+
+    result.check("biome_fringe créé", biome_fringe is not None)
+    result.check("elev_fringe créé", elev_fringe is not None)
+
+    # Avec fringe=0.15, l'effet doit être plus faible qu'avec ocean=0.45
+    # Compter les tuiles EA sur les bords
+    def count_ea_on_borders(biome_map):
+        ea_count = 0
+        total = 0
+        h = len(biome_map)
+        w = len(biome_map[0])
+        for y in range(h):
+            for x in range(w):
+                if y == 0 or y == h-1 or x == 0 or x == w-1:
+                    total += 1
+                    if biome_map[y][x] == "EA":
+                        ea_count += 1
+        return ea_count, total
+
+    ea_ref, total = count_ea_on_borders(biome_ref)
+    ea_fringe, _ = count_ea_on_borders(biome_fringe)
+
+    result.check("Plus de EA sur les bords avec fringe", ea_fringe >= ea_ref, f"ref={ea_ref}, fringe={ea_fringe}")
+    print(f"  Tuiles EA sur les bords : ref={ea_ref}/{total}, fringe={ea_fringe}/{total}")
+
+    # L'effet doit être plus faible qu'avec ocean_border_strength=0.45
+    config_ocean = GH.HexMapConfig()
+    config_ocean.seed = seed
+    config_ocean.w = w
+    config_ocean.h = h
+    config_ocean.ocean_border_strength = 0.45
+    biome_ocean, elev_ocean, _, _ = GH.make_biome_map_advanced(w, h, config_ocean)
+
+    ea_ocean, _ = count_ea_on_borders(biome_ocean)
+    result.check("Fringe (0.15) < Ocean (0.45) en termes de EA", ea_fringe <= ea_ocean, f"fringe={ea_fringe}, ocean={ea_ocean}")
+    print(f"  Tuiles EA sur les bords : fringe={ea_fringe}, ocean={ea_ocean}")
+
+    return biome_fringe, elev_fringe
+
+# ===========================================================================
+# TEST 21 : GENERER_TACTIQUE_HEX AVEC COASTAL_FRINGE_STRENGTH (NOUVEAU v2.9.28)
+# ===========================================================================
+def test_tactique_coastal_fringe(result, w=10, h=10, seed=42):
+    print(f"\n[TEST 21] generer_tactique_hex avec coastal_fringe_strength")
+
+    # Sans fringe (référence)
+    grid_ref, elev_ref, biome_ref = GH.generer_tactique_hex(
+        w=w, h=h, seed=seed,
+        num_rivers=0, num_routes=0, num_features=0,
+        biome_dominant=None,
+        coastal_fringe_strength=0.0
+    )
+
+    # Avec fringe
+    grid_fringe, elev_fringe, biome_fringe = GH.generer_tactique_hex(
+        w=w, h=h, seed=seed,
+        num_rivers=0, num_routes=0, num_features=0,
+        biome_dominant=None,
+        coastal_fringe_strength=0.12
+    )
+
+    result.check("Grid avec fringe créé", grid_fringe is not None)
+    result.check("elev_map avec fringe créé", elev_fringe is not None)
+
+    # Compter les tuiles EA
+    def count_ea(grid):
+        ea_count = 0
+        total = 0
+        for row in grid:
+            for cell in row:
+                if cell is not None:
+                    total += 1
+                    if cell[0].get("fam") == "EA":
+                        ea_count += 1
+        return ea_count, total
+
+    ea_ref, total = count_ea(grid_ref)
+    ea_fringe, _ = count_ea(grid_fringe)
+
+    result.check("Plus de EA avec fringe", ea_fringe >= ea_ref, f"ref={ea_ref}, fringe={ea_fringe}")
+    print(f"  Tuiles EA : ref={ea_ref}/{total}, fringe={ea_fringe}/{total}")
+
+    # Vérifier la cohérence biome/altitude avec fringe
+    errors = []
+    for y in range(h):
+        for x in range(w):
+            cell = grid_fringe[y][x]
+            if isinstance(cell, tuple) and len(cell) >= 1:
+                fam = cell[0].get("fam", "PL")
+                e = elev_fringe[y][x]
+                if fam in GH.BIOME_ELEV_RANGE:
+                    lo, hi = GH.BIOME_ELEV_RANGE[fam]
+                    if not (lo - 0.01 <= e <= hi + 0.01):
+                        errors.append(f"({x},{y}) {fam}: {e:.3f} hors [{lo}, {hi}]")
+    result.check("Cohérence biome/altitude avec fringe", len(errors) == 0, f"{len(errors)} erreurs")
+
+    return grid_fringe, elev_fringe, biome_fringe
+
+# ===========================================================================
 # MAIN
 # ===========================================================================
 def main():
-    parser = argparse.ArgumentParser(description="Test d'intégration generateur_geomorphes_hex.py v2.9.26")
+    parser = argparse.ArgumentParser(description="Test d'intégration generateur_geomorphes_hex.py v2.9.28")
     parser.add_argument("--seed", type=int, default=42, help="Seed de test")
     parser.add_argument("--w", type=int, default=10, help="Largeur de test")
     parser.add_argument("--h", type=int, default=10, help="Hauteur de test")
     args = parser.parse_args()
 
     print("="*70)
-    print("TEST D'INTÉGRATION — generateur_geomorphes_hex.py v2.9.26")
+    print("TEST D'INTÉGRATION — generateur_geomorphes_hex.py v2.9.28")
     print("="*70)
     print(f"Seed: {args.seed}, Dimensions: {args.w}x{args.h}")
 
     result = TestResult()
 
-    # Exécuter les tests
+    # Tests de base (v2.9.25 et antérieurs)
     test_config(result)
     biome_map, elev_map = test_biome_map(result, args.w, args.h, args.seed)
     elev_reconciled = test_reconciliation(result, biome_map, elev_map)
@@ -659,11 +978,19 @@ def main():
     test_serialisation(result, grid)
     test_catalogue(result)
 
-    # NOUVEAUX TESTS v2.9.26
+    # Tests v2.9.26 (Héritage topographique)
     test_upsample_elev(result)
     test_compute_biome_from_elev(result)
     test_choose_roi(result)
     test_heritage_topographique(result, args.w, args.h, args.seed)
+
+    # NOUVEAUX TESTS v2.9.28 (Océan côtier + Liseré fractal)
+    test_border_distance(result)
+    test_coastal_falloff(result)
+    test_ocean_config(result)
+    test_ocean_border(result, args.w, args.h, args.seed)
+    test_coastal_fringe(result, args.w, args.h, args.seed)
+    test_tactique_coastal_fringe(result, args.w, args.h, args.seed)
 
     # Résumé
     success = result.summary()
