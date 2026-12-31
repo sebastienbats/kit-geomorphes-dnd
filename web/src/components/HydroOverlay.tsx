@@ -239,8 +239,9 @@ export function HydroOverlay({
   animateRivers = true,
 }: HydroOverlayProps) {
   // --- RIVIÈRES ---
-  // Règle : si la tuile destination est EA (eau), le segment s'arrête au
-  // milieu de l'arête partagée (pas au centre de la tuile d'eau).
+  // Règle : si une extrémité du segment touche un biome EA (eau),
+  // le segment s'arrête au milieu de l'arête partagée (pas au centre).
+  // Si les deux extrémités sont EA, ne rien dessiner.
   const river = useMemo(() => {
     if (!showRivers || !grid?.tiles?.length) return null;
     const segs = collectSegments(grid, hexToPixel, RIVER_MARKERS);
@@ -252,16 +253,24 @@ export function HydroOverlay({
           const w = riverWidth(elevation, s.x1, s.y1, s.x2, s.y2, hexSize);
           const duration = riverFlowDuration(elevation, s.x1, s.y1, s.x2, s.y2);
 
-          // Point d'arrivée : milieu de l'arête si destination = EA, sinon centre
+          const startsOnWater = s.fam1 === 'EA';
           const endsOnWater = s.fam2 === 'EA';
-          const endPt = endsOnWater
-            ? midpointOfEdge(s.a, s.edgeIdx, hexSize)
-            : s.b;
+
+          // Si les deux extrémités sont sur l'eau → ne rien dessiner
+          if (startsOnWater && endsOnWater) return null;
+
+          // Milieu de l'arête partagée entre les deux tuiles
+          const sharedEdgeMidpoint = midpointOfEdge(s.a, s.edgeIdx, hexSize);
+
+          // Point de départ : milieu d'arête si source = EA, sinon centre
+          const startPt = startsOnWater ? sharedEdgeMidpoint : s.a;
+          // Point d'arrivée : milieu d'arête si destination = EA, sinon centre
+          const endPt = endsOnWater ? sharedEdgeMidpoint : s.b;
 
           return (
             <line
               key={`rv-${i}`}
-              x1={s.a.x} y1={s.a.y}
+              x1={startPt.x} y1={startPt.y}
               x2={endPt.x} y2={endPt.y}
               stroke="#38bdf8"
               strokeWidth={w}
