@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.24)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.25)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -25,15 +25,20 @@ Génération hexagonale avancée avec :
   - v2.9.22 : HÉRITAGE AUTOMATIQUE du biome dominant depuis l'échelle parente.
   - v2.9.23 : RIVIÈRES 100% GARANTIES (sources collines + max_len=300).
   - v2.9.24 : BFS SANS CONTRAINTE D'ÉVITEMENT => rivières 2/2 garanties.
+  - v2.9.25 (NOUVEAU) : RÉCONCILIATION BIOME ↔ ÉLÉVATION dans generer_tactique_hex
+    * Ajoute BIOME_ELEV_RANGE (plages d'altitude par biome)
+    * Ajoute _reconcile_elevation_with_biome() qui recale l'élévation
+      dans la plage correspondant au biome FINAL (post-héritage)
+    * Appelée APRÈS l'application du biome dominant et AVANT generer_hex/add_rivers
+    * Résout l'incohérence : "Plaine à 20% sur un biome MO"
+    * Nécessite la régénération des mondes existants
 
-CORRECTIFS v2.9.24 :
-  * _find_nearest_water : supprimé le paramètre `avoid` qui bloquait le BFS
-    (la descente peignait ~48 cases, le BFS ne pouvait plus passer par là
-    pour atteindre l'EA). La grille hexagonale étant connexe, le BFS trouve
-    TOUJOURS un chemin vers l'eau.
-  * add_rivers : appelle _find_nearest_water sans `visited`, log du
-    prolongement BFS ("-> prolongement BFS : N cases vers l'eau").
-  * generer_tactique_hex : docstring mise à jour.
+CORRECTIFS v2.9.25 :
+  * BIOME_ELEV_RANGE : plages d'altitude cohérentes avec altitudeLabel() du frontend
+  * _reconcile_elevation_with_biome() : recale elev_map dans la plage du biome
+  * generer_tactique_hex : appelle _reconcile_elevation_with_biome() après
+    l'application du biome dominant et AVANT generer_hex/add_rivers
+  * Les rivières tactiques coulent maintenant sur une topographie cohérente
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict, deque
@@ -83,6 +88,52 @@ class HexMapConfig:
         self.h = 14
         self.num_features = 40
         self.num_routes = 5
+
+# ---------------------------------------------------------------------------
+# RÉCONCILIATION BIOME ↔ ÉLÉVATION (NOUVEAU v2.9.25)
+# ---------------------------------------------------------------------------
+# Plages d'altitude normalisées [lo, hi] cohérentes avec chaque biome.
+# Alignées sur altitudeLabel() du frontend :
+#   <0.2 Mer | 0.2-0.4 Plaine | 0.4-0.6 Plateau | 0.6-0.8 Collines | >0.8 Montagne
+BIOME_ELEV_RANGE = {
+    "EA": (0.00, 0.12),  # Mer
+    "MA": (0.10, 0.28),  # Marais (bas)
+    "DE": (0.15, 0.30),  # Désert (bas)
+    "PL": (0.22, 0.42),  # Plaine
+    "VI": (0.22, 0.42),  # Village (sur plaine)
+    "CD": (0.22, 0.42),  # Cité (sur plaine)
+    "FO": (0.32, 0.58),  # Forêt
+    "JU": (0.28, 0.48),  # Jungle
+    "TU": (0.55, 0.82),  # Toundra (haut)
+    "MO": (0.62, 1.00),  # Montagne (seuil Whittaker = 0.62)
+    "DN": (0.50, 0.90),  # Donjon
+    "UD": (0.45, 0.85),  # Underdark
+}
+
+def _reconcile_elevation_with_biome(biome_map, elev_map):
+    """
+    Recalcule elev_map pour qu'elle soit cohérente avec biome_map.
+    Préserve la variation locale (bruit) mais la recale dans la plage
+    d'altitude du biome :  new = lo + elev * (hi - lo)
+    Retourne une nouvelle matrice (list[list[float]]).
+    """
+    h = len(biome_map)
+    w = len(biome_map[0]) if h > 0 else 0
+    is_np = hasattr(elev_map, "tolist")
+    data = elev_map.tolist() if is_np else [list(r) for r in elev_map]
+    for y in range(h):
+        for x in range(w):
+            fam = biome_map[y][x]
+            lo, hi = BIOME_ELEV_RANGE.get(fam, (0.30, 0.60))
+            e = data[y][x]
+            data[y][x] = round(lo + e * (hi - lo), 4)
+    if is_np:
+        try:
+            import numpy as np
+            return np.array(data)
+        except Exception:
+            pass
+    return data
 
 # ---------------------------------------------------------------------------
 # Système hexagonal complet
@@ -1299,7 +1350,7 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.24 : Tactique — rivières garanties + héritage automatique
+# CORRECTIF v2.9.25 : Tactique — réconciliation biome ↔ élévation
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                          num_rivers=2, num_routes=2, num_features=10,
@@ -1309,6 +1360,11 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     """
     Génère une carte tactique hexagonale (1 hex = 25 m).
     Par défaut 20×20 = 500 m × 500 m.
+
+    CORRECTIF v2.9.25 :
+      - Réconciliation biome ↔ élévation APRÈS l'application du biome dominant
+        et AVANT generer_hex/add_rivers
+      - Les rivières tactiques coulent maintenant sur une topographie cohérente
 
     CORRECTIF v2.9.24 :
       - _find_nearest_water sans contrainte d'évitement => rivières 2/2 garanties
@@ -1367,6 +1423,10 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                 if r < 0.55:
                     biome_map[y][x] = biome_dominant
 
+    # ✅ NOUVEAU v2.9.25 : réconciliation élévation ↔ biome FINAL (post-héritage)
+    elev_map = _reconcile_elevation_with_biome(biome_map, elev_map)
+    print(f"[tactique] Élévation réconciliée avec les biomes")
+
     # 400 cases => MRV normal (seuil fast = 1000)
     grid = generer_hex(w, h, seed=seed, biome_map=biome_map)
 
@@ -1395,7 +1455,7 @@ def deserialiser_grid_hex(data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.24)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.25)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
