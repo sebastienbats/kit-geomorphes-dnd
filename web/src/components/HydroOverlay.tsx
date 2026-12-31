@@ -15,6 +15,8 @@ export interface HydroOverlayProps {
   smoothRivers?: boolean;
   /** Matrice d'élévation [y][x] ∈ [0,1] (0 = mer, 1 = montagne) */
   elevation?: number[][] | null;
+  /** Active l'animation de flux des rivières (défaut: true) */
+  animateRivers?: boolean;
 }
 
 // ===========================================================================
@@ -61,14 +63,37 @@ function riverWidth(
   baseSize: number
 ): number {
   if (!elevation) return Math.max(1.6, baseSize * 0.09);
-  
+
   const e1 = elevation[y1]?.[x1] ?? 0.5;
   const e2 = elevation[y2]?.[x2] ?? 0.5;
   const avgElev = (e1 + e2) / 2;
-  
+
   // Plus l'altitude est basse, plus la rivière est large
   const width = 1.5 + (1 - avgElev) * 2.5;
   return Math.min(4.5, Math.max(1.2, width));
+}
+
+/**
+ * Calcule la durée d'animation selon l'altitude.
+ * En montagne (altitude élevée, pente forte) → eau rapide → durée courte
+ * En plaine (altitude basse, pente douce) → eau lente → durée longue
+ *
+ * Formule : duration = 1.6 - elevation * 1.2
+ *   - elevation=1.0 → 0.4s (très rapide, torrent de montagne)
+ *   - elevation=0.5 → 1.0s (modéré, rivière de plaine)
+ *   - elevation=0.0 → 1.6s (lent, fleuve côtier)
+ */
+function riverFlowDuration(
+  elevation: number[][] | null | undefined,
+  x1: number, y1: number,
+  x2: number, y2: number
+): number {
+  if (!elevation) return 1.0;
+  const e1 = elevation[y1]?.[x1] ?? 0.5;
+  const e2 = elevation[y2]?.[x2] ?? 0.5;
+  const avgElev = (e1 + e2) / 2;
+  // Durée entre 0.4s (rapide, montagne) et 1.6s (lent, plaine)
+  return 1.6 - avgElev * 1.2;
 }
 
 /** Catmull-Rom → path SVG (courbe fluide passant par tous les points) */
@@ -190,42 +215,69 @@ function extractPaths(adj: Map<string, string[]>, pos: Map<string, Pt>): Pt[][] 
 }
 
 // ===========================================================================
+// KEYFRAMES CSS POUR L'ANIMATION DE FLUX
+// ===========================================================================
+// Le motif dasharray "8,4" a une longueur totale de 12px.
+// En décalant de -12px, on fait "tourner" le motif sur lui-même,
+// créant l'illusion que l'eau coule le long du segment.
+// ===========================================================================
+const FLOW_KEYFRAMES = `
+@keyframes riverFlow {
+  from { stroke-dashoffset: 0; }
+  to   { stroke-dashoffset: -12; }
+}
+`;
+
+// ===========================================================================
 // COMPOSANT PRINCIPAL
 // ===========================================================================
 export function HydroOverlay({
   grid, hexToPixel, hexSize,
   showRivers = true, showRoutes = true, smoothRivers = true,
   elevation = null,
+  animateRivers = true,
 }: HydroOverlayProps) {
   // --- RIVIÈRES ---
-  // Pour les rivières, on dessine chaque segment individuellement avec sa
-  // propre largeur (pondérée par altitude) pour un effet "tapering" naturel.
-  // On ne lisse pas en Catmull-Rom pour préserver la variation de largeur.
+  // Chaque segment est dessiné individuellement avec :
+  //   - Largeur variable selon altitude (tapering)
+  //   - Motif dasharray "8,4" (8px plein, 4px vide = pattern de 12px)
+  //   - Animation CSS qui décale le motif de -12px en boucle
+  //   - Durée variable selon altitude (rapide en montagne, lent en plaine)
   const river = useMemo(() => {
     if (!showRivers || !grid?.tiles?.length) return null;
     const segs = collectSegments(grid, hexToPixel, RIVER_MARKERS);
     if (!segs.length) return null;
-    
+
     return (
       <g className="rivers">
         {segs.map((s, i) => {
           const w = riverWidth(elevation, s.x1, s.y1, s.x2, s.y2, hexSize);
+          const duration = riverFlowDuration(elevation, s.x1, s.y1, s.x2, s.y2);
+
           return (
-            <line key={`rv-${i}`}
+            <line
+              key={`rv-${i}`}
               x1={s.a.x} y1={s.a.y} x2={s.b.x} y2={s.b.y}
               stroke="#38bdf8"
               strokeWidth={w}
               strokeLinecap="round"
-              opacity={0.92} />
+              opacity={0.92}
+              // Motif dasharray : 8px plein, 4px vide = pattern de 12px
+              strokeDasharray="8,4"
+              // Animation de flux (si activée)
+              style={animateRivers ? {
+                animation: `riverFlow ${duration.toFixed(2)}s linear infinite`,
+              } : undefined}
+            />
           );
         })}
       </g>
     );
-  }, [grid, hexToPixel, hexSize, showRivers, elevation]);
+  }, [grid, hexToPixel, hexSize, showRivers, elevation, animateRivers]);
 
   // --- ROUTES ---
   // Les routes ont une largeur uniforme, on peut donc utiliser Catmull-Rom
-  // pour des chemins fluides.
+  // pour des chemins fluides. Pas d'animation.
   const route = useMemo(() => {
     if (!showRoutes || !grid?.tiles?.length) return null;
     const segs = collectSegments(grid, hexToPixel, ROUTE_MARKERS);
@@ -259,5 +311,11 @@ export function HydroOverlay({
     );
   }, [grid, hexToPixel, hexSize, showRoutes, smoothRivers]);
 
-  return <g className="hex-overlay" pointerEvents="none">{river}{route}</g>;
+  return (
+    <>
+      {/* Injection des keyframes CSS (une seule fois dans le DOM) */}
+      <style>{FLOW_KEYFRAMES}</style>
+      <g className="hex-overlay" pointerEvents="none">{river}{route}</g>
+    </>
+  );
 }
