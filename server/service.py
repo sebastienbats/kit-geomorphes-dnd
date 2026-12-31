@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.11 (RÉCONCILIATION BIOME ↔ ÉLÉVATION)
+Couche service du Kit Géomorphes Web — v2.19.12 (HÉRITAGE TOPOGRAPHIQUE NIVEAU 2)
 ===================================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals :
     Continent (taille dynamique, 25 km/hex) → Royaume (10×7, 5 km/hex)
     → Duché (10×10, 1 km/hex) → Tactique (20×20, 25 m/hex)
+
+  Héritage topographique Niveau 2 (v2.19.12) :
+    Chaque niveau enfant hérite 85% de la topographie du parent
+    (via upsample bilinéaire de l'elev_map) + 15% de bruit de détail.
+    Cohérence topographique entre tous les niveaux fractals.
 
   Héritage automatique des biomes (Option B) :
     Chaque niveau hérite du biome dominant du niveau supérieur.
@@ -77,12 +82,14 @@ CORRECTIFS :
   v2.19.8 : Persistance de l'élévation (elev_map)
   v2.19.9 : Symétrisation des marqueurs d'arêtes
   v2.19.10 : FIX TUPLES IMMUTABLES dans _symetrize_markers
-  v2.19.11 (NOUVEAU) : RÉCONCILIATION BIOME ↔ ÉLÉVATION
-    * Ajoute BIOME_ELEV_RANGE (plages d'altitude par biome)
-    * Ajoute _reconcile_elevation_with_biome() qui recale l'élévation
-      dans la plage correspondant au biome FINAL (post-héritage)
-    * Appelée APRÈS _apply_biome_inheritance et AVANT generer_hex/add_rivers
-    * Résout l'incohérence : "Plaine à 20% sur un biome MO"
+  v2.19.11 : RÉCONCILIATION BIOME ↔ ÉLÉVATION
+  v2.19.12 (NOUVEAU) : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
+    * _generate_hex_level() accepte parent_elev + parent_roi
+    * Mix 85% héritage topographique parent / 15% bruit détail enfant
+    * Upsample bilinéaire de l'elev_map parent via GH._upsample_elev()
+    * Recalcul du biome_map via GH.compute_biome_from_elev()
+    * generer_tactique_hex() reçoit parent_elev + parent_roi
+    * Cohérence topographique entre tous les niveaux fractals
     * Nécessite la régénération des mondes existants
 """
 import io
@@ -325,24 +332,21 @@ def _symetrize_markers(grid):
     print(f"[symetrize] {count} marqueurs symétrisés (flat-top odd-q)")
 
 # ===========================================================================
-# 3.D) RÉCONCILIATION BIOME ↔ ÉLÉVATION (NOUVEAU v2.19.11)
+# 3.D) RÉCONCILIATION BIOME ↔ ÉLÉVATION (v2.19.11)
 # ===========================================================================
-# Plages d'altitude normalisées [lo, hi] cohérentes avec chaque biome.
-# Alignées sur altitudeLabel() du frontend :
-#   <0.2 Mer | 0.2-0.4 Plaine | 0.4-0.6 Plateau | 0.6-0.8 Collines | >0.8 Montagne
 BIOME_ELEV_RANGE = {
-    "EA": (0.00, 0.12),  # Mer
-    "MA": (0.10, 0.28),  # Marais (bas)
-    "DE": (0.15, 0.30),  # Désert (bas)
-    "PL": (0.22, 0.42),  # Plaine
-    "VI": (0.22, 0.42),  # Village (sur plaine)
-    "CD": (0.22, 0.42),  # Cité (sur plaine)
-    "FO": (0.32, 0.58),  # Forêt
-    "JU": (0.28, 0.48),  # Jungle
-    "TU": (0.55, 0.82),  # Toundra (haut)
-    "MO": (0.62, 1.00),  # Montagne (seuil Whittaker = 0.62)
-    "DN": (0.50, 0.90),  # Donjon
-    "UD": (0.45, 0.85),  # Underdark
+    "EA": (0.00, 0.12),
+    "MA": (0.10, 0.28),
+    "DE": (0.15, 0.30),
+    "PL": (0.22, 0.42),
+    "VI": (0.22, 0.42),
+    "CD": (0.22, 0.42),
+    "FO": (0.32, 0.58),
+    "JU": (0.28, 0.48),
+    "TU": (0.55, 0.82),
+    "MO": (0.62, 1.00),
+    "DN": (0.50, 0.90),
+    "UD": (0.45, 0.85),
 }
 
 def _reconcile_elevation_with_biome(biome_map, elev_map):
@@ -350,7 +354,6 @@ def _reconcile_elevation_with_biome(biome_map, elev_map):
     Recalcule elev_map pour qu'elle soit cohérente avec biome_map.
     Préserve la variation locale (bruit) mais la recale dans la plage
     d'altitude du biome :  new = lo + elev * (hi - lo)
-    Retourne une nouvelle matrice (list[list[float]]).
     """
     h = len(biome_map)
     w = len(biome_map[0]) if h > 0 else 0
@@ -397,7 +400,28 @@ def _reconcile_elevation_with_grid(grid, elev_map):
     return data
 
 # ===========================================================================
-# 4) HÉRITAGE FRACTAL (biomes)
+# 3.E) HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (NOUVEAU v2.19.12)
+# ===========================================================================
+def _choose_roi(grid, realm=None, region_id=None):
+    """
+    Choisit une ROI (x, y) dans la grille.
+    Si region_id est fourni, centre sur cette région.
+    Sinon, centre géographique.
+    """
+    h = len(grid)
+    w = len(grid[0])
+    if region_id is not None and realm is not None:
+        sx, sy, n = 0, 0, 0
+        for y in range(h):
+            for x in range(w):
+                if realm[y][x] == region_id:
+                    sx += x; sy += y; n += 1
+        if n > 0:
+            return sx // n, sy // n
+    return w // 2, h // 2
+
+# ===========================================================================
+# 4) HÉRITAGE FRACTAL (biomes + topographie v2.19.12)
 # ===========================================================================
 def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
     if not dominant_biome or dominant_biome == "EA":
@@ -427,35 +451,86 @@ def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
             elif cur != dominant_biome and rng.random() < strength:
                 biome_map[y][x] = dominant_biome
 
-def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params):
-    print(f"[{level_name}] Génération {w}x{h} (seed={seed}) avec héritage...")
+def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params,
+                        parent_elev=None, parent_roi=None):
+    """
+    Génère un niveau enfant avec héritage topographique du parent.
 
-    dominant = GH.calculer_biome_dominant(parent_grid, exclure={"EA"})
-    if not dominant:
-        dominant = "PL"
-    print(f"[{level_name}] Biome dominant hérité : {dominant}")
+    NOUVEAU v2.19.12 :
+      - parent_elev : elev_map du parent (pour upscaling)
+      - parent_roi : (x, y) de la ROI dans le parent
+      - Mix 85/15 : 85% héritage parent + 15% bruit détail
 
+    PARAMÈTRES :
+      parent_grid : grille du niveau parent
+      parent_elev : elev_map du parent (pour héritage topographique)
+      parent_roi : (x, y) de la ROI dans le parent
+      w, h : dimensions du niveau enfant
+      seed : seed de base
+      level_name : nom pour les logs
+      level_params : paramètres de génération
+
+    RETOURNE :
+      (grid, elev_map) du niveau enfant
+    """
+    print(f"[{level_name}] Génération {w}x{h} avec héritage topographique...")
+
+    # 1. Seed dérivé de la position ROI (pour reproductibilité)
+    if parent_roi is not None:
+        roi_seed = seed + parent_roi[0] * 7919 + parent_roi[1] * 6271
+    else:
+        roi_seed = seed
+
+    # 2. Configuration
     config = GH.HexMapConfig()
-    config.seed = seed
+    config.seed = roi_seed
     config.w = w
     config.h = h
     for k, v in level_params.items():
         setattr(config, k, v)
 
+    # 3. Génération de base (biome_map + elev_map bruités)
     biome_map, elev_map, _, _ = GH.make_biome_map_advanced(w, h, config)
-    _apply_biome_inheritance(biome_map, dominant, seed, strength=0.60)
 
-    # ✅ NOUVEAU v2.19.11 : recale l'élévation sur le biome FINAL (post-héritage)
+    # 4. Héritage du biome dominant (renforce la cohérence)
+    dominant = GH.calculer_biome_dominant(parent_grid, exclure={"EA"})
+    if not dominant:
+        dominant = "PL"
+    print(f"[{level_name}] Biome dominant hérité : {dominant}")
+    _apply_biome_inheritance(biome_map, dominant, roi_seed, strength=0.50)
+
+    # 5. NOUVEAU v2.19.12 : Héritage topographique si parent_elev fourni
+    if parent_elev is not None:
+        print(f"[{level_name}] Héritage topographique (mix 85/15)")
+        # Upscale bilinéaire de l'élévation parent
+        elev_base = GH._upsample_elev(parent_elev, w, h)
+        # Mix 85% héritage parent + 15% bruit détail enfant
+        elev_map = [
+            [0.85 * elev_base[y][x] + 0.15 * elev_map[y][x]
+             for x in range(w)]
+            for y in range(h)
+        ]
+        # Recalcul du biome_map sur l'élévation héritée (Whittaker simulé)
+        biome_map = GH.compute_biome_from_elev(elev_map, config)
+        # Réapplication de l'héritage du biome dominant (post-mix)
+        _apply_biome_inheritance(biome_map, dominant, roi_seed, strength=0.50)
+
+    # 6. Réconciliation élévation ↔ biome FINAL (post-héritage)
     elev_map = _reconcile_elevation_with_biome(biome_map, elev_map)
     print(f"[{level_name}] Élévation réconciliée avec les biomes")
 
-    grid = GH.generer_hex(w, h, seed=seed, biome_map=biome_map)
-    GH.add_rivers(grid, elev_map, seed, num_rivers=level_params.get('river_count', 2),
+    # 7. Génération de la grille
+    grid = GH.generer_hex(w, h, seed=roi_seed, biome_map=biome_map)
+
+    # 8. Post-processing (rivières, routes, features)
+    GH.add_rivers(grid, elev_map, roi_seed,
+                  num_rivers=level_params.get('river_count', 2),
                   mountain_level=config.mountain_level, max_len=300)
-    GH.add_routes(grid, seed, num_routes=level_params.get('route_count', 2))
+    GH.add_routes(grid, roi_seed, num_routes=level_params.get('route_count', 2))
     _symetrize_markers(grid)
-    GH.add_smart_features(grid, elev_map, seed, num_features=level_params.get('feature_count', 5))
-    GH.replace_tiles_with_traversals(grid, elev_map, seed)
+    GH.add_smart_features(grid, elev_map, roi_seed,
+                          num_features=level_params.get('feature_count', 5))
+    GH.replace_tiles_with_traversals(grid, elev_map, roi_seed)
 
     print(f"[{level_name}] OK. Distribution: {GH.count_biomes(grid)}")
     return grid, elev_map
@@ -505,7 +580,7 @@ def _load_grid_hex(path):
     return GH.deserialiser_grid_hex(data)
 
 # ===========================================================================
-# 4.C) PERSISTANCE DE L'ÉLÉVATION (NOUVEAU v2.19.8)
+# 4.C) PERSISTANCE DE L'ÉLÉVATION (v2.19.8)
 # ===========================================================================
 def _to_elev_payload(elev_map, w, h):
     if elev_map is None:
@@ -800,7 +875,7 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.11 : RÉCONCILIATION BIOME/ÉLÉVATION)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.12 : HÉRITAGE TOPOGRAPHIQUE)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
@@ -822,7 +897,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         setattr(h_config, k, v)
     biome_map_c, elev_map_c, _, _ = GH.make_biome_map_advanced(w, h, h_config)
 
-    # ✅ NOUVEAU v2.19.11 : réconciliation continent (Whittaker pur, pas d'héritage)
+    # Réconciliation continent (Whittaker pur, pas d'héritage)
     elev_map_c = _reconcile_elevation_with_biome(biome_map_c, elev_map_c)
     print(f"[continent] Élévation réconciliée avec les biomes")
 
@@ -836,32 +911,46 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_continent.json", elev_map_c, w, h)
     job.pct = 20
 
-    grid_royaume, elev_royaume = _generate_hex_level(grid_continent, 10, 7, c_seed + 1000, "Royaume", {
-        "sea_level": 0.25, "continental_scale": 5.0, "mountain_level": 0.65,
-        "temp_range": (0.1, 0.9), "river_count": 3, "route_count": 2, "feature_count": 10
-    })
+    # NOUVEAU v2.19.12 : Choisir une ROI pour les niveaux enfants
+    continent_roi = _choose_roi(grid_continent)
+    print(f"[continent] ROI choisie : {continent_roi}")
+
+    # Royaume avec héritage topographique (mix 85/15)
+    grid_royaume, elev_royaume = _generate_hex_level(
+        grid_continent, 10, 7, c_seed + 1000, "Royaume", {
+            "sea_level": 0.25, "continental_scale": 5.0, "mountain_level": 0.65,
+            "temp_range": (0.1, 0.9), "river_count": 3, "route_count": 2, "feature_count": 10
+        },
+        parent_elev=elev_map_c, parent_roi=continent_roi
+    )
     _save_grid_hex(cb / "grid_royaume.json", grid_royaume)
     _save_elev(cb / "elev_royaume.json", elev_royaume, 10, 7)
     job.pct = 40
 
-    grid_duche, elev_duche = _generate_hex_level(grid_royaume, 10, 10, c_seed + 2000, "Duché", {
-        "sea_level": 0.20, "continental_scale": 4.0, "mountain_level": 0.70,
-        "temp_range": (0.2, 0.8), "river_count": 2, "route_count": 2, "feature_count": 8
-    })
+    # Duché avec héritage topographique (mix 85/15)
+    royaume_roi = _choose_roi(grid_royaume)
+    print(f"[royaume] ROI choisie : {royaume_roi}")
+    grid_duche, elev_duche = _generate_hex_level(
+        grid_royaume, 10, 10, c_seed + 2000, "Duché", {
+            "sea_level": 0.20, "continental_scale": 4.0, "mountain_level": 0.70,
+            "temp_range": (0.2, 0.8), "river_count": 2, "route_count": 2, "feature_count": 8
+        },
+        parent_elev=elev_royaume, parent_roi=royaume_roi
+    )
     _save_grid_hex(cb / "grid_duche.json", grid_duche)
     _save_elev(cb / "elev_duche.json", elev_duche, 10, 10)
     job.pct = 60
 
+    # Tactique avec héritage topographique (mix 85/15 via generer_tactique_hex)
+    duche_roi = _choose_roi(grid_duche)
+    print(f"[duche] ROI choisie : {duche_roi}")
     grid_tactique, elev_tactique, _ = GH.generer_tactique_hex(
         w=20, h=20, seed=c_seed + 3000,
         biome_dominant='auto', grid_parent=grid_duche,
         sea_level=0.20, scale=8.0, mountain_level=0.75,
-        temp_range=(0.30, 0.60), river_max_len=300
+        temp_range=(0.30, 0.60), river_max_len=300,
+        parent_elev=elev_duche, parent_roi=duche_roi  # ← NOUVEAU v2.19.12
     )
-
-    # ✅ NOUVEAU v2.19.11 : réconciliation tactique a posteriori (via la grille)
-    elev_tactique = _reconcile_elevation_with_grid(grid_tactique, elev_tactique)
-    print(f"[tactique] Élévation réconciliée avec la grille")
 
     _symetrize_markers(grid_tactique)
     _save_grid_hex(cb / "grid_tactique.json", grid_tactique)
@@ -1069,9 +1158,16 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
             "duche": (cb / "elev_duche.json").exists() or (cb / "elev_duche.json.gz").exists(),
             "tactique": (cb / "elev_tactique.json").exists() or (cb / "elev_tactique.json.gz").exists(),
         },
+        "topographic_inheritance": {
+            "enabled": True,
+            "mix_ratio": "85/15",
+            "continent_roi": list(continent_roi),
+            "royaume_roi": list(royaume_roi),
+            "duche_roi": list(duche_roi),
+        },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.11)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.12)")
     job.pct = 97
 
     return {
@@ -1484,7 +1580,6 @@ def voyage(wid, dep, arr, cid=0):
                                      tuple(dep), tuple(arr), rng)
     return {"chemin": chemin, "journal": journal}
 
-# NOUVEAU v2.19.8 : exposition de l'élévation au frontend
 def get_elevation(wid, level, cid=0):
     if level not in ("continent", "royaume", "duche", "tactique"):
         return None
@@ -2358,7 +2453,7 @@ def lister_donjons(wid, cid=0):
     return donjons
 
 # ===========================================================================
-# 21) ÉVÉNEMENTS MJ — OPÉRATIONS À LA DEMANDE (NOUVEAU v2.19)
+# 21) ÉVÉNEMENTS MJ — OPÉRATIONS À LA DEMANDE (v2.19)
 # ===========================================================================
 def declencher_evenement(wid, categorie, region_id=None, intensite=None, cid=0):
     monde = get_monde_dynamique(wid, cid)
