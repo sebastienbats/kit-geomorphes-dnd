@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST D'INTÉGRATION COMPLÈTE — generateur_geomorphes_hex.py v2.9.25
+TEST D'INTÉGRATION COMPLÈTE — generateur_geomorphes_hex.py v2.9.26
 ====================================================================
 
 Vérifie :
-  1. Import du module
-  2. Génération de biomes (make_biome_map_advanced)
-  3. Réconciliation biome ↔ élévation (BIOME_ELEV_RANGE)
-  4. Génération hexagonale (generer_hex)
-  5. Rivières (add_rivers)
-  6. Routes (add_routes)
-  7. Génération tactique complète (generer_tactique_hex)
-  8. Cohérence biome/altitude
-  9. Topologie flat-top odd-q
+  1.  Import du module
+  2.  Génération de biomes (make_biome_map_advanced)
+  3.  Réconciliation biome ↔ élévation (BIOME_ELEV_RANGE)
+  4.  Génération hexagonale (generer_hex)
+  5.  Rivières (add_rivers)
+  6.  Routes (add_routes)
+  7.  Génération tactique complète (generer_tactique_hex)
+  8.  Cohérence biome/altitude
+  9.  Topologie flat-top odd-q
   10. Sérialisation/désérialisation
+  11. Catalogue hexagonal
+  12. Upsample bilinéaire (_upsample_elev)
+  13. Calcul de biomes depuis élévation (compute_biome_from_elev)
+  14. Sélection de ROI (_choose_roi)
+  15. Héritage topographique Niveau 2 (generer_tactique_hex avec parent)
 
 Usage :
   python3 test_generateur_geomorphes_hex.py [--seed 42] [--w 10] [--h 10]
@@ -88,6 +93,10 @@ def test_config(result):
     result.check("BIOME_ELEV_RANGE contient MO", "MO" in GH.BIOME_ELEV_RANGE)
     result.check("BIOME_ELEV_RANGE contient PL", "PL" in GH.BIOME_ELEV_RANGE)
     result.check("BIOME_ELEV_RANGE contient EA", "EA" in GH.BIOME_ELEV_RANGE)
+    # NOUVEAU v2.9.26 : helpers d'héritage
+    result.check("_upsample_elev existe", hasattr(GH, "_upsample_elev"))
+    result.check("compute_biome_from_elev existe", hasattr(GH, "compute_biome_from_elev"))
+    result.check("_choose_roi existe", hasattr(GH, "_choose_roi"))
 
 # ===========================================================================
 # TEST 2 : GÉNÉRATION DE BIOMES
@@ -163,7 +172,6 @@ def test_reconciliation(result, biome_map, elev_map):
     result.check("Toutes les altitudes dans la plage du biome", len(errors) == 0, f"{len(errors)} erreurs: {errors[:3]}")
 
     # Vérifier que la variation est préservée
-    # (les valeurs ne doivent pas être toutes identiques)
     unique_vals = set(round(e, 2) for row in elev_after for e in row)
     result.check("Variation préservée", len(unique_vals) > 5, f"Seulement {len(unique_vals)} valeurs uniques")
 
@@ -418,17 +426,222 @@ def test_catalogue(result):
     print(f"  Familles: {sorted(fams)}")
 
 # ===========================================================================
+# TEST 11 : UPSAMPLE BILINÉAIRE (NOUVEAU v2.9.26)
+# ===========================================================================
+def test_upsample_elev(result):
+    print("\n[TEST 11] _upsample_elev (upsample bilinéaire)")
+
+    # Créer une elev_map source 4x4
+    src = [
+        [0.0, 0.2, 0.4, 0.6],
+        [0.1, 0.3, 0.5, 0.7],
+        [0.2, 0.4, 0.6, 0.8],
+        [0.3, 0.5, 0.7, 1.0],
+    ]
+
+    # Upscaler vers 8x8
+    dst = GH._upsample_elev(src, 8, 8)
+
+    result.check("dst créé", dst is not None)
+    result.check("dst dimensions 8x8", len(dst) == 8 and len(dst[0]) == 8)
+
+    # Vérifier les coins (doivent être préservés)
+    result.check("Coin (0,0) préservé", abs(dst[0][0] - 0.0) < 0.01, f"dst[0][0]={dst[0][0]}")
+    result.check("Coin (0,7) préservé", abs(dst[0][7] - 0.6) < 0.01, f"dst[0][7]={dst[0][7]}")
+    result.check("Coin (7,0) préservé", abs(dst[7][0] - 0.3) < 0.01, f"dst[7][0]={dst[7][0]}")
+    result.check("Coin (7,7) préservé", abs(dst[7][7] - 1.0) < 0.01, f"dst[7][7]={dst[7][7]}")
+
+    # Vérifier que toutes les valeurs sont dans [0, 1]
+    all_in_range = all(0.0 <= dst[y][x] <= 1.0 for y in range(8) for x in range(8))
+    result.check("Toutes les valeurs dans [0, 1]", all_in_range)
+
+    # Vérifier la monotonie (en général, l'upscale préserve les gradients)
+    # Au moins vérifier que le centre est proche de la moyenne
+    center_val = dst[4][4]
+    expected_center = 0.5  # milieu de la grille source
+    result.check("Valeur centrale proche de 0.5", abs(center_val - expected_center) < 0.15, f"center={center_val:.3f}")
+
+    # Test avec dimensions non carrées
+    dst2 = GH._upsample_elev(src, 6, 3)
+    result.check("Upscale non carré 6x3", len(dst2) == 3 and len(dst2[0]) == 6)
+
+    return dst
+
+# ===========================================================================
+# TEST 12 : COMPUTE BIOME FROM ELEV (NOUVEAU v2.9.26)
+# ===========================================================================
+def test_compute_biome_from_elev(result):
+    print("\n[TEST 12] compute_biome_from_elev")
+
+    # Créer une elev_map 5x5 avec des valeurs variées
+    elev_map = [
+        [0.05, 0.10, 0.20, 0.30, 0.40],
+        [0.15, 0.25, 0.35, 0.45, 0.55],
+        [0.30, 0.40, 0.50, 0.60, 0.70],
+        [0.50, 0.60, 0.70, 0.80, 0.90],
+        [0.70, 0.80, 0.85, 0.90, 0.95],
+    ]
+
+    config = GH.HexMapConfig()
+    config.seed = 42
+    config.sea_level = 0.15
+    config.mountain_level = 0.75
+
+    biome_map = GH.compute_biome_from_elev(elev_map, config)
+
+    result.check("biome_map créé", biome_map is not None)
+    result.check("biome_map dimensions 5x5", len(biome_map) == 5 and len(biome_map[0]) == 5)
+
+    # Vérifier que les zones basses sont EA (sea_level = 0.15)
+    result.check("Zone basse (0.05) = EA", biome_map[0][0] == "EA", f"biome={biome_map[0][0]}")
+    result.check("Zone basse (0.10) = EA", biome_map[0][1] == "EA", f"biome={biome_map[0][1]}")
+
+    # Vérifier que les zones hautes sont MO (mountain_level = 0.75)
+    result.check("Zone haute (0.80) = MO", biome_map[3][3] == "MO", f"biome={biome_map[3][3]}")
+    result.check("Zone haute (0.95) = MO", biome_map[4][4] == "MO", f"biome={biome_map[4][4]}")
+
+    # Vérifier que tous les biomes sont valides
+    valid_biomes = set(GH.TERRAINS.keys())
+    all_valid = all(
+        cell in valid_biomes
+        for row in biome_map
+        for cell in row
+        if cell is not None
+    )
+    result.check("Tous les biomes valides", all_valid)
+
+    # Compter les biomes
+    from collections import Counter
+    counts = Counter(cell for row in biome_map for cell in row if cell)
+    print(f"  Distribution biomes: {dict(counts.most_common())}")
+    result.check("Au moins 2 biomes différents", len(counts) >= 2)
+
+    return biome_map
+
+# ===========================================================================
+# TEST 13 : CHOIX DE ROI (NOUVEAU v2.9.26)
+# ===========================================================================
+def test_choose_roi(result):
+    print("\n[TEST 13] _choose_roi")
+
+    # Créer une grille fictive 10x10
+    grid = [[None] * 10 for _ in range(10)]
+    # Remplir avec des tuiles fictives
+    for y in range(10):
+        for x in range(10):
+            grid[y][x] = ({"fam": "PL", "id": "H001"}, 0, (("PL", None),) * 6)
+
+    # Test 1 : Sans realm, doit retourner le centre géographique
+    roi = GH._choose_roi(grid, realm=None)
+    result.check("ROI sans realm = centre (5, 5)", roi == (5, 5), f"roi={roi}")
+
+    # Test 2 : Avec realm et region_id
+    realm = [[0] * 10 for _ in range(10)]
+    # Créer une région centrée en (3, 3)
+    for y in range(2, 5):
+        for x in range(2, 5):
+            realm[y][x] = 1
+    roi = GH._choose_roi(grid, realm=realm, region_id=1)
+    # Le centre de masse de la région 1 est (3, 3)
+    result.check("ROI avec region_id = centre de masse", roi[0] >= 2 and roi[0] <= 4 and roi[1] >= 2 and roi[1] <= 4, f"roi={roi}")
+
+    # Test 3 : Avec realm mais region_id introuvable
+    roi = GH._choose_roi(grid, realm=realm, region_id=99)
+    result.check("ROI avec region_id introuvable = centre", roi == (5, 5), f"roi={roi}")
+
+    return roi
+
+# ===========================================================================
+# TEST 14 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (NOUVEAU v2.9.26)
+# ===========================================================================
+def test_heritage_topographique(result, w=8, h=8, seed=42):
+    print(f"\n[TEST 14] Héritage topographique Niveau 2 (mix 85/15)")
+
+    # 1. Générer un "parent" (continent)
+    print("  Génération du parent (continent)...")
+    config_parent = GH.HexMapConfig()
+    config_parent.seed = seed
+    config_parent.w = w
+    config_parent.h = h
+    biome_map_parent, elev_map_parent, _, _ = GH.make_biome_map_advanced(w, h, config_parent)
+    elev_map_parent = GH._reconcile_elevation_with_biome(biome_map_parent, elev_map_parent)
+
+    result.check("Parent elev_map créé", elev_map_parent is not None)
+    result.check("Parent biome_map créé", biome_map_parent is not None)
+
+    # 2. Générer un "enfant" SANS héritage (pour comparaison)
+    print("  Génération de l'enfant SANS héritage...")
+    grid_sans, elev_sans, biome_sans = GH.generer_tactique_hex(
+        w=w, h=h, seed=seed + 1000,
+        num_rivers=0, num_routes=0, num_features=0,
+        biome_dominant=None
+    )
+
+    # 3. Générer un "enfant" AVEC héritage
+    print("  Génération de l'enfant AVEC héritage (parent_elev)...")
+    parent_roi = (w // 2, h // 2)
+    grid_avec, elev_avec, biome_avec = GH.generer_tactique_hex(
+        w=w, h=h, seed=seed + 1000,
+        num_rivers=0, num_routes=0, num_features=0,
+        biome_dominant=None,
+        parent_elev=elev_map_parent, parent_roi=parent_roi
+    )
+
+    result.check("Enfant avec héritage créé", grid_avec is not None)
+    result.check("Enfant avec héritage elev_map créé", elev_avec is not None)
+
+    # 4. Vérifier que l'élévation avec héritage est différente de sans héritage
+    diff_count = 0
+    for y in range(h):
+        for x in range(w):
+            if abs(elev_avec[y][x] - elev_sans[y][x]) > 0.01:
+                diff_count += 1
+    result.check("Élévations différentes (héritage actif)", diff_count > 0, f"{diff_count}/{w*h} cellules différentes")
+    print(f"  {diff_count}/{w*h} cellules d'élévation modifiées par l'héritage")
+
+    # 5. Vérifier la cohérence biome/altitude pour l'enfant avec héritage
+    errors = []
+    for y in range(h):
+        for x in range(w):
+            cell = grid_avec[y][x]
+            if isinstance(cell, tuple) and len(cell) >= 1:
+                fam = cell[0].get("fam", "PL")
+                e = elev_avec[y][x]
+                if fam in GH.BIOME_ELEV_RANGE:
+                    lo, hi = GH.BIOME_ELEV_RANGE[fam]
+                    if not (lo - 0.01 <= e <= hi + 0.01):
+                        errors.append(f"({x},{y}) {fam}: {e:.3f} hors [{lo}, {hi}]")
+    result.check("Cohérence biome/altitude avec héritage", len(errors) == 0, f"{len(errors)} erreurs")
+
+    # 6. Vérifier que l'héritage préserve la topographie parente (corrélation)
+    # Calculer la corrélation entre elev_map_parent (upsamplée) et elev_avec
+    elev_parent_up = GH._upsample_elev(elev_map_parent, w, h)
+    correlation_sum = 0.0
+    for y in range(h):
+        for x in range(w):
+            diff_with_parent = abs(elev_avec[y][x] - elev_parent_up[y][x])
+            diff_without_parent = abs(elev_sans[y][x] - elev_parent_up[y][x])
+            # L'enfant avec héritage doit être plus proche du parent
+            if diff_with_parent < diff_without_parent:
+                correlation_sum += 1
+    correlation_ratio = correlation_sum / (w * h)
+    result.check("Héritage rapproche du parent (>50%)", correlation_ratio > 0.5, f"ratio={correlation_ratio:.2f}")
+    print(f"  Corrélation avec parent: {correlation_ratio:.2%} des cellules plus proches")
+
+    return grid_avec, elev_avec, biome_avec
+
+# ===========================================================================
 # MAIN
 # ===========================================================================
 def main():
-    parser = argparse.ArgumentParser(description="Test d'intégration generateur_geomorphes_hex.py")
+    parser = argparse.ArgumentParser(description="Test d'intégration generateur_geomorphes_hex.py v2.9.26")
     parser.add_argument("--seed", type=int, default=42, help="Seed de test")
     parser.add_argument("--w", type=int, default=10, help="Largeur de test")
     parser.add_argument("--h", type=int, default=10, help="Hauteur de test")
     args = parser.parse_args()
 
     print("="*70)
-    print("TEST D'INTÉGRATION — generateur_geomorphes_hex.py v2.9.25")
+    print("TEST D'INTÉGRATION — generateur_geomorphes_hex.py v2.9.26")
     print("="*70)
     print(f"Seed: {args.seed}, Dimensions: {args.w}x{args.h}")
 
@@ -445,6 +658,12 @@ def main():
     test_topologie(result)
     test_serialisation(result, grid)
     test_catalogue(result)
+
+    # NOUVEAUX TESTS v2.9.26
+    test_upsample_elev(result)
+    test_compute_biome_from_elev(result)
+    test_choose_roi(result)
+    test_heritage_topographique(result, args.w, args.h, args.seed)
 
     # Résumé
     success = result.summary()
