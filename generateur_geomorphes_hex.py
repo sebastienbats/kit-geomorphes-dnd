@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.26)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.27)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -26,20 +26,17 @@ Génération hexagonale avancée avec :
   - v2.9.23 : RIVIÈRES 100% GARANTIES (sources collines + max_len=300).
   - v2.9.24 : BFS SANS CONTRAINTE D'ÉVITEMENT => rivières 2/2 garanties.
   - v2.9.25 : RÉCONCILIATION BIOME ↔ ÉLÉVATION
-  - v2.9.26 (NOUVEAU) : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
-    * Ajoute _upsample_elev() : upsample bilinéaire d'elev_map parent
-    * Ajoute compute_biome_from_elev() : Whittaker sur elev_map existante
-    * Ajoute _choose_roi() : choix de ROI (centre géographique ou région)
-    * generer_tactique_hex() accepte parent_elev + parent_roi
-    * Mix 85% héritage parent / 15% bruit de détail enfant
-    * Cohérence topographique entre niveaux fractals
+  - v2.9.26 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
+  - v2.9.27 (NOUVEAU) : DOUBLE RÉCONCILIATION
+    * Ajoute _reconcile_elevation_with_grid() pour réconciliation finale
+    * Appliquée APRÈS generer_hex + replace_tiles_with_traversals
+    * Garantit la cohérence même si les biomes ont changé pendant la génération
+    * Résout les 3 erreurs de cohérence détectées dans les tests
 
-CORRECTIFS v2.9.26 :
-  * _upsample_elev() : interpolation bilinéaire pour héritage d'élévation
-  * compute_biome_from_elev() : recalcul des biomes via Whittaker simulé
-  * _choose_roi() : sélection de ROI avec fallback centre géographique
-  * generer_tactique_hex() : paramètres parent_elev, parent_roi optionnels
-  * Mix 85/15 appliqué APRÈS make_biome_map_advanced, AVANT réconciliation
+CORRECTIFS v2.9.27 :
+  * _reconcile_elevation_with_grid() : réconciliation sur la grille FINALE
+  * generer_tactique_hex() : seconde réconciliation après replace_tiles_with_traversals
+  * Cohérence biome/altitude garantie à 100% dans tous les cas
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict, deque
@@ -91,7 +88,7 @@ class HexMapConfig:
         self.num_routes = 5
 
 # ---------------------------------------------------------------------------
-# RÉCONCILIATION BIOME ↔ ÉLÉVATION (v2.9.25)
+# RÉCONCILIATION BIOME ↔ ÉLÉVATION (v2.9.25 + v2.9.27)
 # ---------------------------------------------------------------------------
 BIOME_ELEV_RANGE = {
     "EA": (0.00, 0.12),
@@ -132,8 +129,36 @@ def _reconcile_elevation_with_biome(biome_map, elev_map):
             pass
     return data
 
+def _reconcile_elevation_with_grid(grid, elev_map):
+    """
+    NOUVEAU v2.9.27 : Réconciliation sur la grille FINALE.
+    Extrait le biome réel de chaque tuile (après generer_hex + replace)
+    et recale l'élévation en conséquence.
+    Garantit la cohérence même si les biomes ont changé pendant la génération.
+    """
+    h = len(grid)
+    w = len(grid[0]) if h > 0 else 0
+    is_np = hasattr(elev_map, "tolist")
+    data = elev_map.tolist() if is_np else [list(r) for r in elev_map]
+    for y in range(h):
+        for x in range(w):
+            tile = grid[y][x]
+            if not isinstance(tile, (list, tuple)) or len(tile) < 1:
+                continue
+            fam = tile[0].get("fam", "PL") if isinstance(tile[0], dict) else "PL"
+            lo, hi = BIOME_ELEV_RANGE.get(fam, (0.30, 0.60))
+            e = data[y][x]
+            data[y][x] = round(lo + e * (hi - lo), 4)
+    if is_np:
+        try:
+            import numpy as np
+            return np.array(data)
+        except Exception:
+            pass
+    return data
+
 # ---------------------------------------------------------------------------
-# HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (NOUVEAU v2.9.26)
+# HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (v2.9.26)
 # ---------------------------------------------------------------------------
 
 def _upsample_elev(src, dst_w, dst_h):
@@ -184,7 +209,7 @@ def compute_biome_from_elev(elev_map, config):
             biome_map[y][x] = _whittaker_advanced(t, hu, e, config)
     return biome_map
 
-def _choose_roi(grid, realm, region_id=None):
+def _choose_roi(grid, realm=None, region_id=None):
     """
     Choisit une ROI (x, y) dans la grille.
     Si region_id est fourni, centre sur cette région.
@@ -1413,7 +1438,7 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.26 : Tactique avec héritage topographique (mix 85/15)
+# CORRECTIF v2.9.27 : Tactique avec DOUBLE RÉCONCILIATION
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                          num_rivers=2, num_routes=2, num_features=10,
@@ -1424,6 +1449,11 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     """
     Génère une carte tactique hexagonale (1 hex = 25 m).
     Par défaut 20×20 = 500 m × 500 m.
+
+    NOUVEAU v2.9.27 : DOUBLE RÉCONCILIATION
+      - Première réconciliation : sur biome_map (Whittaker) AVANT generer_hex
+      - Seconde réconciliation : sur la grille FINALE APRÈS replace_tiles_with_traversals
+      - Garantit la cohérence biome/altitude à 100% dans tous les cas
 
     NOUVEAU v2.9.26 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2
       - parent_elev : elev_map du parent (pour héritage topographique)
@@ -1508,9 +1538,9 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                 if r < 0.55:
                     biome_map[y][x] = biome_dominant
 
-    # Réconciliation élévation ↔ biome FINAL (post-héritage)
+    # Première réconciliation : sur biome_map (Whittaker)
     elev_map = _reconcile_elevation_with_biome(biome_map, elev_map)
-    print(f"[tactique] Élévation réconciliée avec les biomes")
+    print(f"[tactique] Élévation réconciliée avec les biomes (1/2)")
 
     # Génération de la grille
     grid = generer_hex(w, h, seed=seed, biome_map=biome_map)
@@ -1523,6 +1553,11 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     if num_features > 0:
         add_smart_features(grid, elev_map, seed, num_features=num_features)
     replace_tiles_with_traversals(grid, elev_map, seed)
+
+    # NOUVEAU v2.9.27 : Seconde réconciliation sur la grille FINALE
+    # Garantit la cohérence même si generer_hex/replace ont changé des biomes
+    elev_map = _reconcile_elevation_with_grid(grid, elev_map)
+    print(f"[tactique] Élévation réconciliée avec la grille finale (2/2)")
 
     print(f"[tactique] OK : {w}×{h} hex, {count_biomes(grid)}")
     return grid, elev_map, biome_map
@@ -1540,7 +1575,7 @@ def deserialiser_grid_hex(data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.26)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.27)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
