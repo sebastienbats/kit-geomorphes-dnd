@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.25)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.26)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -25,20 +25,21 @@ Génération hexagonale avancée avec :
   - v2.9.22 : HÉRITAGE AUTOMATIQUE du biome dominant depuis l'échelle parente.
   - v2.9.23 : RIVIÈRES 100% GARANTIES (sources collines + max_len=300).
   - v2.9.24 : BFS SANS CONTRAINTE D'ÉVITEMENT => rivières 2/2 garanties.
-  - v2.9.25 (NOUVEAU) : RÉCONCILIATION BIOME ↔ ÉLÉVATION dans generer_tactique_hex
-    * Ajoute BIOME_ELEV_RANGE (plages d'altitude par biome)
-    * Ajoute _reconcile_elevation_with_biome() qui recale l'élévation
-      dans la plage correspondant au biome FINAL (post-héritage)
-    * Appelée APRÈS l'application du biome dominant et AVANT generer_hex/add_rivers
-    * Résout l'incohérence : "Plaine à 20% sur un biome MO"
-    * Nécessite la régénération des mondes existants
+  - v2.9.25 : RÉCONCILIATION BIOME ↔ ÉLÉVATION
+  - v2.9.26 (NOUVEAU) : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
+    * Ajoute _upsample_elev() : upsample bilinéaire d'elev_map parent
+    * Ajoute compute_biome_from_elev() : Whittaker sur elev_map existante
+    * Ajoute _choose_roi() : choix de ROI (centre géographique ou région)
+    * generer_tactique_hex() accepte parent_elev + parent_roi
+    * Mix 85% héritage parent / 15% bruit de détail enfant
+    * Cohérence topographique entre niveaux fractals
 
-CORRECTIFS v2.9.25 :
-  * BIOME_ELEV_RANGE : plages d'altitude cohérentes avec altitudeLabel() du frontend
-  * _reconcile_elevation_with_biome() : recale elev_map dans la plage du biome
-  * generer_tactique_hex : appelle _reconcile_elevation_with_biome() après
-    l'application du biome dominant et AVANT generer_hex/add_rivers
-  * Les rivières tactiques coulent maintenant sur une topographie cohérente
+CORRECTIFS v2.9.26 :
+  * _upsample_elev() : interpolation bilinéaire pour héritage d'élévation
+  * compute_biome_from_elev() : recalcul des biomes via Whittaker simulé
+  * _choose_roi() : sélection de ROI avec fallback centre géographique
+  * generer_tactique_hex() : paramètres parent_elev, parent_roi optionnels
+  * Mix 85/15 appliqué APRÈS make_biome_map_advanced, AVANT réconciliation
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict, deque
@@ -90,24 +91,21 @@ class HexMapConfig:
         self.num_routes = 5
 
 # ---------------------------------------------------------------------------
-# RÉCONCILIATION BIOME ↔ ÉLÉVATION (NOUVEAU v2.9.25)
+# RÉCONCILIATION BIOME ↔ ÉLÉVATION (v2.9.25)
 # ---------------------------------------------------------------------------
-# Plages d'altitude normalisées [lo, hi] cohérentes avec chaque biome.
-# Alignées sur altitudeLabel() du frontend :
-#   <0.2 Mer | 0.2-0.4 Plaine | 0.4-0.6 Plateau | 0.6-0.8 Collines | >0.8 Montagne
 BIOME_ELEV_RANGE = {
-    "EA": (0.00, 0.12),  # Mer
-    "MA": (0.10, 0.28),  # Marais (bas)
-    "DE": (0.15, 0.30),  # Désert (bas)
-    "PL": (0.22, 0.42),  # Plaine
-    "VI": (0.22, 0.42),  # Village (sur plaine)
-    "CD": (0.22, 0.42),  # Cité (sur plaine)
-    "FO": (0.32, 0.58),  # Forêt
-    "JU": (0.28, 0.48),  # Jungle
-    "TU": (0.55, 0.82),  # Toundra (haut)
-    "MO": (0.62, 1.00),  # Montagne (seuil Whittaker = 0.62)
-    "DN": (0.50, 0.90),  # Donjon
-    "UD": (0.45, 0.85),  # Underdark
+    "EA": (0.00, 0.12),
+    "MA": (0.10, 0.28),
+    "DE": (0.15, 0.30),
+    "PL": (0.22, 0.42),
+    "VI": (0.22, 0.42),
+    "CD": (0.22, 0.42),
+    "FO": (0.32, 0.58),
+    "JU": (0.28, 0.48),
+    "TU": (0.55, 0.82),
+    "MO": (0.62, 1.00),
+    "DN": (0.50, 0.90),
+    "UD": (0.45, 0.85),
 }
 
 def _reconcile_elevation_with_biome(biome_map, elev_map):
@@ -115,7 +113,6 @@ def _reconcile_elevation_with_biome(biome_map, elev_map):
     Recalcule elev_map pour qu'elle soit cohérente avec biome_map.
     Préserve la variation locale (bruit) mais la recale dans la plage
     d'altitude du biome :  new = lo + elev * (hi - lo)
-    Retourne une nouvelle matrice (list[list[float]]).
     """
     h = len(biome_map)
     w = len(biome_map[0]) if h > 0 else 0
@@ -134,6 +131,76 @@ def _reconcile_elevation_with_biome(biome_map, elev_map):
         except Exception:
             pass
     return data
+
+# ---------------------------------------------------------------------------
+# HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (NOUVEAU v2.9.26)
+# ---------------------------------------------------------------------------
+
+def _upsample_elev(src, dst_w, dst_h):
+    """
+    Upsample bilinéaire d'une elev_map src → taille (dst_w, dst_h).
+    Préserve la topographie parente tout en adaptant à la résolution enfant.
+    """
+    src_h = len(src)
+    src_w = len(src[0])
+    dst = [[0.0] * dst_w for _ in range(dst_h)]
+    for y in range(dst_h):
+        for x in range(dst_w):
+            sx = x * (src_w - 1) / max(1, dst_w - 1)
+            sy = y * (src_h - 1) / max(1, dst_h - 1)
+            x0, y0 = int(sx), int(sy)
+            x1 = min(x0 + 1, src_w - 1)
+            y1 = min(y0 + 1, src_h - 1)
+            fx, fy = sx - x0, sy - y0
+            v00 = src[y0][x0]
+            v10 = src[y0][x1]
+            v01 = src[y1][x0]
+            v11 = src[y1][x1]
+            dst[y][x] = (v00 * (1-fx) * (1-fy) +
+                         v10 * fx * (1-fy) +
+                         v01 * (1-fx) * fy +
+                         v11 * fx * fy)
+    return dst
+
+def compute_biome_from_elev(elev_map, config):
+    """
+    Calcule un biome_map à partir d'une elev_map existante
+    (sans recalculer le bruit d'élévation).
+    Utilise Whittaker avec température/humidité simulées.
+    """
+    h = len(elev_map)
+    w = len(elev_map[0])
+    biome_map = [[None] * w for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            e = elev_map[y][x]
+            if e < config.sea_level:
+                biome_map[y][x] = "EA"
+                continue
+            # Température simulée : gradient latitudinal (plus chaud au centre)
+            t = 0.5 + 0.3 * math.sin(math.pi * y / max(1, h-1))
+            # Humidité simulée : plus humide près de l'eau (altitude basse)
+            hu = 0.5 + 0.2 * (1 - abs(e - 0.5) * 2)
+            biome_map[y][x] = _whittaker_advanced(t, hu, e, config)
+    return biome_map
+
+def _choose_roi(grid, realm, region_id=None):
+    """
+    Choisit une ROI (x, y) dans la grille.
+    Si region_id est fourni, centre sur cette région.
+    Sinon, centre géographique.
+    """
+    h = len(grid)
+    w = len(grid[0])
+    if region_id is not None and realm is not None:
+        sx, sy, n = 0, 0, 0
+        for y in range(h):
+            for x in range(w):
+                if realm[y][x] == region_id:
+                    sx += x; sy += y; n += 1
+        if n > 0:
+            return sx // n, sy // n
+    return w // 2, h // 2
 
 # ---------------------------------------------------------------------------
 # Système hexagonal complet
@@ -942,7 +1009,7 @@ def _find_nearest_water(grid, start, w, h):
                 continue
             prev[(nx, ny)] = (x, y)
             q.append((nx, ny))
-    return None  # impossible (grille connexe)
+    return None
 
 # ---------------------------------------------------------------------------
 # CORRECTIF v2.9.23/24 : add_rivers avec sources collines + BFS sans avoid
@@ -951,9 +1018,7 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62, max_len=
     h = len(grid); w = len(grid[0])
     rng = random.Random(seed + 1000)
 
-    # Sources primaires : montagnes
     mo_sources = []
-    # Sources secondaires : collines (biomes terrestres avec elev > 0.60)
     hill_sources = []
     hill_biomes = {"FO", "PL", "MA", "DE", "JU", "TU"}
 
@@ -966,7 +1031,6 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62, max_len=
             elif elev > 0.60 and fam in hill_biomes:
                 hill_sources.append((x, y, elev))
 
-    # CORRECTIF v2.9.23 : fallback sur collines si pas assez de MO
     if len(mo_sources) >= num_rivers * 2:
         sources = mo_sources
         print(f"[rivers] {len(sources)} sources montagne trouvées")
@@ -1026,7 +1090,6 @@ def add_rivers(grid, elev_map, seed, num_rivers=5, mountain_level=0.62, max_len=
                 reached_sea = True; break
             cx, cy = nx, ny
 
-        # CORRECTIF v2.9.24 : Prolongement BFS SANS contrainte d'évitement
         if not reached_sea:
             water_path = _find_nearest_water(grid, (cx, cy), w, h)
             if water_path and len(water_path) > 1:
@@ -1350,16 +1413,23 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.25 : Tactique — réconciliation biome ↔ élévation
+# CORRECTIF v2.9.26 : Tactique avec héritage topographique (mix 85/15)
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                          num_rivers=2, num_routes=2, num_features=10,
                          mountain_level=0.75, biome_dominant='auto',
                          temp_range=(0.30, 0.60), river_max_len=300,
-                         grid_parent=None):
+                         grid_parent=None,
+                         parent_elev=None, parent_roi=None):
     """
     Génère une carte tactique hexagonale (1 hex = 25 m).
     Par défaut 20×20 = 500 m × 500 m.
+
+    NOUVEAU v2.9.26 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2
+      - parent_elev : elev_map du parent (pour héritage topographique)
+      - parent_roi : (x, y) de la ROI dans le parent
+      - Mix 85/15 : 85% héritage parent + 15% bruit détail
+      - Cohérence topographique entre niveaux fractals
 
     CORRECTIF v2.9.25 :
       - Réconciliation biome ↔ élévation APRÈS l'application du biome dominant
@@ -1397,6 +1467,21 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
 
     biome_map, elev_map, _, _ = make_biome_map_advanced(w, h, config)
 
+    # NOUVEAU v2.9.26 : Héritage topographique si parent_elev fourni
+    if parent_elev is not None and parent_roi is not None:
+        print(f"[tactique] Héritage topographique depuis parent (ROI={parent_roi})")
+        # Upscale de l'élévation parent
+        elev_base = _upsample_elev(parent_elev, w, h)
+        # Mix 85/15 : 85% héritage parent + 15% bruit détail
+        elev_map = [
+            [0.85 * elev_base[y][x] + 0.15 * elev_map[y][x]
+             for x in range(w)]
+            for y in range(h)
+        ]
+        # Recalcul du biome_map sur l'élévation héritée
+        biome_map = compute_biome_from_elev(elev_map, config)
+        print(f"[tactique] Élévation mixée 85/15 (parent/détail)")
+
     # Héritage automatique du biome dominant
     if biome_dominant == 'auto':
         if grid_parent is not None:
@@ -1423,11 +1508,11 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                 if r < 0.55:
                     biome_map[y][x] = biome_dominant
 
-    # ✅ NOUVEAU v2.9.25 : réconciliation élévation ↔ biome FINAL (post-héritage)
+    # Réconciliation élévation ↔ biome FINAL (post-héritage)
     elev_map = _reconcile_elevation_with_biome(biome_map, elev_map)
     print(f"[tactique] Élévation réconciliée avec les biomes")
 
-    # 400 cases => MRV normal (seuil fast = 1000)
+    # Génération de la grille
     grid = generer_hex(w, h, seed=seed, biome_map=biome_map)
 
     if num_rivers > 0:
@@ -1455,7 +1540,7 @@ def deserialiser_grid_hex(data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.25)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.26)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
