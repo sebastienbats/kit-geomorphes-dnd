@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.27)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.28)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -27,16 +27,22 @@ Génération hexagonale avancée avec :
   - v2.9.24 : BFS SANS CONTRAINTE D'ÉVITEMENT => rivières 2/2 garanties.
   - v2.9.25 : RÉCONCILIATION BIOME ↔ ÉLÉVATION
   - v2.9.26 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
-  - v2.9.27 (NOUVEAU) : DOUBLE RÉCONCILIATION
-    * Ajoute _reconcile_elevation_with_grid() pour réconciliation finale
-    * Appliquée APRÈS generer_hex + replace_tiles_with_traversals
-    * Garantit la cohérence même si les biomes ont changé pendant la génération
-    * Résout les 3 erreurs de cohérence détectées dans les tests
+  - v2.9.27 : DOUBLE RÉCONCILIATION
+  - v2.9.28 (NOUVEAU) : OCÉAN CÔTIER (Option C) + LISERÉ FRACTAL
+    * Ajoute ocean_border_strength et coastal_fringe_strength dans HexMapConfig
+    * Ajoute _border_distance() et _coastal_falloff() (Option C avec bruit)
+    * Appliqué dans make_biome_map_advanced() AVANT _normalize_grid
+    * Continent : ocean_border_strength = 0.45 (côtes naturelles découpées)
+    * Enfants : coastal_fringe_strength = 0.15 (liseré léger sur les bords)
+    * Rivières trouvent naturellement l'océan grâce à la topographie
 
-CORRECTIFS v2.9.27 :
-  * _reconcile_elevation_with_grid() : réconciliation sur la grille FINALE
-  * generer_tactique_hex() : seconde réconciliation après replace_tiles_with_traversals
-  * Cohérence biome/altitude garantie à 100% dans tous les cas
+CORRECTIFS v2.9.28 :
+  * ocean_border_strength : force de l'océan autour du continent (0.0-1.0)
+  * coastal_fringe_strength : liseré côtier pour les niveaux enfants (0.0-0.3)
+  * _coastal_falloff() : falloff avec bruit de distance pour côtes irrégulières
+  * make_biome_map_advanced() : applique le falloff sur raw_elev avant normalisation
+  * generer_tactique_hex() : accepte coastal_fringe_strength via config
+  * CLI : --ocean-border-strength et --coastal-fringe-strength
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict, deque
@@ -86,6 +92,10 @@ class HexMapConfig:
         self.h = 14
         self.num_features = 40
         self.num_routes = 5
+        # NOUVEAU v2.9.28 : Océan côtier
+        self.ocean_border_strength = 0.0      # Continent : 0.45, Enfants : 0.0
+        self.coastal_fringe_strength = 0.0    # Enfants : 0.15, Tactique : 0.12
+        self.coastal_noise_seed_offset = 999  # Seed du bruit côtier
 
 # ---------------------------------------------------------------------------
 # RÉCONCILIATION BIOME ↔ ÉLÉVATION (v2.9.25 + v2.9.27)
@@ -226,6 +236,36 @@ def _choose_roi(grid, realm=None, region_id=None):
         if n > 0:
             return sx // n, sy // n
     return w // 2, h // 2
+
+# ---------------------------------------------------------------------------
+# OCÉAN CÔTIER (NOUVEAU v2.9.28)
+# ---------------------------------------------------------------------------
+
+def _border_distance(x, y, w, h):
+    """
+    Distance normalisée [0,1] au bord le plus proche.
+    0 = sur le bord, 1 = au centre.
+    """
+    max_dist = min(w, h) / 2.0
+    dist = min(x, y, w - 1 - x, h - 1 - y)
+    return dist / max_dist if max_dist > 0 else 0.0
+
+def _coastal_falloff(x, y, w, h, strength, seed, scale=3.0):
+    """
+    Option C : falloff côtier avec bruit de distance.
+    Retourne un facteur [0,1] à soustraire de l'élévation.
+    - strength=0 → pas d'effet
+    - strength=0.4 → côtes naturelles découpées
+    - strength=0.6 → île bien délimitée
+    """
+    if strength <= 0:
+        return 0.0
+    dist_norm = _border_distance(x, y, w, h)
+    # Bruit côtier : variations de ±20% de la distance effective
+    noise = fbm(x, y, seed, scale=scale, octaves=2) * 0.20
+    effective_dist = max(0.0, dist_norm + noise)
+    falloff = max(0.0, 1.0 - effective_dist / max(0.01, strength))
+    return falloff * 0.60  # abaisse jusqu'à -0.6 près des bords
 
 # ---------------------------------------------------------------------------
 # Système hexagonal complet
@@ -383,6 +423,23 @@ def make_biome_map_advanced(w, h, config):
                 x, y, config.seed + 202, scale=config.temp_scale, octaves=config.temp_octaves)
             raw_hum[y][x] = fbm(x, y, config.seed + 303,
                                 scale=config.humid_scale, octaves=config.humid_octaves)
+
+    # NOUVEAU v2.9.28 : Océan côtier (Option C) + Liseré fractal
+    # Appliqué AVANT _normalize_grid pour que le falloff soit pris en compte
+    # dans la normalisation (les bords deviennent naturellement < sea_level)
+    ocean_strength = getattr(config, 'ocean_border_strength', 0.0)
+    coastal_fringe = getattr(config, 'coastal_fringe_strength', 0.0)
+    noise_seed = config.seed + getattr(config, 'coastal_noise_seed_offset', 999)
+
+    # Priorité : ocean_border_strength > coastal_fringe_strength
+    effective_strength = max(ocean_strength, coastal_fringe)
+
+    if effective_strength > 0:
+        print(f"[biome] Application falloff côtier (strength={effective_strength:.2f})")
+        for y in range(h):
+            for x in range(w):
+                falloff = _coastal_falloff(x, y, w, h, effective_strength, noise_seed)
+                raw_elev[y][x] -= falloff
 
     elev_map = _normalize_grid(raw_elev)
     temp_map = _normalize_grid(raw_temp)
@@ -1438,17 +1495,22 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.27 : Tactique avec DOUBLE RÉCONCILIATION
+# CORRECTIF v2.9.28 : Tactique avec océan côtier + liseré fractal + double réconciliation
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                          num_rivers=2, num_routes=2, num_features=10,
                          mountain_level=0.75, biome_dominant='auto',
                          temp_range=(0.30, 0.60), river_max_len=300,
                          grid_parent=None,
-                         parent_elev=None, parent_roi=None):
+                         parent_elev=None, parent_roi=None,
+                         coastal_fringe_strength=0.12):
     """
     Génère une carte tactique hexagonale (1 hex = 25 m).
     Par défaut 20×20 = 500 m × 500 m.
+
+    NOUVEAU v2.9.28 : OCÉAN CÔTIER + LISERÉ FRACTAL
+      - coastal_fringe_strength : liseré côtier pour le tactique (défaut 0.12)
+      - Appliqué via config.coastal_fringe_strength dans make_biome_map_advanced
 
     NOUVEAU v2.9.27 : DOUBLE RÉCONCILIATION
       - Première réconciliation : sur biome_map (Whittaker) AVANT generer_hex
@@ -1484,7 +1546,8 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     """
     print(f"[tactique] Génération {w}×{h} hex (seed={seed}, "
           f"sea={sea_level}, scale={scale}, mountain={mountain_level}, "
-          f"temp_range={temp_range}, biome_dominant={biome_dominant})")
+          f"temp_range={temp_range}, biome_dominant={biome_dominant}, "
+          f"coastal_fringe={coastal_fringe_strength})")
 
     config = HexMapConfig()
     config.seed = seed
@@ -1494,6 +1557,7 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     config.continental_scale = scale
     config.mountain_level = mountain_level
     config.temp_range = temp_range
+    config.coastal_fringe_strength = coastal_fringe_strength  # NOUVEAU v2.9.28
 
     biome_map, elev_map, _, _ = make_biome_map_advanced(w, h, config)
 
@@ -1555,7 +1619,6 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     replace_tiles_with_traversals(grid, elev_map, seed)
 
     # NOUVEAU v2.9.27 : Seconde réconciliation sur la grille FINALE
-    # Garantit la cohérence même si generer_hex/replace ont changé des biomes
     elev_map = _reconcile_elevation_with_grid(grid, elev_map)
     print(f"[tactique] Élévation réconciliée avec la grille finale (2/2)")
 
@@ -1575,7 +1638,7 @@ def deserialiser_grid_hex(data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.27)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.28)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
@@ -1610,6 +1673,10 @@ if __name__ == "__main__":
     ap.add_argument("--no-lakes", action="store_true")
     ap.add_argument("--num-features", type=int, default=40)
     ap.add_argument("--num-routes", type=int, default=5)
+    ap.add_argument("--ocean-border-strength", type=float, default=0.0,
+                    help="Force de l'océan autour du continent (0.0-1.0, défaut 0.0)")
+    ap.add_argument("--coastal-fringe-strength", type=float, default=0.0,
+                    help="Liseré côtier pour niveaux enfants (0.0-0.3, défaut 0.0)")
     a = ap.parse_args()
 
     if Image is None:
@@ -1633,11 +1700,15 @@ if __name__ == "__main__":
     config.lake_min_coast_dist = a.lake_min_coast_dist
     config.use_images = a.use_images; config.tile_dir = a.tile_dir
     config.num_features = a.num_features; config.num_routes = a.num_routes
+    config.ocean_border_strength = a.ocean_border_strength
+    config.coastal_fringe_strength = a.coastal_fringe_strength
 
     print(f"[config] sea_level={config.sea_level}, mountain_level={config.mountain_level}")
     print(f"[config] temp_scale={config.temp_scale}, humid_scale={config.humid_scale}")
     print(f"[config] hot_temp={config.hot_temp}, cold_temp={config.cold_temp}")
     print(f"[config] temp_range={config.temp_range}")
+    print(f"[config] ocean_border_strength={config.ocean_border_strength}")
+    print(f"[config] coastal_fringe_strength={config.coastal_fringe_strength}")
 
     biome_map, elev_map, temp_map, humid_map = make_biome_map_advanced(config.w, config.h, config)
     grid = generer_hex(config.w, config.h, seed=config.seed, biome_map=biome_map,
