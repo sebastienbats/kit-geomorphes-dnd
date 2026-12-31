@@ -22,20 +22,15 @@ export interface HydroOverlayProps {
 // ===========================================================================
 // MARQUEURS (codes du backend)
 // ===========================================================================
-// v = rivière/chenal (traversée "v")
-// r = route (traversée "r")
-// c = chemin/piste (traversée "c")
-// k = couloir de donjon (traversée "k")
-// ===========================================================================
 const RIVER_MARKERS = new Set(['v']);
 const ROUTE_MARKERS = new Set(['r', 'c', 'k']);
 
 // ===========================================================================
-// TABLE DE VOISINS FLAT-TOP ODD-Q (identique à hex_utils.py EDGE_OFFSETS)
+// TABLE DE VOISINS FLAT-TOP ODD-Q
 // ===========================================================================
 const EDGE_OFFSETS: Record<0 | 1, [number, number][]> = {
-  0: [[0, -1], [1, -1], [1, 0], [0, 1], [-1, 0], [-1, -1]],  // colonnes paires
-  1: [[0, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]],    // colonnes impaires
+  0: [[0, -1], [1, -1], [1, 0], [0, 1], [-1, 0], [-1, -1]],
+  1: [[0, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]],
 };
 
 function neighborBackend(x: number, y: number, edgeIdx: number): [number, number] {
@@ -50,11 +45,31 @@ function neighborBackend(x: number, y: number, edgeIdx: number): [number, number
 type Pt = { x: number; y: number };
 const key = (x: number, y: number) => `${x},${y}`;
 
+/** Sommets d'un hexagone flat-top (angle = i * 60°) */
+function hexVerts(cx: number, cy: number, size: number): Pt[] {
+  return Array.from({ length: 6 }, (_, i) => {
+    const a = (Math.PI / 3) * i;
+    return { x: cx + size * Math.cos(a), y: cy + size * Math.sin(a) };
+  });
+}
+
+/** Arête i → indices des 2 sommets partagés : [(i+4)%6, (i+5)%6] */
+function edgeToVerts(edgeIdx: number): [number, number] {
+  return [(edgeIdx + 4) % 6, (edgeIdx + 5) % 6];
+}
+
+/** Milieu de l'arête edgeIdx de l'hexagone centré en `center` */
+function midpointOfEdge(center: Pt, edgeIdx: number, size: number): Pt {
+  const verts = hexVerts(center.x, center.y, size);
+  const [v1, v2] = edgeToVerts(edgeIdx);
+  return {
+    x: (verts[v1].x + verts[v2].x) / 2,
+    y: (verts[v1].y + verts[v2].y) / 2,
+  };
+}
+
 /**
  * Calcule la largeur d'un segment de rivière selon l'altitude moyenne.
- * Altitude haute (montagne, ~1.0) → trait fin (~1.5px)
- * Altitude basse (plaine/eau, ~0.0) → trait large (~4px)
- * Formule : width = 1.5 + (1 - avgElev) * 2.5
  */
 function riverWidth(
   elevation: number[][] | null | undefined,
@@ -63,25 +78,15 @@ function riverWidth(
   baseSize: number
 ): number {
   if (!elevation) return Math.max(1.6, baseSize * 0.09);
-
   const e1 = elevation[y1]?.[x1] ?? 0.5;
   const e2 = elevation[y2]?.[x2] ?? 0.5;
   const avgElev = (e1 + e2) / 2;
-
-  // Plus l'altitude est basse, plus la rivière est large
   const width = 1.5 + (1 - avgElev) * 2.5;
   return Math.min(4.5, Math.max(1.2, width));
 }
 
 /**
  * Calcule la durée d'animation selon l'altitude.
- * En montagne (altitude élevée, pente forte) → eau rapide → durée courte
- * En plaine (altitude basse, pente douce) → eau lente → durée longue
- *
- * Formule : duration = 1.6 - elevation * 1.2
- *   - elevation=1.0 → 0.4s (très rapide, torrent de montagne)
- *   - elevation=0.5 → 1.0s (modéré, rivière de plaine)
- *   - elevation=0.0 → 1.6s (lent, fleuve côtier)
  */
 function riverFlowDuration(
   elevation: number[][] | null | undefined,
@@ -92,16 +97,14 @@ function riverFlowDuration(
   const e1 = elevation[y1]?.[x1] ?? 0.5;
   const e2 = elevation[y2]?.[x2] ?? 0.5;
   const avgElev = (e1 + e2) / 2;
-  // Durée entre 0.4s (rapide, montagne) et 1.6s (lent, plaine)
   return 1.6 - avgElev * 1.2;
 }
 
-/** Catmull-Rom → path SVG (courbe fluide passant par tous les points) */
+/** Catmull-Rom → path SVG */
 function catmullRom(pts: Pt[]): string {
   if (pts.length === 0) return '';
   if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
-  if (pts.length === 2)
-    return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`;
+  if (pts.length === 2) return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`;
   let d = `M ${pts[0].x} ${pts[0].y}`;
   for (let i = 0; i < pts.length - 1; i++) {
     const p0 = pts[i - 1] || pts[i];
@@ -120,7 +123,14 @@ function catmullRom(pts: Pt[]): string {
 // ===========================================================================
 // EXTRACTION DES SEGMENTS MARQUÉS
 // ===========================================================================
-type Segment = { a: Pt; b: Pt; x1: number; y1: number; x2: number; y2: number };
+type Segment = {
+  a: Pt; b: Pt;
+  x1: number; y1: number;
+  x2: number; y2: number;
+  edgeIdx: number;  // Indice de l'arête partagée (0-5)
+  fam1: string;     // Biome de la tuile source
+  fam2: string;     // Biome de la tuile destination
+};
 
 function collectSegments(
   grid: HexGrid,
@@ -143,15 +153,24 @@ function collectSegments(
         const [nx, ny] = neighborBackend(x, y, e);
         if (nx < 0 || ny < 0 || nx >= grid.width || ny >= grid.height) continue;
         const canonical = x < nx || (x === nx && y < ny)
-          ? `${x},${y}|${nx},${ny}`
-          : `${nx},${ny}|${x},${y}`;
+          ? `${x},${y}|${nx},${ny}` : `${nx},${ny}|${x},${y}`;
         if (seen.has(canonical)) continue;
         seen.add(canonical);
+
+        // Récupérer le biome de la tuile destination
+        const destTile = grid.tiles[ny]?.[nx];
+        const fam2 = (destTile && typeof destTile === 'object' && 'fam' in destTile)
+          ? String((destTile as any).fam ?? '')
+          : '';
+
         segs.push({
           a: hexToPixel(x, y),
           b: hexToPixel(nx, ny),
           x1: x, y1: y,
           x2: nx, y2: ny,
+          edgeIdx: e,
+          fam1: t.fam ?? '',
+          fam2,
         });
       }
     }
@@ -160,16 +179,12 @@ function collectSegments(
 }
 
 // ===========================================================================
-// GRAPHE D'ADJACENCE (tuile → voisines)
+// GRAPHE D'ADJACENCE (pour les routes)
 // ===========================================================================
 function buildGraph(segs: Segment[]) {
   const adj = new Map<string, string[]>();
   const pos = new Map<string, Pt>();
-  const add = (p: Pt) => {
-    const k = key(p.x, p.y);
-    if (!pos.has(k)) pos.set(k, p);
-    return k;
-  };
+  const add = (p: Pt) => { const k = key(p.x, p.y); if (!pos.has(k)) pos.set(k, p); return k; };
   for (const s of segs) {
     const ka = add(s.a), kb = add(s.b);
     if (!adj.has(ka)) adj.set(ka, []);
@@ -180,34 +195,24 @@ function buildGraph(segs: Segment[]) {
   return { adj, pos };
 }
 
-// ===========================================================================
-// EXTRACTION DES CHEMINS (composantes où tous les nœuds ont degré ≤ 2)
-// ===========================================================================
 function extractPaths(adj: Map<string, string[]>, pos: Map<string, Pt>): Pt[][] {
   const visited = new Set<string>();
   const paths: Pt[][] = [];
   for (const start of adj.keys()) {
     if (visited.has(start)) continue;
-    const comp: string[] = [];
-    const stack = [start];
+    const comp: string[] = []; const stack = [start];
     while (stack.length) {
-      const n = stack.pop()!;
-      if (visited.has(n)) continue;
-      visited.add(n);
-      comp.push(n);
+      const n = stack.pop()!; if (visited.has(n)) continue;
+      visited.add(n); comp.push(n);
       for (const nb of adj.get(n)!) if (!visited.has(nb)) stack.push(nb);
     }
-    const simple = comp.every((n) => (adj.get(n)?.length ?? 0) <= 2);
-    if (!simple) continue;
+    if (!comp.every((n) => (adj.get(n)?.length ?? 0) <= 2)) continue;
     const head = comp.find((n) => (adj.get(n)?.length ?? 0) <= 1) ?? comp[0];
-    const ordered: Pt[] = [];
-    const localSeen = new Set<string>();
+    const ordered: Pt[] = []; const local = new Set<string>();
     let cur: string | undefined = head;
-    while (cur && !localSeen.has(cur)) {
-      localSeen.add(cur);
-      ordered.push(pos.get(cur)!);
-      const next = adj.get(cur)?.find((n) => !localSeen.has(n));
-      cur = next;
+    while (cur && !local.has(cur)) {
+      local.add(cur); ordered.push(pos.get(cur)!);
+      cur = adj.get(cur)?.find((n) => !local.has(n));
     }
     if (ordered.length >= 2) paths.push(ordered);
   }
@@ -216,10 +221,6 @@ function extractPaths(adj: Map<string, string[]>, pos: Map<string, Pt>): Pt[][] 
 
 // ===========================================================================
 // KEYFRAMES CSS POUR L'ANIMATION DE FLUX
-// ===========================================================================
-// Le motif dasharray "8,4" a une longueur totale de 12px.
-// En décalant de -12px, on fait "tourner" le motif sur lui-même,
-// créant l'illusion que l'eau coule le long du segment.
 // ===========================================================================
 const FLOW_KEYFRAMES = `
 @keyframes riverFlow {
@@ -238,11 +239,8 @@ export function HydroOverlay({
   animateRivers = true,
 }: HydroOverlayProps) {
   // --- RIVIÈRES ---
-  // Chaque segment est dessiné individuellement avec :
-  //   - Largeur variable selon altitude (tapering)
-  //   - Motif dasharray "8,4" (8px plein, 4px vide = pattern de 12px)
-  //   - Animation CSS qui décale le motif de -12px en boucle
-  //   - Durée variable selon altitude (rapide en montagne, lent en plaine)
+  // Règle : si la tuile destination est EA (eau), le segment s'arrête au
+  // milieu de l'arête partagée (pas au centre de la tuile d'eau).
   const river = useMemo(() => {
     if (!showRivers || !grid?.tiles?.length) return null;
     const segs = collectSegments(grid, hexToPixel, RIVER_MARKERS);
@@ -254,17 +252,22 @@ export function HydroOverlay({
           const w = riverWidth(elevation, s.x1, s.y1, s.x2, s.y2, hexSize);
           const duration = riverFlowDuration(elevation, s.x1, s.y1, s.x2, s.y2);
 
+          // Point d'arrivée : milieu de l'arête si destination = EA, sinon centre
+          const endsOnWater = s.fam2 === 'EA';
+          const endPt = endsOnWater
+            ? midpointOfEdge(s.a, s.edgeIdx, hexSize)
+            : s.b;
+
           return (
             <line
               key={`rv-${i}`}
-              x1={s.a.x} y1={s.a.y} x2={s.b.x} y2={s.b.y}
+              x1={s.a.x} y1={s.a.y}
+              x2={endPt.x} y2={endPt.y}
               stroke="#38bdf8"
               strokeWidth={w}
               strokeLinecap="round"
               opacity={0.92}
-              // Motif dasharray : 8px plein, 4px vide = pattern de 12px
               strokeDasharray="8,4"
-              // Animation de flux (si activée)
               style={animateRivers ? {
                 animation: `riverFlow ${duration.toFixed(2)}s linear infinite`,
               } : undefined}
@@ -276,12 +279,17 @@ export function HydroOverlay({
   }, [grid, hexToPixel, hexSize, showRivers, elevation, animateRivers]);
 
   // --- ROUTES ---
-  // Les routes ont une largeur uniforme, on peut donc utiliser Catmull-Rom
-  // pour des chemins fluides. Pas d'animation.
+  // Règle : masquer tout segment touchant un biome EA (eau).
+  // Les routes ne traversent pas la mer.
   const route = useMemo(() => {
     if (!showRoutes || !grid?.tiles?.length) return null;
-    const segs = collectSegments(grid, hexToPixel, ROUTE_MARKERS);
+    const allSegs = collectSegments(grid, hexToPixel, ROUTE_MARKERS);
+    if (!allSegs.length) return null;
+
+    // Filtrer : garder uniquement les segments entre tuiles terrestres
+    const segs = allSegs.filter(s => s.fam1 !== 'EA' && s.fam2 !== 'EA');
     if (!segs.length) return null;
+
     const { adj, pos } = buildGraph(segs);
     const paths = extractPaths(adj, pos);
     const covered = new Set<string>();
@@ -289,6 +297,7 @@ export function HydroOverlay({
     const leftovers = segs.filter(
       (s) => !covered.has(key(s.a.x, s.a.y)) || !covered.has(key(s.b.x, s.b.y))
     );
+
     return (
       <g className="routes">
         {paths.map((p, i) => (
@@ -313,7 +322,6 @@ export function HydroOverlay({
 
   return (
     <>
-      {/* Injection des keyframes CSS (une seule fois dans le DOM) */}
       <style>{FLOW_KEYFRAMES}</style>
       <g className="hex-overlay" pointerEvents="none">{river}{route}</g>
     </>
