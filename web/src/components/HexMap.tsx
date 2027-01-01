@@ -7,6 +7,7 @@ import { getPolitique, getRegionsEnGuerre, getFichesHeraldique, getContinentData
 import TileTooltip from './TileTooltip';
 import { HexOverlay } from './HexOverlay';
 import { HydroOverlay } from './HydroOverlay';
+import RegionLabels from './RegionLabels';
 
 // ===========================================================================
 // CONSTANTES : COULEURS ET ICÔNES PAR BIOME
@@ -473,17 +474,31 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* OVERLAY : FRONTIÈRES + GUERRES + ÉTIQUETTES */}
+          {/* OVERLAY : FRONTIÈRES + GUERRES (sans labels) */}
           {/* ---------------------------------------------------------------- */}
-          {(showBorders || showWars || showLabels) && realm && (
+          {(showBorders || showWars) && realm && (
             <HexOverlay
               grid={grid}
               realm={showBorders ? realm : undefined}
               zonesGuerre={showWars ? zonesGuerre : undefined}
               hexToPixel={hexToPixel}
               hexSize={size}
-              showRegionNames={showLabels}
+              showRegionNames={false}  /* ← Désactivé : labels gérés par RegionLabels */
               regionNames={regionNames}
+            />
+          )}
+
+          {/* ---------------------------------------------------------------- */}
+          {/* OVERLAY : LABELS CENTRÉS SUR LES RÉGIONS (NOUVEAU) */}
+          {/* ---------------------------------------------------------------- */}
+          {showLabels && realm && (
+            <RegionLabels
+              realm={realm}
+              regionNames={regionNames}
+              hexToPixel={hexToPixel}
+              hexSize={size}
+              gridWidth={grid.width}
+              gridHeight={grid.height}
             />
           )}
 
