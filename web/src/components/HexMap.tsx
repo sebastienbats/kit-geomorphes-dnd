@@ -8,7 +8,7 @@ import TileTooltip from './TileTooltip';
 import { HexOverlay } from './HexOverlay';
 import { HydroOverlay } from './HydroOverlay';
 import RegionLabels from './RegionLabels';
-import WarZoneOverlay from './WarZoneOverlay';
+import WarZoneOverlay, { type WarLink } from './WarZoneOverlay';
 import { useRegionCenters } from '@/hooks/useRegionCenters';
 
 // ===========================================================================
@@ -149,6 +149,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [zonesGuerre, setZonesGuerre] = useState<[number, number, string, string][] | null>(null);
   const [regionNames, setRegionNames] = useState<Record<number, string>>({});
   const [elevation, setElevation] = useState<number[][] | null>(null);
+  const [mondeDyn, setMondeDyn] = useState<any | null>(null);  // ← NOUVEAU v2.19.18
   const [showBorders, setShowBorders] = useState(true);
   const [showWars, setShowWars] = useState(true);
   const [showLabels, setShowLabels] = useState(false);
@@ -203,6 +204,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
     setZonesGuerre(null);
     setRegionNames({});
     setElevation(null);
+    setMondeDyn(null);
     setLoadingOverlays(true);
 
     Promise.all([
@@ -224,15 +226,18 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
         setRealm(null);
       }
 
-      // 2. Zones de guerre
+      // 2. Zones de guerre (fallback si monde_dynamique indisponible)
       if (Array.isArray(guerres)) {
         setZonesGuerre(guerres);
       }
 
       // 3. Noms des régions
       const names: Record<number, string> = {};
-      if (dynamique && Array.isArray(dynamique.regions)) {
-        dynamique.regions.forEach((r: any) => {
+      if (dynamique && (Array.isArray(dynamique.regions) || typeof dynamique.regions === 'object')) {
+        const regs = Array.isArray(dynamique.regions)
+          ? dynamique.regions
+          : Object.values(dynamique.regions);
+        (regs as any[]).forEach((r: any) => {
           if (r && r.id != null && r.nom) {
             names[r.id] = r.nom;
           }
@@ -246,7 +251,10 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       }
       setRegionNames(names);
 
-      // 4. Élévation
+      // 4. NOUVEAU v2.19.18 : conserver le monde dynamique brut (batailles + en_guerre)
+      setMondeDyn(dynamique ?? null);
+
+      // 5. Élévation
       if (elev && Array.isArray(elev.elev)) {
         setElevation(elev.elev);
       } else {
@@ -256,6 +264,68 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       setLoadingOverlays(false);
     });
   }, [worldId, continentId, level, grid.height, grid.width]);
+
+  // ===========================================================================
+  // NOUVEAU v2.19.18 : Liens de guerre fusionnés
+  // (guerres actives via en_guerre + batailles récentes via dyn.batailles)
+  // ===========================================================================
+  const warLinks = useMemo<WarLink[]>(() => {
+    const links: WarLink[] = [];
+    const seen = new Set<string>();
+    const addLink = (a: number, b: number, active: boolean) => {
+      if (a === b) return;
+      const key = [a, b].sort((x, y) => x - y).join('|');
+      if (seen.has(key)) return;
+      seen.add(key);
+      const ra = regionsById[a];
+      const rb = regionsById[b];
+      if (!ra?.capital || !rb?.capital) return;
+      links.push({
+        x1: ra.capital[0], y1: ra.capital[1], nom1: ra.nom ?? `Région ${a}`,
+        x2: rb.capital[0], y2: rb.capital[1], nom2: rb.nom ?? `Région ${b}`,
+        active,
+      });
+    };
+
+    if (!mondeDyn?.regions) {
+      // Fallback : ancien format zonesGuerre (résolution par noms)
+      if (Array.isArray(zonesGuerre)) {
+        for (const [x1, y1, nom1, nom2] of zonesGuerre) {
+          const key = [nom1, nom2].sort().join('|');
+          if (seen.has(key)) continue;
+          seen.add(key);
+          links.push({ x1, y1, nom1, x2: x1, y2: y1, nom2, active: true });
+        }
+      }
+      return links;
+    }
+
+    // Index des régions par id (objet ou tableau selon la version du backend)
+    const regionsById: Record<number, any> = Array.isArray(mondeDyn.regions)
+      ? Object.fromEntries(mondeDyn.regions.map((r: any) => [r.id, r]))
+      : mondeDyn.regions;
+
+    // 1. Guerres actives : champ en_guerre des régions
+    for (const [idStr, r] of Object.entries(regionsById)) {
+      const id = parseInt(idStr);
+      const enemies: number[] = (r as any).en_guerre ?? (r as any).guerres ?? [];
+      for (const enemyId of enemies) addLink(id, enemyId, true);
+    }
+
+    // 2. Batailles récentes (dernière année) : source des batailles simulées
+    const annee = mondeDyn.annee ?? mondeDyn.year ?? 0;
+    const batailles: any[] = mondeDyn.batailles ?? mondeDyn.battles ?? [];
+    for (const b of batailles) {
+      const an = b.annee ?? b.year ?? 0;
+      if (an < annee - 1) continue;  // ignorer les batailles trop anciennes
+      const att = b.attacker_id ?? b.att_id ?? b.att;
+      const def = b.defender_id ?? b.def_id ?? b.def;
+      if (att == null || def == null) continue;
+      addLink(att, def, false);
+    }
+
+    return links;
+  }, [mondeDyn, zonesGuerre]);
 
   // ===========================================================================
   // GESTIONNAIRES D'ÉVÉNEMENTS SOURIS
@@ -557,13 +627,12 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* NOUVEAU v2.19.17 : VECTEURS DE GUERRE (⚔️ attaquant → 🛡️ défenseur) */}
+          {/* NOUVEAU v2.19.18 : VECTEURS DE GUERRE FUSIONNÉS */}
+          {/* (guerres actives pleines + batailles récentes pointillées) */}
           {/* ---------------------------------------------------------------- */}
-          {showWarsEnabled && realm && zonesGuerre && zonesGuerre.length > 0 && (
+          {showWarsEnabled && warLinks.length > 0 && (
             <WarZoneOverlay
-              zonesGuerre={zonesGuerre}
-              regionCenters={regionCenters}
-              regionNames={regionNames}
+              warLinks={warLinks}
               hexToPixel={hexToPixel}
               hexSize={size}
             />
@@ -580,7 +649,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
               hexSize={size}
               gridWidth={grid.width}
               gridHeight={grid.height}
-              regionCenters={regionCenters}  // ← NOUVEAU : centres partagés avec WarZoneOverlay
+              regionCenters={regionCenters}
             />
           )}
 
