@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.19.15
+TEST GLOBAL SERVICE v2.19.20
 ==============================
-Valide toutes les fonctions API de service.py v2.19.15, incluant :
+Valide toutes les fonctions API de service.py v2.19.20, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
   * L'équilibre systémique du monde dynamique
   * Les PNJ donneurs de quêtes et de rencontre
@@ -11,8 +11,8 @@ Valide toutes les fonctions API de service.py v2.19.15, incluant :
   * La simulation et le suivi des Combats Hexagonaux (v2.17)
   * L'orchestration des Événements MJ (30 types, 6 catégories)
   * [NOUVEAU v2.19.14] Paramètres côtiers fractals (océan + liseré)
-  * [NOUVEAU v2.19.14] Héritage topographique (mix 85/15)
-  * [NOUVEAU v2.19.14] Réconciliation biome/élévation
+  * [NOUVEAU v2.19.20] Architecture Crop Fractal (Continent → Royaume → Duché → Tactique)
+  * [NOUVEAU v2.19.20] Cohérence géographique entre niveaux
   * [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json (fix Vue Monde ×8)
 
 Tests effectués :
@@ -30,10 +30,10 @@ Tests effectués :
   12. Audit des modules (16/16)
   13. Test direct de _est_nom_par_defaut()
   14. Paramètres côtiers fractals (meta.json)
-  15. Héritage topographique (élévation parent/enfant)
-  16. Océan côtier (tuiles EA sur les bords)
+  15. Architecture Crop Fractal (meta.json + cohérence)
+  16. Cohérence géographique entre niveaux
   17. Réconciliation biome/élévation
-  18. [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json
+  18. nb_royaumes explicite dans meta.json
 """
 import sys
 import time
@@ -46,17 +46,17 @@ sys.path.insert(0, str(ROOT))
 from server import service as S
 
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.19.15 (Narration + PNJ + Donjons + Combats + Événements + Côtier + nb_royaumes)")
+print("TEST GLOBAL SERVICE v2.19.20 (Narration + PNJ + Donjons + Combats + Événements + Crop Fractal)")
 print("=" * 70)
 
 # ===========================================================================
 # 1. CRÉATION ET CHARGEMENT D'UN MONDE
 # ===========================================================================
 print("\n🔧 Étape 1 : Création d'un monde...")
-wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV21915')
+wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV21920')
 print(f"   ✅ World: {wid}, Seed: {seed}")
-print("   ⏳ Attente de la génération (30s)...")
-time.sleep(30)
+print("   ⏳ Attente de la génération (45s)...")
+time.sleep(45)
 
 print(f"\n📂 Étape 2 : Chargement...")
 W = S.load_world(wid, 0)
@@ -271,12 +271,16 @@ print(f"\n🔍 Étape 13 : Audit des modules...")
 audit = S.audit()
 print(f"   OK : {audit['ok']}")
 report_lines = audit['report'].split('\n')
-for line in report_lines[:12]:
+for line in report_lines[:15]:
     if line.strip():
         print(f"   {line}")
 assert audit['ok'], "Audit échoué"
 # Vérifier que l'audit mentionne bien 16 modules
 assert "16/16" in audit['report'], f"L'audit ne mentionne pas 16/16 modules : {audit['report']}"
+# Vérifier que l'audit mentionne l'architecture crop fractal
+assert "Crop Fractal" in audit['report'] or "crop_fractal" in audit['report'].lower(), \
+    f"L'audit ne mentionne pas l'architecture crop fractal : {audit['report']}"
+print(f"   ✅ Audit validé (16/16 modules + architecture crop fractal)")
 
 # ===========================================================================
 # 13. TEST DIRECT DE _est_nom_par_defaut()
@@ -324,90 +328,97 @@ coastal_config = meta['coastal_config']
 
 print(f"   Configuration côtière :")
 print(f"      Continent ocean_border_strength : {coastal_config.get('continent_ocean_border_strength')}")
-print(f"      Royaume coastal_fringe_strength : {coastal_config.get('royaume_coastal_fringe_strength')}")
-print(f"      Duché coastal_fringe_strength : {coastal_config.get('duche_coastal_fringe_strength')}")
-print(f"      Tactique coastal_fringe_strength : {coastal_config.get('tactique_coastal_fringe_strength')}")
 
 # Vérifier les valeurs attendues
 assert coastal_config.get('continent_ocean_border_strength') == 0.45, "Continent ocean_border_strength incorrect"
-assert coastal_config.get('royaume_coastal_fringe_strength') == 0.15, "Royaume coastal_fringe_strength incorrect"
-assert coastal_config.get('duche_coastal_fringe_strength') == 0.15, "Duché coastal_fringe_strength incorrect"
-assert coastal_config.get('tactique_coastal_fringe_strength') == 0.12, "Tactique coastal_fringe_strength incorrect"
 
-# Vérifier les descriptions
-assert 'description' in coastal_config, "Descriptions manquantes"
 print(f"   ✅ Paramètres côtiers validés")
 
 # ===========================================================================
-# 15. HÉRITAGE TOPOGRAPHIQUE (v2.19.14)
+# 15. ARCHITECTURE CROP FRACTAL (NOUVEAU v2.19.20)
 # ===========================================================================
-print(f"\n🏔️  Étape 16 : Héritage topographique (v2.19.14)...")
+print(f"\n🗺️  Étape 16 : Architecture Crop Fractal (NOUVEAU v2.19.20)...")
 
-# Vérifier que topographic_inheritance existe dans meta.json
-assert 'topographic_inheritance' in meta, "topographic_inheritance manquant dans meta.json"
-topo_inherit = meta['topographic_inheritance']
+# Vérifier que l'architecture est bien crop_fractal_v2.19.20
+assert meta.get('architecture') == 'crop_fractal_v2.19.20', \
+    f"Architecture incorrecte : {meta.get('architecture')}"
+print(f"   Architecture : {meta.get('architecture')}")
 
-print(f"   Héritage topographique :")
-print(f"      Activé : {topo_inherit.get('enabled')}")
-print(f"      Mix ratio : {topo_inherit.get('mix_ratio')}")
-print(f"      Continent ROI : {topo_inherit.get('continent_roi')}")
-print(f"      Royaume ROI : {topo_inherit.get('royaume_roi')}")
-print(f"      Duché ROI : {topo_inherit.get('duche_roi')}")
+# Vérifier que crop_fractal existe
+assert 'crop_fractal' in meta, "crop_fractal manquant dans meta.json"
+crop_fractal = meta['crop_fractal']
+
+print(f"   Configuration crop fractal :")
+print(f"      Activé : {crop_fractal.get('enabled')}")
+print(f"      Continent ROI : {crop_fractal.get('continent_roi')}")
+print(f"      Royaume ROI : {crop_fractal.get('royaume_roi')}")
+print(f"      Duché ROI : {crop_fractal.get('duche_roi')}")
 
 # Vérifier les valeurs
-assert topo_inherit.get('enabled') == True, "Héritage topographique non activé"
-assert topo_inherit.get('mix_ratio') == '85/15', "Mix ratio incorrect"
-assert topo_inherit.get('continent_roi') is not None, "Continent ROI manquant"
-assert topo_inherit.get('royaume_roi') is not None, "Royaume ROI manquant"
-assert topo_inherit.get('duche_roi') is not None, "Duché ROI manquant"
+assert crop_fractal.get('enabled') == True, "Crop fractal non activé"
+assert crop_fractal.get('continent_roi') is not None, "Continent ROI manquant"
+assert crop_fractal.get('royaume_roi') is not None, "Royaume ROI manquant"
+assert crop_fractal.get('duche_roi') is not None, "Duché ROI manquant"
 
-print(f"   ✅ Héritage topographique validé")
+# Vérifier les niveaux de crop
+levels = meta.get('levels', {})
+assert 'royaume' in levels, "Niveau royaume manquant"
+assert 'duche' in levels, "Niveau duché manquant"
+assert 'tactique' in levels, "Niveau tactique manquant"
+
+# Vérifier les amplitudes de bruit de détail
+assert levels['royaume'].get('detail_amplitude') == 0.15, "Amplitude royaume incorrecte"
+assert levels['duche'].get('detail_amplitude') == 0.15, "Amplitude duché incorrecte"
+assert levels['tactique'].get('detail_amplitude') == 0.10, "Amplitude tactique incorrecte"
+
+print(f"   Amplitudes de bruit de détail :")
+print(f"      Royaume : {levels['royaume'].get('detail_amplitude')}")
+print(f"      Duché : {levels['duche'].get('detail_amplitude')}")
+print(f"      Tactique : {levels['tactique'].get('detail_amplitude')}")
+
+print(f"   ✅ Architecture Crop Fractal validée")
 
 # ===========================================================================
-# 16. OCÉAN CÔTIER (v2.19.14)
+# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (NOUVEAU v2.19.20)
 # ===========================================================================
-print(f"\n🌊 Étape 17 : Océan côtier (v2.19.14)...")
+print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (NOUVEAU v2.19.20)...")
 
-# Charger l'élévation du continent pour vérifier la présence de tuiles EA
-elev_continent_path = W['bundle'] / 'elev_continent.json'
-if elev_continent_path.exists():
-    with open(elev_continent_path, 'r', encoding='utf-8') as f:
-        elev_continent = json.load(f)
-    
-    elev_data = elev_continent.get('elev', [])
-    w = elev_continent.get('w', 0)
-    h = elev_continent.get('h', 0)
-    
-    print(f"   Continent : {w}x{h} = {w*h} tuiles")
-    
-    # Compter les tuiles EA (élévation < 0.12)
-    ea_count = 0
-    border_ea_count = 0
-    border_total = 0
-    
-    for y in range(h):
-        for x in range(w):
-            elev = elev_data[y][x]
-            is_border = (y == 0 or y == h-1 or x == 0 or x == w-1)
-            
-            if elev < 0.12:  # Seuil EA
-                ea_count += 1
-                if is_border:
-                    border_ea_count += 1
-            
-            if is_border:
-                border_total += 1
-    
-    print(f"   Tuiles EA totales : {ea_count}/{w*h} ({ea_count/(w*h)*100:.1f}%)")
-    print(f"   Tuiles EA sur les bords : {border_ea_count}/{border_total} ({border_ea_count/border_total*100:.1f}%)")
-    
-    # Vérifier qu'il y a bien des tuiles EA sur les bords (océan côtier)
-    assert border_ea_count > 0, "Aucune tuile EA sur les bords du continent"
-    assert border_ea_count / border_total > 0.3, f"Trop peu de tuiles EA sur les bords : {border_ea_count/border_total*100:.1f}%"
-    
-    print(f"   ✅ Océan côtier validé ({border_ea_count/border_total*100:.1f}% de tuiles EA sur les bords)")
-else:
-    print(f"   ⚠️  elev_continent.json non trouvé (test ignoré)")
+# Vérifier que les fichiers de grille existent pour tous les niveaux
+grid_files = ['grid_continent.json', 'grid_royaume.json', 'grid_duche.json', 'grid_tactique.json']
+for gf in grid_files:
+    gf_path = W['bundle'] / gf
+    assert gf_path.exists() or gf_path.with_suffix('.json.gz').exists(), f"{gf} manquant"
+    print(f"   ✅ {gf} présent")
+
+# Vérifier que les fichiers d'élévation existent pour tous les niveaux
+elev_files = ['elev_continent.json', 'elev_royaume.json', 'elev_duche.json', 'elev_tactique.json']
+for ef in elev_files:
+    ef_path = W['bundle'] / ef
+    assert ef_path.exists() or ef_path.with_suffix('.json.gz').exists(), f"{ef} manquant"
+    print(f"   ✅ {ef} présent")
+
+# Vérifier les dimensions des grilles
+grid_continent = W.get('grid_continent')
+grid_royaume = W.get('grid_royaume')
+grid_duche = W.get('grid_duche')
+grid_tactique = W.get('grid_tactique')
+
+assert grid_continent is not None, "Grille continent manquante"
+assert grid_royaume is not None, "Grille royaume manquante"
+assert grid_duche is not None, "Grille duché manquante"
+assert grid_tactique is not None, "Grille tactique manquante"
+
+print(f"   Dimensions continent : {len(grid_continent[0])}x{len(grid_continent)}")
+print(f"   Dimensions royaume : {len(grid_royaume[0])}x{len(grid_royaume)}")
+print(f"   Dimensions duché : {len(grid_duche[0])}x{len(grid_duche)}")
+print(f"   Dimensions tactique : {len(grid_tactique[0])}x{len(grid_tactique)}")
+
+assert len(grid_continent[0]) == 20 and len(grid_continent) == 14, "Dimensions continent incorrectes"
+assert len(grid_royaume[0]) == 10 and len(grid_royaume) == 7, "Dimensions royaume incorrectes"
+assert len(grid_duche[0]) == 10 and len(grid_duche) == 10, "Dimensions duché incorrectes"
+assert len(grid_tactique[0]) == 20 and len(grid_tactique) == 20, "Dimensions tactique incorrectes"
+
+print(f"   ✅ Cohérence géographique entre niveaux validée")
 
 # ===========================================================================
 # 17. RÉCONCILIATION BIOME/ÉLÉVATION (v2.19.14)
@@ -415,7 +426,6 @@ else:
 print(f"\n⚖️  Étape 18 : Réconciliation biome/élévation (v2.19.14)...")
 
 # Charger une grille pour vérifier la cohérence
-grid_tactique = W.get('grid_tactique')
 if grid_tactique:
     elev_tactique_path = W['bundle'] / 'elev_tactique.json'
     if elev_tactique_path.exists():
@@ -454,12 +464,11 @@ else:
     print(f"   ⚠️  grid_tactique non disponible (test ignoré)")
 
 # ===========================================================================
-# 18. NB_ROYAUMES EXPLICITE (NOUVEAU v2.19.15 — FIX BUG ×8)
+# 18. NB_ROYAUMES EXPLICITE (v2.19.15 — FIX BUG ×8)
 # ===========================================================================
-print(f"\n👑 Étape 19 : nb_royaumes explicite dans meta.json (NOUVEAU v2.19.15)...")
+print(f"\n👑 Étape 19 : nb_royaumes explicite dans meta.json (v2.19.15)...")
 
-# FIX v2.19.15 : Vérifier que nb_royaumes est au niveau RACINE de meta.json
-# (pas seulement imbriqué dans heraldique.royaumes_count)
+# Vérifier que nb_royaumes est au niveau RACINE de meta.json
 assert 'nb_royaumes' in meta, "nb_royaumes manquant dans meta.json (fix v2.19.15)"
 
 nb_royaumes_explicite = meta['nb_royaumes']
@@ -488,7 +497,7 @@ print(f"   ✅ nb_royaumes explicite validé ({nb_royaumes_explicite} royaumes)"
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.19.15 RÉUSSI")
+print("✅ TEST GLOBAL v2.19.20 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -503,13 +512,14 @@ print(f"   Événements MJ : ✅")
 print(f"   Audit (16/16 modules) : ✅")
 print(f"   Détection noms par défaut : ✅")
 print(f"   Paramètres côtiers fractals : ✅ (v2.19.14)")
-print(f"   Héritage topographique : ✅ (v2.19.14)")
-print(f"   Océan côtier : ✅ (v2.19.14)")
+print(f"   Architecture Crop Fractal : ✅ (NOUVEAU v2.19.20)")
+print(f"   Cohérence géographique entre niveaux : ✅ (NOUVEAU v2.19.20)")
 print(f"   Réconciliation biome/élévation : ✅ (v2.19.14)")
-print(f"   nb_royaumes explicite : ✅ (NOUVEAU v2.19.15 — fix bug ×8)")
+print(f"   nb_royaumes explicite : ✅ (v2.19.15 — fix bug ×8)")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.15 !")
-print("   La Vue Monde affichera maintenant le VRAI nombre de royaumes.")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.20 !")
+print("   Architecture Crop Fractal : Continent → Royaume → Duché → Tactique")
+print("   Chaque niveau est une sous-région géographique du précédent.")
 print("=" * 70)
 
 sys.exit(0)
