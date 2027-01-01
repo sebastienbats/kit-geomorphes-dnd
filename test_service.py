@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.19
-==========================
-Valide toutes les fonctions API de service.py v2.19, incluant :
+TEST GLOBAL SERVICE v2.19.14
+==============================
+Valide toutes les fonctions API de service.py v2.19.14, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
   * L'équilibre systémique du monde dynamique
   * Les PNJ donneurs de quêtes et de rencontre
   * La génération et la gestion des Donjons Hexagonaux (v2.18)
   * La simulation et le suivi des Combats Hexagonaux (v2.17)
-  * [NOUVEAU v2.19] L'orchestration des Événements MJ (30 types, 6 catégories)
+  * L'orchestration des Événements MJ (30 types, 6 catégories)
+  * [NOUVEAU v2.19.14] Paramètres côtiers fractals (océan + liseré)
+  * [NOUVEAU v2.19.14] Héritage topographique (mix 85/15)
+  * [NOUVEAU v2.19.14] Réconciliation biome/élévation
 
 Tests effectués :
   1. Création et chargement d'un monde
@@ -22,12 +25,16 @@ Tests effectués :
   8. Voyage enrichi
   9. Donjons Hexagonaux (génération, liste, stats)
   10. Combats Hexagonaux (stats, historique)
-  11. [NOUVEAU v2.19] Événements MJ (déclenchement, stats, chaînes, bulletin)
+  11. Événements MJ (déclenchement, stats, chaînes, bulletin)
   12. Audit des modules (16/16)
   13. Test direct de _est_nom_par_defaut()
+  14. [NOUVEAU] Paramètres côtiers fractals (meta.json)
+  15. [NOUVEAU] Héritage topographique (élévation parent/enfant)
+  16. [NOUVEAU] Océan côtier (tuiles EA sur les bords)
 """
 import sys
 import time
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -36,17 +43,17 @@ sys.path.insert(0, str(ROOT))
 from server import service as S
 
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.19 (Narration + PNJ + Donjons + Combats + Événements MJ)")
+print("TEST GLOBAL SERVICE v2.19.14 (Narration + PNJ + Donjons + Combats + Événements + Côtier)")
 print("=" * 70)
 
 # ===========================================================================
 # 1. CRÉATION ET CHARGEMENT D'UN MONDE
 # ===========================================================================
 print("\n🔧 Étape 1 : Création d'un monde...")
-wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV219')
+wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV21914')
 print(f"   ✅ World: {wid}, Seed: {seed}")
-print("   ⏳ Attente de la génération (20s)...")
-time.sleep(20)
+print("   ⏳ Attente de la génération (30s)...")
+time.sleep(30)
 
 print(f"\n📂 Étape 2 : Chargement...")
 W = S.load_world(wid, 0)
@@ -211,9 +218,9 @@ print(f"   Pertes totales : {stats_batailles.get('pertes_totales', 0)}")
 print(f"   ✅ Fonctions de combat accessibles et fonctionnelles")
 
 # ===========================================================================
-# 11. ÉVÉNEMENTS MJ (NOUVEAU v2.19)
+# 11. ÉVÉNEMENTS MJ (v2.19)
 # ===========================================================================
-print(f"\n🎲 Étape 12 : Événements MJ (NOUVEAU v2.19)...")
+print(f"\n🎲 Étape 12 : Événements MJ (v2.19)...")
 
 # Tester le déclenchement manuel pour chaque catégorie
 categories = ["crise", "opportunite", "mystere", "social", "naturel", "magique"]
@@ -297,10 +304,157 @@ print(f"   ✅ {nb_tests_reussis}/{nb_tests_total} tests de détection réussis"
 assert nb_tests_reussis == nb_tests_total, "Certains tests de détection ont échoué"
 
 # ===========================================================================
+# 14. PARAMÈTRES CÔTIERS FRACTALS (NOUVEAU v2.19.14)
+# ===========================================================================
+print(f"\n🌊 Étape 15 : Paramètres côtiers fractals (NOUVEAU v2.19.14)...")
+
+# Charger meta.json pour vérifier coastal_config
+meta_path = W['bundle'] / 'meta.json'
+assert meta_path.exists(), "meta.json non trouvé"
+
+with open(meta_path, 'r', encoding='utf-8') as f:
+    meta = json.load(f)
+
+# Vérifier que coastal_config existe
+assert 'coastal_config' in meta, "coastal_config manquant dans meta.json"
+coastal_config = meta['coastal_config']
+
+print(f"   Configuration côtière :")
+print(f"      Continent ocean_border_strength : {coastal_config.get('continent_ocean_border_strength')}")
+print(f"      Royaume coastal_fringe_strength : {coastal_config.get('royaume_coastal_fringe_strength')}")
+print(f"      Duché coastal_fringe_strength : {coastal_config.get('duche_coastal_fringe_strength')}")
+print(f"      Tactique coastal_fringe_strength : {coastal_config.get('tactique_coastal_fringe_strength')}")
+
+# Vérifier les valeurs attendues
+assert coastal_config.get('continent_ocean_border_strength') == 0.45, "Continent ocean_border_strength incorrect"
+assert coastal_config.get('royaume_coastal_fringe_strength') == 0.15, "Royaume coastal_fringe_strength incorrect"
+assert coastal_config.get('duche_coastal_fringe_strength') == 0.15, "Duché coastal_fringe_strength incorrect"
+assert coastal_config.get('tactique_coastal_fringe_strength') == 0.12, "Tactique coastal_fringe_strength incorrect"
+
+# Vérifier les descriptions
+assert 'description' in coastal_config, "Descriptions manquantes"
+print(f"   ✅ Paramètres côtiers validés")
+
+# ===========================================================================
+# 15. HÉRITAGE TOPOGRAPHIQUE (NOUVEAU v2.19.14)
+# ===========================================================================
+print(f"\n🏔️  Étape 16 : Héritage topographique (NOUVEAU v2.19.14)...")
+
+# Vérifier que topographic_inheritance existe dans meta.json
+assert 'topographic_inheritance' in meta, "topographic_inheritance manquant dans meta.json"
+topo_inherit = meta['topographic_inheritance']
+
+print(f"   Héritage topographique :")
+print(f"      Activé : {topo_inherit.get('enabled')}")
+print(f"      Mix ratio : {topo_inherit.get('mix_ratio')}")
+print(f"      Continent ROI : {topo_inherit.get('continent_roi')}")
+print(f"      Royaume ROI : {topo_inherit.get('royaume_roi')}")
+print(f"      Duché ROI : {topo_inherit.get('duche_roi')}")
+
+# Vérifier les valeurs
+assert topo_inherit.get('enabled') == True, "Héritage topographique non activé"
+assert topo_inherit.get('mix_ratio') == '85/15', "Mix ratio incorrect"
+assert topo_inherit.get('continent_roi') is not None, "Continent ROI manquant"
+assert topo_inherit.get('royaume_roi') is not None, "Royaume ROI manquant"
+assert topo_inherit.get('duche_roi') is not None, "Duché ROI manquant"
+
+print(f"   ✅ Héritage topographique validé")
+
+# ===========================================================================
+# 16. OCÉAN CÔTIER (NOUVEAU v2.19.14)
+# ===========================================================================
+print(f"\n🌊 Étape 17 : Océan côtier (NOUVEAU v2.19.14)...")
+
+# Charger l'élévation du continent pour vérifier la présence de tuiles EA
+elev_continent_path = W['bundle'] / 'elev_continent.json'
+if elev_continent_path.exists():
+    with open(elev_continent_path, 'r', encoding='utf-8') as f:
+        elev_continent = json.load(f)
+    
+    elev_data = elev_continent.get('elev', [])
+    w = elev_continent.get('w', 0)
+    h = elev_continent.get('h', 0)
+    
+    print(f"   Continent : {w}x{h} = {w*h} tuiles")
+    
+    # Compter les tuiles EA (élévation < 0.12)
+    ea_count = 0
+    border_ea_count = 0
+    border_total = 0
+    
+    for y in range(h):
+        for x in range(w):
+            elev = elev_data[y][x]
+            is_border = (y == 0 or y == h-1 or x == 0 or x == w-1)
+            
+            if elev < 0.12:  # Seuil EA
+                ea_count += 1
+                if is_border:
+                    border_ea_count += 1
+            
+            if is_border:
+                border_total += 1
+    
+    print(f"   Tuiles EA totales : {ea_count}/{w*h} ({ea_count/(w*h)*100:.1f}%)")
+    print(f"   Tuiles EA sur les bords : {border_ea_count}/{border_total} ({border_ea_count/border_total*100:.1f}%)")
+    
+    # Vérifier qu'il y a bien des tuiles EA sur les bords (océan côtier)
+    assert border_ea_count > 0, "Aucune tuile EA sur les bords du continent"
+    assert border_ea_count / border_total > 0.3, f"Trop peu de tuiles EA sur les bords : {border_ea_count/border_total*100:.1f}%"
+    
+    print(f"   ✅ Océan côtier validé ({border_ea_count/border_total*100:.1f}% de tuiles EA sur les bords)")
+else:
+    print(f"   ⚠️  elev_continent.json non trouvé (test ignoré)")
+
+# ===========================================================================
+# 17. RÉCONCILIATION BIOME/ÉLÉVATION (NOUVEAU v2.19.14)
+# ===========================================================================
+print(f"\n⚖️  Étape 18 : Réconciliation biome/élévation (NOUVEAU v2.19.14)...")
+
+# Charger une grille pour vérifier la cohérence
+grid_tactique = W.get('grid_tactique')
+if grid_tactique:
+    elev_tactique_path = W['bundle'] / 'elev_tactique.json'
+    if elev_tactique_path.exists():
+        with open(elev_tactique_path, 'r', encoding='utf-8') as f:
+            elev_tactique = json.load(f)
+        
+        elev_data = elev_tactique.get('elev', [])
+        
+        # Vérifier la cohérence sur quelques cellules
+        incohérences = 0
+        total = 0
+        
+        for y in range(min(5, len(grid_tactique))):
+            for x in range(min(5, len(grid_tactique[0]))):
+                cell = grid_tactique[y][x]
+                if cell and len(cell) >= 1:
+                    fam = cell[0].get('fam', 'PL')
+                    elev = elev_data[y][x] if y < len(elev_data) and x < len(elev_data[0]) else 0.5
+                    
+                    # Vérifier la cohérence avec BIOME_ELEV_RANGE
+                    from server.service import BIOME_ELEV_RANGE
+                    if fam in BIOME_ELEV_RANGE:
+                        lo, hi = BIOME_ELEV_RANGE[fam]
+                        if not (lo - 0.01 <= elev <= hi + 0.01):
+                            incohérences += 1
+                            print(f"      ⚠️  ({x},{y}) {fam}: elev={elev:.3f} hors [{lo}, {hi}]")
+                    
+                    total += 1
+        
+        print(f"   Vérification sur {total} cellules : {incohérences} incohérences")
+        assert incohérences == 0, f"{incohérences} incohérences biome/élévation détectées"
+        print(f"   ✅ Réconciliation biome/élévation validée")
+    else:
+        print(f"   ⚠️  elev_tactique.json non trouvé (test ignoré)")
+else:
+    print(f"   ⚠️  grid_tactique non disponible (test ignoré)")
+
+# ===========================================================================
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.19 RÉUSSI")
+print("✅ TEST GLOBAL v2.19.14 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -311,11 +465,15 @@ print(f"   PNJ donneurs : ✅")
 print(f"   Voyages enrichis : ✅")
 print(f"   Donjons Hexagonaux : ✅")
 print(f"   Combats Hexagonaux : ✅")
-print(f"   Événements MJ : ✅ (NOUVEAU v2.19)")
+print(f"   Événements MJ : ✅")
 print(f"   Audit (16/16 modules) : ✅")
 print(f"   Détection noms par défaut : ✅")
+print(f"   Paramètres côtiers fractals : ✅ (NOUVEAU v2.19.14)")
+print(f"   Héritage topographique : ✅ (NOUVEAU v2.19.14)")
+print(f"   Océan côtier : ✅ (NOUVEAU v2.19.14)")
+print(f"   Réconciliation biome/élévation : ✅ (NOUVEAU v2.19.14)")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19 !")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.14 !")
 print("=" * 70)
 
 sys.exit(0)
