@@ -155,6 +155,11 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [loadingOverlays, setLoadingOverlays] = useState(false);
 
   // ===========================================================================
+  // NOUVEAU v2.19.16 : Biome survolé pour la légende dynamique
+  // ===========================================================================
+  const [hoveredBiome, setHoveredBiome] = useState<string | null>(null);
+
+  // ===========================================================================
   // CALCULS GÉOMÉTRIQUES — FLAT-TOP ODD-Q
   // ===========================================================================
   const size = 30;
@@ -363,22 +368,67 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       </div>
 
       {/* =================================================================== */}
-      {/* LÉGENDE DES BIOMES */}
+      {/* NOUVEAU v2.19.16 : LÉGENDE DYNAMIQUE (apparaît au survol d'un biome) */}
       {/* =================================================================== */}
-      <div className="absolute bottom-4 left-4 z-10 bg-slate-800/90 backdrop-blur rounded-lg p-3 border border-slate-700 shadow-lg max-w-xs">
-        <p className="text-xs font-bold text-slate-300 mb-2">
-          Niveau : <span className="text-blue-400">{level}</span> • Zoom : {(zoom * 100).toFixed(0)}%
-        </p>
-        <div className="grid grid-cols-4 gap-1 text-xs">
-          {Object.entries(BIOME_ICONS).map(([b, ic]) => (
-            <div key={b} className="flex items-center gap-1">
-              <div
-                className="w-3 h-3 rounded border border-slate-600"
-                style={{ background: BIOME_COLORS[b] }}
-              />
-              <span className="text-slate-300">{ic}</span>
-            </div>
-          ))}
+      <div
+        className={`absolute bottom-4 left-4 z-10 transition-all duration-300 ease-out ${
+          hoveredBiome
+            ? 'opacity-100 translate-y-0'
+            : 'opacity-0 translate-y-2 pointer-events-none'
+        }`}
+      >
+        <div className="bg-slate-800/95 backdrop-blur rounded-lg p-3 border border-slate-700 shadow-lg min-w-[200px]">
+          {/* En-tête : niveau + biome survolé */}
+          <div className="flex items-center justify-between mb-2 pb-2 border-b border-slate-700">
+            <p className="text-xs font-bold text-slate-300">
+              Niveau : <span className="text-blue-400">{level}</span>
+            </p>
+            {hoveredBiome && (
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="w-2.5 h-2.5 rounded-full border border-white/30 animate-pulse"
+                  style={{ background: BIOME_COLORS[hoveredBiome] || '#888' }}
+                />
+                <span className="text-[10px] font-mono text-yellow-400 font-bold">
+                  {hoveredBiome}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Grille des biomes avec le survolé mis en évidence */}
+          <div className="grid grid-cols-4 gap-1.5 text-xs">
+            {Object.entries(BIOME_ICONS).map(([b, ic]) => {
+              const isHovered = b === hoveredBiome;
+              return (
+                <div
+                  key={b}
+                  className={`flex items-center gap-1 px-1.5 py-1 rounded transition-all duration-200 ${
+                    isHovered
+                      ? 'bg-yellow-500/20 border border-yellow-500/60 scale-110 shadow-lg shadow-yellow-500/20'
+                      : 'border border-transparent hover:border-slate-600'
+                  }`}
+                >
+                  <div
+                    className={`w-3 h-3 rounded border transition-all duration-200 ${
+                      isHovered
+                        ? 'border-yellow-400 shadow-sm shadow-yellow-400/50'
+                        : 'border-slate-600'
+                    }`}
+                    style={{ background: BIOME_COLORS[b] }}
+                  />
+                  <span className={`text-[10px] ${isHovered ? 'text-white font-bold' : 'text-slate-400'}`}>
+                    {ic}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Indicateur de zoom */}
+          <p className="text-[9px] text-slate-500 mt-2 text-center font-mono">
+            Zoom : {(zoom * 100).toFixed(0)}%
+          </p>
         </div>
       </div>
 
@@ -432,8 +482,14 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
                   <g
                     key={`${x}-${y}`}
                     onClick={() => selectTile({ x, y })}
-                    onMouseEnter={() => setHovered({ x, y })}
-                    onMouseLeave={() => setHovered(null)}
+                    onMouseEnter={() => {
+                      setHovered({ x, y });
+                      setHoveredBiome(t.fam);  // ← NOUVEAU v2.19.16 : tracker le biome survolé
+                    }}
+                    onMouseLeave={() => {
+                      setHovered(null);
+                      setHoveredBiome(null);   // ← NOUVEAU v2.19.16 : reset
+                    }}
                     className="cursor-pointer"
                   >
                     <polygon
@@ -483,13 +539,13 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
               zonesGuerre={showWars ? zonesGuerre : undefined}
               hexToPixel={hexToPixel}
               hexSize={size}
-              showRegionNames={false}  /* ← Désactivé : labels gérés par RegionLabels */
+              showRegionNames={false}
               regionNames={regionNames}
             />
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* OVERLAY : LABELS CENTRÉS SUR LES RÉGIONS (NOUVEAU) */}
+          {/* OVERLAY : LABELS CENTRÉS SUR LES RÉGIONS */}
           {/* ---------------------------------------------------------------- */}
           {showLabels && realm && (
             <RegionLabels
