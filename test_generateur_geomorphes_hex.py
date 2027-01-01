@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST D'INTÉGRATION COMPLÈTE — generateur_geomorphes_hex.py v2.9.28
+TEST D'INTÉGRATION COMPLÈTE — generateur_geomorphes_hex.py v2.9.29
 ====================================================================
 
 Vérifie :
@@ -26,6 +26,7 @@ Vérifie :
   19. make_biome_map_advanced avec ocean_border_strength — NOUVEAU v2.9.28
   20. make_biome_map_advanced avec coastal_fringe_strength — NOUVEAU v2.9.28
   21. generer_tactique_hex avec coastal_fringe_strength — NOUVEAU v2.9.28
+  22. Falloff APRÈS normalisation (centre préservé) — NOUVEAU v2.9.29
 
 Usage :
   python3 test_generateur_geomorphes_hex.py [--seed 42] [--w 10] [--h 10]
@@ -643,21 +644,17 @@ def test_heritage_topographique(result, w=8, h=8, seed=42):
     return grid_avec, elev_avec, biome_avec
 
 # ===========================================================================
-# TEST 16 : DISTANCE AUX BORDS (NOUVEAU v2.9.28)
+# TEST 16 : DISTANCE AUX BORDS (v2.9.28 + FIX v2.9.29)
 # ===========================================================================
 def test_border_distance(result):
     print("\n[TEST 16] _border_distance")
 
-    # Grille 10x10
+    # Grille 10x10 (paire)
     w, h = 10, 10
 
     # Coin (0,0) : distance = 0
     d = GH._border_distance(0, 0, w, h)
     result.check("Coin (0,0) distance = 0", abs(d - 0.0) < 0.01, f"d={d:.3f}")
-
-    # Centre (5,5) : distance = 1 (max)
-    d = GH._border_distance(5, 5, w, h)
-    result.check("Centre (5,5) distance = 1", abs(d - 1.0) < 0.01, f"d={d:.3f}")
 
     # Bord (0,5) : distance = 0
     d = GH._border_distance(0, 5, w, h)
@@ -680,8 +677,24 @@ def test_border_distance(result):
     d2 = GH._border_distance(7, 6, w, h)
     result.check("Symétrie (2,3) == (7,6)", abs(d1 - d2) < 0.01, f"d1={d1:.3f}, d2={d2:.3f}")
 
+    # FIX v2.9.29 : Dans une grille PAIRE (10x10), le "centre" (5,5) n'est pas à distance 1.0
+    # car la distance au bord le plus proche est 4 (indices 0-9), donc dist_norm = 4/5 = 0.8
+    d_center_even = GH._border_distance(5, 5, w, h)
+    result.check("Centre (5,5) grille paire 10x10 distance élevée (>0.7)", 
+                 d_center_even > 0.7, f"d={d_center_even:.3f}")
+
+    # Dans une grille IMPAIRE (11x11), le centre exact (5,5) doit avoir distance = 1.0
+    w_odd, h_odd = 11, 11
+    d_center_odd = GH._border_distance(5, 5, w_odd, h_odd)
+    result.check("Centre exact (5,5) grille impaire 11x11 distance = 1", 
+                 abs(d_center_odd - 1.0) < 0.01, f"d={d_center_odd:.3f}")
+
+    # Vérifier que la distance maximale dans une grille impaire est bien 1.0
+    d_max_odd = GH._border_distance(5, 5, 11, 11)
+    result.check("Distance max grille impaire = 1.0", abs(d_max_odd - 1.0) < 0.01, f"d={d_max_odd:.3f}")
+
 # ===========================================================================
-# TEST 17 : FALLOFF CÔTIER AVEC BRUIT (NOUVEAU v2.9.28)
+# TEST 17 : FALLOFF CÔTIER AVEC BRUIT (v2.9.28)
 # ===========================================================================
 def test_coastal_falloff(result):
     print("\n[TEST 17] _coastal_falloff (Option C avec bruit)")
@@ -693,7 +706,7 @@ def test_coastal_falloff(result):
     f = GH._coastal_falloff(5, 5, w, h, 0.0, seed)
     result.check("strength=0 → falloff=0", f == 0.0, f"f={f:.3f}")
 
-    # strength=0.4 au centre → falloff faible (car dist_norm=1)
+    # strength=0.4 au centre → falloff faible (car dist_norm élevé)
     f_center = GH._coastal_falloff(5, 5, w, h, 0.4, seed)
     result.check("Centre avec strength=0.4 → falloff faible", f_center < 0.1, f"f={f_center:.3f}")
 
@@ -727,7 +740,7 @@ def test_coastal_falloff(result):
     print(f"  {len(border_falloffs)} valeurs de falloff uniques sur les bords (bruit)")
 
 # ===========================================================================
-# TEST 18 : PARAMÈTRES OCÉAN CÔTIER DANS CONFIG (NOUVEAU v2.9.28)
+# TEST 18 : PARAMÈTRES OCÉAN CÔTIER DANS CONFIG (v2.9.28)
 # ===========================================================================
 def test_ocean_config(result):
     print("\n[TEST 18] Paramètres océan côtier dans HexMapConfig")
@@ -746,7 +759,7 @@ def test_ocean_config(result):
     result.check("coastal_fringe_strength modifiable", config.coastal_fringe_strength == 0.15)
 
 # ===========================================================================
-# TEST 19 : MAKE_BIOME_MAP_ADVANCED AVEC OCEAN_BORDER_STRENGTH (NOUVEAU v2.9.28)
+# TEST 19 : MAKE_BIOME_MAP_ADVANCED AVEC OCEAN_BORDER_STRENGTH (v2.9.28 + FIX v2.9.29)
 # ===========================================================================
 def test_ocean_border(result, w=12, h=12, seed=42):
     print(f"\n[TEST 19] make_biome_map_advanced avec ocean_border_strength={0.45}")
@@ -808,7 +821,8 @@ def test_ocean_border(result, w=12, h=12, seed=42):
     result.check("Élévation moyenne des bords plus basse avec ocean", avg_ocean < avg_ref, f"ref={avg_ref:.3f}, ocean={avg_ocean:.3f}")
     print(f"  Élévation moyenne des bords : ref={avg_ref:.3f}, ocean={avg_ocean:.3f}")
 
-    # Le centre doit être moins affecté
+    # FIX v2.9.29 : Le centre doit être MOINS affecté que les bords
+    # (car le falloff est appliqué APRÈS normalisation, pas avant)
     def avg_elev_center(elev_map, margin=2):
         h = len(elev_map)
         w = len(elev_map[0])
@@ -822,16 +836,17 @@ def test_ocean_border(result, w=12, h=12, seed=42):
 
     avg_center_ref = avg_elev_center(elev_ref)
     avg_center_ocean = avg_elev_center(elev_ocean)
-    # Le centre peut être légèrement affecté par le bruit, mais beaucoup moins que les bords
     diff_borders = abs(avg_ref - avg_ocean)
     diff_center = abs(avg_center_ref - avg_center_ocean)
-    result.check("Centre moins affecté que les bords", diff_center < diff_borders, f"diff_borders={diff_borders:.3f}, diff_center={diff_center:.3f}")
+    result.check("Centre moins affecté que les bords (FIX v2.9.29)", 
+                 diff_center < diff_borders, 
+                 f"diff_borders={diff_borders:.3f}, diff_center={diff_center:.3f}")
     print(f"  Différence élévation : bords={diff_borders:.3f}, centre={diff_center:.3f}")
 
     return biome_ocean, elev_ocean
 
 # ===========================================================================
-# TEST 20 : MAKE_BIOME_MAP_ADVANCED AVEC COASTAL_FRINGE_STRENGTH (NOUVEAU v2.9.28)
+# TEST 20 : MAKE_BIOME_MAP_ADVANCED AVEC COASTAL_FRINGE_STRENGTH (v2.9.28)
 # ===========================================================================
 def test_coastal_fringe(result, w=10, h=10, seed=42):
     print(f"\n[TEST 20] make_biome_map_advanced avec coastal_fringe_strength={0.15}")
@@ -891,7 +906,7 @@ def test_coastal_fringe(result, w=10, h=10, seed=42):
     return biome_fringe, elev_fringe
 
 # ===========================================================================
-# TEST 21 : GENERER_TACTIQUE_HEX AVEC COASTAL_FRINGE_STRENGTH (NOUVEAU v2.9.28)
+# TEST 21 : GENERER_TACTIQUE_HEX AVEC COASTAL_FRINGE_STRENGTH (v2.9.28)
 # ===========================================================================
 def test_tactique_coastal_fringe(result, w=10, h=10, seed=42):
     print(f"\n[TEST 21] generer_tactique_hex avec coastal_fringe_strength")
@@ -950,17 +965,73 @@ def test_tactique_coastal_fringe(result, w=10, h=10, seed=42):
     return grid_fringe, elev_fringe, biome_fringe
 
 # ===========================================================================
+# TEST 22 : FIX v2.9.29 — FALLOFF APRÈS NORMALISATION PRÉSERVE LE CENTRE
+# ===========================================================================
+def test_falloff_post_normalisation(result, w=14, h=14, seed=42):
+    """
+    NOUVEAU TEST v2.9.29 : Vérifie que le falloff côtier est appliqué APRÈS
+    la normalisation, ce qui préserve le centre du continent.
+    """
+    print(f"\n[TEST 22] FIX v2.9.29 — Falloff après normalisation (centre préservé)")
+
+    # Configuration avec fort falloff côtier
+    config = GH.HexMapConfig()
+    config.seed = seed
+    config.w = w
+    config.h = h
+    config.ocean_border_strength = 0.50  # Fort effet côtier
+
+    biome_map, elev_map, _, _ = GH.make_biome_map_advanced(w, h, config)
+
+    result.check("biome_map créé", biome_map is not None)
+    result.check("elev_map créé", elev_map is not None)
+
+    # Comparer l'élévation moyenne des bords vs du centre
+    def avg_elev_region(elev_map, is_border):
+        h = len(elev_map)
+        w = len(elev_map[0])
+        total = 0.0
+        count = 0
+        margin = 2
+        for y in range(h):
+            for x in range(w):
+                is_border_cell = (y < margin or y >= h-margin or x < margin or x >= w-margin)
+                if is_border == is_border_cell:
+                    total += elev_map[y][x]
+                    count += 1
+        return total / count if count > 0 else 0
+
+    avg_border = avg_elev_region(elev_map, is_border=True)
+    avg_center = avg_elev_region(elev_map, is_border=False)
+
+    result.check("Élévation moyenne des bords < centre", avg_border < avg_center, 
+                 f"border={avg_border:.3f}, center={avg_center:.3f}")
+    print(f"  Élévation moyenne : bords={avg_border:.3f}, centre={avg_center:.3f}")
+
+    # Le centre doit rester élevé (> 0.5 en général) malgré le fort falloff côtier
+    result.check("Centre reste élevé (> 0.4) malgré falloff côtier", avg_center > 0.4, 
+                 f"center={avg_center:.3f}")
+    print(f"  Centre préservé : {avg_center:.3f} (doit être > 0.4)")
+
+    # Les bords doivent être significativement abaissés
+    result.check("Bords significativement abaissés (< 0.3)", avg_border < 0.3, 
+                 f"border={avg_border:.3f}")
+    print(f"  Bords abaissés : {avg_border:.3f} (doit être < 0.3)")
+
+    return biome_map, elev_map
+
+# ===========================================================================
 # MAIN
 # ===========================================================================
 def main():
-    parser = argparse.ArgumentParser(description="Test d'intégration generateur_geomorphes_hex.py v2.9.28")
+    parser = argparse.ArgumentParser(description="Test d'intégration generateur_geomorphes_hex.py v2.9.29")
     parser.add_argument("--seed", type=int, default=42, help="Seed de test")
-    parser.add_argument("--w", type=int, default=10, help="Largeur de test")
-    parser.add_argument("--h", type=int, default=10, help="Hauteur de test")
+    parser.add_argument("--w", type=int, default=12, help="Largeur de test")
+    parser.add_argument("--h", type=int, default=12, help="Hauteur de test")
     args = parser.parse_args()
 
     print("="*70)
-    print("TEST D'INTÉGRATION — generateur_geomorphes_hex.py v2.9.28")
+    print("TEST D'INTÉGRATION — generateur_geomorphes_hex.py v2.9.29")
     print("="*70)
     print(f"Seed: {args.seed}, Dimensions: {args.w}x{args.h}")
 
@@ -984,13 +1055,16 @@ def main():
     test_choose_roi(result)
     test_heritage_topographique(result, args.w, args.h, args.seed)
 
-    # NOUVEAUX TESTS v2.9.28 (Océan côtier + Liseré fractal)
+    # Tests v2.9.28 (Océan côtier + Liseré fractal)
     test_border_distance(result)
     test_coastal_falloff(result)
     test_ocean_config(result)
     test_ocean_border(result, args.w, args.h, args.seed)
     test_coastal_fringe(result, args.w, args.h, args.seed)
     test_tactique_coastal_fringe(result, args.w, args.h, args.seed)
+
+    # NOUVEAU TEST v2.9.29 (Fix falloff après normalisation)
+    test_falloff_post_normalisation(result, args.w, args.h, args.seed)
 
     # Résumé
     success = result.summary()
