@@ -8,6 +8,8 @@ import TileTooltip from './TileTooltip';
 import { HexOverlay } from './HexOverlay';
 import { HydroOverlay } from './HydroOverlay';
 import RegionLabels from './RegionLabels';
+import WarZoneOverlay from './WarZoneOverlay';
+import { useRegionCenters } from '@/hooks/useRegionCenters';
 
 // ===========================================================================
 // CONSTANTES : COULEURS ET ICÔNES PAR BIOME
@@ -160,6 +162,11 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [hoveredBiome, setHoveredBiome] = useState<string | null>(null);
 
   // ===========================================================================
+  // NOUVEAU v2.19.17 : Centres de régions partagés (WarZoneOverlay + RegionLabels)
+  // ===========================================================================
+  const regionCenters = useRegionCenters(realm, grid.width, grid.height);
+
+  // ===========================================================================
   // CALCULS GÉOMÉTRIQUES — FLAT-TOP ODD-Q
   // ===========================================================================
   const size = 30;
@@ -284,6 +291,11 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const hoveredAltitude = hovered && elevation
     ? (elevation[hovered.y]?.[hovered.x] ?? null)
     : null;
+
+  // ===========================================================================
+  // NOUVEAU v2.19.17 : Masquer les guerres au niveau tactique (trop de chevauchement)
+  // ===========================================================================
+  const showWarsEnabled = showWars && level !== 'tactique';
 
   // ===========================================================================
   // RENDU
@@ -484,11 +496,11 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
                     onClick={() => selectTile({ x, y })}
                     onMouseEnter={() => {
                       setHovered({ x, y });
-                      setHoveredBiome(t.fam);  // ← NOUVEAU v2.19.16 : tracker le biome survolé
+                      setHoveredBiome(t.fam);
                     }}
                     onMouseLeave={() => {
                       setHovered(null);
-                      setHoveredBiome(null);   // ← NOUVEAU v2.19.16 : reset
+                      setHoveredBiome(null);
                     }}
                     className="cursor-pointer"
                   >
@@ -530,17 +542,30 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* OVERLAY : FRONTIÈRES + GUERRES (sans labels) */}
+          {/* NOUVEAU v2.19.17 : FRONTIÈRES POLITIQUES (sans guerres) */}
           {/* ---------------------------------------------------------------- */}
-          {(showBorders || showWars) && realm && (
+          {showBorders && realm && (
             <HexOverlay
               grid={grid}
-              realm={showBorders ? realm : undefined}
-              zonesGuerre={showWars ? zonesGuerre : undefined}
+              realm={realm}
+              zonesGuerre={undefined}
               hexToPixel={hexToPixel}
               hexSize={size}
               showRegionNames={false}
               regionNames={regionNames}
+            />
+          )}
+
+          {/* ---------------------------------------------------------------- */}
+          {/* NOUVEAU v2.19.17 : VECTEURS DE GUERRE (⚔️ attaquant → 🛡️ défenseur) */}
+          {/* ---------------------------------------------------------------- */}
+          {showWarsEnabled && realm && zonesGuerre && zonesGuerre.length > 0 && (
+            <WarZoneOverlay
+              zonesGuerre={zonesGuerre}
+              regionCenters={regionCenters}
+              regionNames={regionNames}
+              hexToPixel={hexToPixel}
+              hexSize={size}
             />
           )}
 
