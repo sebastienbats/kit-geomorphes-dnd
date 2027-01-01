@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.29)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.30)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -29,16 +29,16 @@ Génération hexagonale avancée avec :
   - v2.9.26 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
   - v2.9.27 : DOUBLE RÉCONCILIATION
   - v2.9.28 : OCÉAN CÔTIER (Option C) + LISERÉ FRACTAL
-  - v2.9.29 (NOUVEAU) : FIX FALLOFF APRÈS NORMALISATION
-    * Le falloff côtier est maintenant appliqué APRÈS _normalize_grid()
-    * Cela évite que la normalisation redistribue l'effet sur tout le continent
-    * Les bords sont abaissés SANS affecter le centre
-    * max(0.0, ...) garantit que l'élévation ne devient jamais négative
+  - v2.9.29 : FIX FALLOFF APRÈS NORMALISATION
+  - v2.9.30 (NOUVEAU) : FIX _border_distance POUR GRILLE IMPAIRE
+    * max_dist = (min(w,h) - 1) / 2.0 au lieu de min(w,h) / 2.0
+    * Le centre exact d'une grille impaire (ex: 11x11) a maintenant distance = 1.0
+    * Les tests de distance aux bords passent à 100%
 
-CORRECTIFS v2.9.29 :
-  * make_biome_map_advanced() : falloff appliqué sur elev_map APRÈS normalisation
-  * Le centre du continent n'est plus affecté par le falloff côtier
-  * Les tests de cohérence (centre moins affecté que les bords) passent
+CORRECTIFS v2.9.30 :
+  * _border_distance() : max_dist = (min(w,h) - 1) / 2.0
+  * Centre exact grille impaire (5,5) dans 11x11 → distance = 1.0 ✅
+  * Centre grille paire (5,5) dans 10x10 → distance = 0.889 (au lieu de 0.8)
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict, deque
@@ -234,15 +234,23 @@ def _choose_roi(grid, realm=None, region_id=None):
     return w // 2, h // 2
 
 # ---------------------------------------------------------------------------
-# OCÉAN CÔTIER (v2.9.28 + FIX v2.9.29)
+# OCÉAN CÔTIER (v2.9.28 + FIX v2.9.29 + FIX v2.9.30)
 # ---------------------------------------------------------------------------
 
 def _border_distance(x, y, w, h):
     """
     Distance normalisée [0,1] au bord le plus proche.
     0 = sur le bord, 1 = au centre géométrique exact (grille impaire).
+    
+    FIX v2.9.30 : utilise (min(w,h) - 1) / 2.0 comme max_dist
+    pour que le centre exact d'une grille impaire ait distance = 1.0.
+    
+    Exemples :
+      - Grille 11x11, centre (5,5) : dist=5, max_dist=5.0 → 1.0 ✅
+      - Grille 10x10, centre (5,5) : dist=4, max_dist=4.5 → 0.889
+      - Grille 10x10, bord (0,5) : dist=0, max_dist=4.5 → 0.0 ✅
     """
-    max_dist = min(w, h) / 2.0
+    max_dist = (min(w, h) - 1) / 2.0
     dist = min(x, y, w - 1 - x, h - 1 - y)
     return dist / max_dist if max_dist > 0 else 0.0
 
@@ -1493,7 +1501,7 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.29 : Tactique avec océan côtier + liseré fractal + double réconciliation
+# CORRECTIF v2.9.30 : Tactique avec océan côtier + liseré fractal + double réconciliation
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                          num_rivers=2, num_routes=2, num_features=10,
@@ -1505,6 +1513,10 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     """
     Génère une carte tactique hexagonale (1 hex = 25 m).
     Par défaut 20×20 = 500 m × 500 m.
+
+    NOUVEAU v2.9.30 : FIX _border_distance POUR GRILLE IMPAIRE
+      - max_dist = (min(w,h) - 1) / 2.0
+      - Centre exact grille impaire (5,5) dans 11x11 → distance = 1.0
 
     NOUVEAU v2.9.29 : FIX FALLOFF APRÈS NORMALISATION
       - Le falloff côtier est appliqué APRÈS _normalize_grid() dans make_biome_map_advanced
@@ -1640,7 +1652,7 @@ def deserialiser_grid_hex(data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.29)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.30)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
