@@ -16,18 +16,9 @@ import { useRegionCenters } from '@/hooks/useRegionCenters';
 // ===========================================================================
 
 const BIOME_COLORS: Record<string, string> = {
-  PL: '#8FBC8F', // Plaines - vert sauge
-  FO: '#2E8B57', // Forêt - vert mer
-  MO: '#708090', // Montagne - gris ardoise
-  DE: '#DEB887', // Désert - bois clair
-  MA: '#556B2F', // Marais - olive foncé
-  EA: '#4682B4', // Océan - bleu acier
-  JU: '#006400', // Jungle - vert foncé
-  TU: '#B0E0E6', // Toundra - cyan clair
-  VI: '#D2B48C', // Village - tan
-  CD: '#A0522D', // Cité - brun
-  DN: '#4B0082', // Donjon - indigo
-  UD: '#191970', // Underdark - bleu nuit
+  PL: '#8FBC8F', FO: '#2E8B57', MO: '#708090', DE: '#DEB887', MA: '#556B2F',
+  EA: '#4682B4', JU: '#006400', TU: '#B0E0E6', VI: '#D2B48C', CD: '#A0522D',
+  DN: '#4B0082', UD: '#191970',
 };
 
 const BIOME_ICONS: Record<string, string> = {
@@ -39,24 +30,17 @@ const BIOME_ICONS: Record<string, string> = {
 // UTILITAIRES : CONVERSION DE COULEURS ET MODULATION PAR ALTITUDE
 // ===========================================================================
 
-/** Convertit une couleur hex (#RRGGBB) en RGB [0-255] */
 function hexToRgb(hex: string): [number, number, number] {
   const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
   if (!result) return [128, 128, 128];
-  return [
-    parseInt(result[1], 16),
-    parseInt(result[2], 16),
-    parseInt(result[3], 16),
-  ];
+  return [parseInt(result[1], 16), parseInt(result[2], 16), parseInt(result[3], 16)];
 }
 
-/** Convertit RGB [0-255] en HSL [0-1] */
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   r /= 255; g /= 255; b /= 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b);
   let h = 0, s = 0;
   const l = (max + min) / 2;
-
   if (max !== min) {
     const d = max - min;
     s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
@@ -67,11 +51,9 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
     }
     h /= 6;
   }
-
   return [h, s, l];
 }
 
-/** Convertit HSL [0-1] en hex (#RRGGBB) */
 function hslToHex(h: number, s: number, l: number): string {
   const hue2rgb = (p: number, q: number, t: number) => {
     if (t < 0) t += 1;
@@ -81,7 +63,6 @@ function hslToHex(h: number, s: number, l: number): string {
     if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
     return p;
   };
-
   let r, g, b;
   if (s === 0) {
     r = g = b = l;
@@ -92,29 +73,18 @@ function hslToHex(h: number, s: number, l: number): string {
     g = hue2rgb(p, q, h);
     b = hue2rgb(p, q, h - 1/3);
   }
-
   const toHex = (x: number) => {
     const hex = Math.round(x * 255).toString(16);
     return hex.length === 1 ? '0' + hex : hex;
   };
-
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
-/**
- * Module la luminosité d'une couleur selon l'altitude.
- * Altitude haute (montagne, ~1.0) → luminosité réduite de 35%
- * Altitude basse (mer, ~0.0) → luminosité augmentée de 10%
- *
- * Formule : L_new = L * (0.65 + 0.45 * (1 - elevation))
- */
 function modulateColorByElevation(hexColor: string, elevation: number): string {
   const [r, g, b] = hexToRgb(hexColor);
   const [h, s, l] = rgbToHsl(r, g, b);
-
   const factor = 0.65 + 0.45 * (1 - elevation);
   const newL = Math.min(1.0, Math.max(0.0, l * factor));
-
   return hslToHex(h, s, newL);
 }
 
@@ -134,22 +104,19 @@ interface Props {
 // ===========================================================================
 
 export default function HexMap({ grid, worldId, continentId, level }: Props) {
-  // Store Zustand
   const { selectedTile, selectTile } = useWorldStore();
 
-  // État de la vue (zoom/pan)
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [hovered, setHovered] = useState<HexPosition | null>(null);
   const dragging = useRef(false);
   const start = useRef({ x: 0, y: 0 });
 
-  // État des overlays
   const [realm, setRealm] = useState<number[][] | null>(null);
   const [zonesGuerre, setZonesGuerre] = useState<[number, number, string, string][] | null>(null);
   const [regionNames, setRegionNames] = useState<Record<number, string>>({});
   const [elevation, setElevation] = useState<number[][] | null>(null);
-  const [mondeDyn, setMondeDyn] = useState<any | null>(null);  // ← NOUVEAU v2.19.18
+  const [mondeDyn, setMondeDyn] = useState<any | null>(null);
   const [showBorders, setShowBorders] = useState(true);
   const [showWars, setShowWars] = useState(true);
   const [showLabels, setShowLabels] = useState(false);
@@ -157,14 +124,10 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const [showRelief, setShowRelief] = useState(true);
   const [loadingOverlays, setLoadingOverlays] = useState(false);
 
-  // ===========================================================================
-  // NOUVEAU v2.19.16 : Biome survolé pour la légende dynamique
-  // ===========================================================================
+  // Légende dynamique (v2.19.16)
   const [hoveredBiome, setHoveredBiome] = useState<string | null>(null);
 
-  // ===========================================================================
-  // NOUVEAU v2.19.17 : Centres de régions partagés (WarZoneOverlay + RegionLabels)
-  // ===========================================================================
+  // Centres de régions partagés (v2.19.17)
   const regionCenters = useRegionCenters(realm, grid.width, grid.height);
 
   // ===========================================================================
@@ -179,9 +142,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
     y: h * (y + 0.5 * (x % 2)),
   }), [w, h]);
 
-  // ===========================================================================
-  // CACHE DE COULEURS MODULÉES (performance)
-  // ===========================================================================
   const colorCache = useMemo(() => {
     const cache = new Map<string, string>();
     return {
@@ -226,21 +186,21 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
         setRealm(null);
       }
 
-      // 2. Zones de guerre (fallback si monde_dynamique indisponible)
+      // 2. Zones de guerre (fallback)
       if (Array.isArray(guerres)) {
         setZonesGuerre(guerres);
       }
 
       // 3. Noms des régions
       const names: Record<number, string> = {};
-      if (dynamique && (Array.isArray(dynamique.regions) || typeof dynamique.regions === 'object')) {
+      if (dynamique) {
         const regs = Array.isArray(dynamique.regions)
           ? dynamique.regions
-          : Object.values(dynamique.regions);
+          : typeof dynamique.regions === 'object'
+          ? Object.values(dynamique.regions)
+          : [];
         (regs as any[]).forEach((r: any) => {
-          if (r && r.id != null && r.nom) {
-            names[r.id] = r.nom;
-          }
+          if (r && r.id != null && r.nom) names[r.id] = r.nom;
         });
       }
       if (Object.keys(names).length === 0 && heraldique) {
@@ -251,7 +211,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       }
       setRegionNames(names);
 
-      // 4. NOUVEAU v2.19.18 : conserver le monde dynamique brut (batailles + en_guerre)
+      // 4. Conserver le monde dynamique brut (batailles + en_guerre)
       setMondeDyn(dynamique ?? null);
 
       // 5. Élévation
@@ -266,29 +226,49 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   }, [worldId, continentId, level, grid.height, grid.width]);
 
   // ===========================================================================
-  // NOUVEAU v2.19.18 : Liens de guerre fusionnés
-  // (guerres actives via en_guerre + batailles récentes via dyn.batailles)
+  // NOUVEAU v2.19.18 : Liens de guerre fusionnés (champs RÉELS du backend)
+  // ===========================================================================
+  // Champs identifiés dans monde_dynamique.json :
+  //   - region_att_id / region_def_id (IDs des régions)
+  //   - region_att_nom / region_def_nom (noms des régions)
+  //   - annee (année de la bataille)
+  //   - en_guerre : None (pas de guerres actives déclarées)
   // ===========================================================================
   const warLinks = useMemo<WarLink[]>(() => {
     const links: WarLink[] = [];
     const seen = new Set<string>();
-    const addLink = (a: number, b: number, active: boolean) => {
-      if (a === b) return;
+
+    const addLink = (
+      a: number, b: number, active: boolean,
+      nomA?: string, nomB?: string
+    ) => {
+      if (a === b || a == null || b == null) return;
       const key = [a, b].sort((x, y) => x - y).join('|');
       if (seen.has(key)) return;
       seen.add(key);
+
       const ra = regionsById[a];
       const rb = regionsById[b];
-      if (!ra?.capital || !rb?.capital) return;
+
+      // Fallback : capitale → centre de masse
+      const posA = ra?.capital
+        ? { x: ra.capital[0], y: ra.capital[1] }
+        : regionCenters[a] ?? null;
+      const posB = rb?.capital
+        ? { x: rb.capital[0], y: rb.capital[1] }
+        : regionCenters[b] ?? null;
+
+      if (!posA || !posB) return;
+
       links.push({
-        x1: ra.capital[0], y1: ra.capital[1], nom1: ra.nom ?? `Région ${a}`,
-        x2: rb.capital[0], y2: rb.capital[1], nom2: rb.nom ?? `Région ${b}`,
+        x1: posA.x, y1: posA.y, nom1: nomA ?? ra?.nom ?? `Région ${a}`,
+        x2: posB.x, y2: posB.y, nom2: nomB ?? rb?.nom ?? `Région ${b}`,
         active,
       });
     };
 
+    // Fallback : ancien format zonesGuerre
     if (!mondeDyn?.regions) {
-      // Fallback : ancien format zonesGuerre (résolution par noms)
       if (Array.isArray(zonesGuerre)) {
         for (const [x1, y1, nom1, nom2] of zonesGuerre) {
           const key = [nom1, nom2].sort().join('|');
@@ -300,32 +280,59 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       return links;
     }
 
-    // Index des régions par id (objet ou tableau selon la version du backend)
+    // Index des régions par id (objet ou tableau selon backend)
     const regionsById: Record<number, any> = Array.isArray(mondeDyn.regions)
       ? Object.fromEntries(mondeDyn.regions.map((r: any) => [r.id, r]))
       : mondeDyn.regions;
 
-    // 1. Guerres actives : champ en_guerre des régions
+    // 1. Guerres actives : en_guerre / guerres / wars / enemies
     for (const [idStr, r] of Object.entries(regionsById)) {
       const id = parseInt(idStr);
-      const enemies: number[] = (r as any).en_guerre ?? (r as any).guerres ?? [];
+      const enemies: number[] =
+        (r as any).en_guerre ??
+        (r as any).guerres ??
+        (r as any).wars ??
+        (r as any).enemies ??
+        (r as any).at_war_with ??
+        [];
       for (const enemyId of enemies) addLink(id, enemyId, true);
     }
 
-    // 2. Batailles récentes (dernière année) : source des batailles simulées
+    // 2. Batailles récentes : champs RÉELS identifiés dans le JSON
     const annee = mondeDyn.annee ?? mondeDyn.year ?? 0;
-    const batailles: any[] = mondeDyn.batailles ?? mondeDyn.battles ?? [];
+    const batailles: any[] =
+      mondeDyn.batailles ??
+      mondeDyn.battles ??
+      mondeDyn.combats ??
+      [];
+
     for (const b of batailles) {
-      const an = b.annee ?? b.year ?? 0;
-      if (an < annee - 1) continue;  // ignorer les batailles trop anciennes
-      const att = b.attacker_id ?? b.att_id ?? b.att;
-      const def = b.defender_id ?? b.def_id ?? b.def;
-      if (att == null || def == null) continue;
-      addLink(att, def, false);
+      const an = b.annee ?? b.year ?? b.an ?? 0;
+      if (an < annee - 2) continue;  // Fenêtre élargie à 2 ans
+
+      // ✅ Champs RÉELS du backend (identifiés par diagnostic)
+      const att = b.region_att_id ?? b.attacker_id ?? b.att_id ?? b.att ?? null;
+      const def = b.region_def_id ?? b.defender_id ?? b.def_id ?? b.def ?? null;
+
+      if (att == null || def == null) {
+        console.warn('[WarLinks] Bataille sans IDs:', b);
+        continue;
+      }
+
+      // Noms explicites depuis la bataille
+      const nomAtt = b.region_att_nom ?? b.attacker_name ?? undefined;
+      const nomDef = b.region_def_nom ?? b.defender_name ?? undefined;
+
+      addLink(parseInt(att), parseInt(def), false, nomAtt, nomDef);
     }
 
+    console.log(
+      `[WarLinks] ${links.length} liens générés ` +
+      `(${links.filter(l => l.active).length} actifs, ` +
+      `${links.filter(l => !l.active).length} récents)`
+    );
     return links;
-  }, [mondeDyn, zonesGuerre]);
+  }, [mondeDyn, zonesGuerre, regionCenters]);
 
   // ===========================================================================
   // GESTIONNAIRES D'ÉVÉNEMENTS SOURIS
@@ -342,10 +349,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
 
   const onMouseMove = (e: React.MouseEvent) => {
     if (dragging.current) {
-      setPan({
-        x: e.clientX - start.current.x,
-        y: e.clientY - start.current.y,
-      });
+      setPan({ x: e.clientX - start.current.x, y: e.clientY - start.current.y });
     }
   };
 
@@ -357,19 +361,11 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
     ? grid?.tiles?.[hovered.y]?.[hovered.x] ?? null
     : null;
 
-  // Altitude calculée à la volée (plus de state séparé)
   const hoveredAltitude = hovered && elevation
     ? (elevation[hovered.y]?.[hovered.x] ?? null)
     : null;
 
-  // ===========================================================================
-  // NOUVEAU v2.19.17 : Masquer les guerres au niveau tactique (trop de chevauchement)
-  // ===========================================================================
   const showWarsEnabled = showWars && level !== 'tactique';
-
-  // ===========================================================================
-  // RENDU
-  // ===========================================================================
   const hasTiles = grid?.tiles && grid.tiles.length > 0;
 
   return (
@@ -450,7 +446,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       </div>
 
       {/* =================================================================== */}
-      {/* NOUVEAU v2.19.16 : LÉGENDE DYNAMIQUE (apparaît au survol d'un biome) */}
+      {/* LÉGENDE DYNAMIQUE (apparaît au survol d'un biome) */}
       {/* =================================================================== */}
       <div
         className={`absolute bottom-4 left-4 z-10 transition-all duration-300 ease-out ${
@@ -460,7 +456,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
         }`}
       >
         <div className="bg-slate-800/95 backdrop-blur rounded-lg p-3 border border-slate-700 shadow-lg min-w-[200px]">
-          {/* En-tête : niveau + biome survolé */}
           <div className="flex items-center justify-between mb-2 pb-2 border-b border-slate-700">
             <p className="text-xs font-bold text-slate-300">
               Niveau : <span className="text-blue-400">{level}</span>
@@ -478,7 +473,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
             )}
           </div>
 
-          {/* Grille des biomes avec le survolé mis en évidence */}
           <div className="grid grid-cols-4 gap-1.5 text-xs">
             {Object.entries(BIOME_ICONS).map(([b, ic]) => {
               const isHovered = b === hoveredBiome;
@@ -507,7 +501,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
             })}
           </div>
 
-          {/* Indicateur de zoom */}
           <p className="text-[9px] text-slate-500 mt-2 text-center font-mono">
             Zoom : {(zoom * 100).toFixed(0)}%
           </p>
@@ -612,7 +605,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* NOUVEAU v2.19.17 : FRONTIÈRES POLITIQUES (sans guerres) */}
+          {/* FRONTIÈRES POLITIQUES */}
           {/* ---------------------------------------------------------------- */}
           {showBorders && realm && (
             <HexOverlay
@@ -627,8 +620,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* NOUVEAU v2.19.18 : VECTEURS DE GUERRE FUSIONNÉS */}
-          {/* (guerres actives pleines + batailles récentes pointillées) */}
+          {/* VECTEURS DE GUERRE FUSIONNÉS (v2.19.18 — champs réels) */}
           {/* ---------------------------------------------------------------- */}
           {showWarsEnabled && warLinks.length > 0 && (
             <WarZoneOverlay
@@ -639,7 +631,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* NOUVEAU v2.19.17 : LABELS CENTRÉS SUR LES RÉGIONS (centres partagés) */}
+          {/* LABELS CENTRÉS SUR LES RÉGIONS */}
           {/* ---------------------------------------------------------------- */}
           {showLabels && realm && (
             <RegionLabels
@@ -670,7 +662,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
       </svg>
 
       {/* =================================================================== */}
-      {/* TOOLTIP UNIQUE AU SURVOL (ID + position + biome + altitude) */}
+      {/* TOOLTIP UNIQUE AU SURVOL */}
       {/* =================================================================== */}
       {hovered && tile && (
         <TileTooltip
