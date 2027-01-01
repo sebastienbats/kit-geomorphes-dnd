@@ -100,6 +100,27 @@ export default function WorldView({ worldId, continentId, setContinent, setLevel
     setLevel('continent');
   };
 
+  // ===========================================================================
+  // FIX v2.19.15 : Lecture robuste du nombre de royaumes
+  // ===========================================================================
+  // Chaîne de fallback (du plus fiable au moins fiable) :
+  //   1. meta.nb_royaumes           ← FIX v2.19.15 : champ explicite backend
+  //   2. meta.heraldique.royaumes_count ← v2.19.14 : imbriqué mais correct
+  //   3. meta.royaumes              ← v2.10 : nombre DEMANDÉ (peut différer)
+  //   4. 0                          ← fallback par défaut
+  //
+  // ⚠️  NE PAS UTILISER : dyn.nb_regions (c'est le nombre de régions TACTIQUES,
+  //     soit ~8× le nombre de royaumes)
+  // ===========================================================================
+  const getNbRoyaumes = (meta: any): number => {
+    return (
+      meta?.nb_royaumes ??
+      meta?.heraldique?.royaumes_count ??
+      meta?.royaumes ??
+      0
+    );
+  };
+
   if (loading) {
     return (
       <div className="absolute inset-0 flex items-center justify-center bg-slate-950">
@@ -144,8 +165,15 @@ export default function WorldView({ worldId, continentId, setContinent, setLevel
         {continents.map((c, idx) => {
           const isCurrent = c.cid === continentId;
           const isHovered = hoveredCid === c.cid;
-          const royaumes = c.meta?.royaumes_count || c.dyn?.nb_regions || 0;
-          const population = c.dyn?.population_totale || 0;
+
+          // ✅ FIX v2.19.15 : lecture robuste du nombre de royaumes
+          const royaumes = getNbRoyaumes(c.meta);
+
+          // Nombre de régions tactiques (pour affichage "Régions")
+          const nbRegions = c.dyn?.nb_regions ?? 0;
+
+          // Population
+          const population = c.dyn?.population_totale ?? 0;
 
           return (
             <button
@@ -201,7 +229,7 @@ export default function WorldView({ worldId, continentId, setContinent, setLevel
                 <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                   <Stat icon={Crown} label="Royaumes" value={String(royaumes)} />
                   <Stat icon={Users} label="Pop." value={population > 0 ? `${(population / 1000).toFixed(0)}k` : '?'} />
-                  <Stat icon={MapPin} label="Régions" value={String(c.dyn?.nb_regions || c.grid.tiles.flat().length)} />
+                  <Stat icon={MapPin} label="Régions" value={String(nbRegions)} />
                 </div>
               </div>
             </button>
