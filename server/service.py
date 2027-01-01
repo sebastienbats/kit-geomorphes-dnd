@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.14 (PARAMÈTRES CÔTIERS FRACTALS)
+Couche service du Kit Géomorphes Web — v2.19.15 (FIX NB_ROYAUMES EXPLICITE)
 ===================================================================================
 
 ARCHITECTURE :
@@ -92,12 +92,12 @@ CORRECTIFS :
   v2.19.11 : RÉCONCILIATION BIOME ↔ ÉLÉVATION
   v2.19.12 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
   v2.19.13 : OCÉAN CÔTIER + LISERÉ FRACTAL
-  v2.19.14 (NOUVEAU) : PARAMÈTRES CÔTIERS FRACTALS APPLIQUÉS
-    * Continent : ocean_border_strength = 0.45
-    * Royaume/Duché : coastal_fringe_strength = 0.15
-    * Tactique : coastal_fringe_strength = 0.12
-    * Métadonnées mises à jour avec coastal_config
-    * Nécessite la régénération des mondes existants
+  v2.19.14 : PARAMÈTRES CÔTIERS FRACTALS APPLIQUÉS
+  v2.19.15 (NOUVEAU) : FIX NB_ROYAUMES EXPLICITE DANS META.JSON
+    * Ajoute "nb_royaumes" au niveau racine de meta.json
+    * Permet au frontend de lire directement le nombre de royaumes
+    * Résout le bug d'affichage (×8) dans la Vue Monde
+    * Rétrocompatible : les anciens mondes n'ont pas ce champ
 """
 import io
 import json
@@ -888,7 +888,7 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.14 : PARAMÈTRES CÔTIERS FRACTALS)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.15 : NB_ROYAUMES EXPLICITE)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
@@ -1150,10 +1150,21 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     print(f"[quetes] Continent {cid} : {len(quetes)} quêtes générées (avec PNJ donneurs)")
     job.pct = 96
 
-    # PARTIE H : MÉTADONNÉES
+    # ===========================================================================
+    # PARTIE H : MÉTADONNÉES (v2.19.15 : nb_royaumes explicite)
+    # ===========================================================================
+    # FIX v2.19.15 : "nb_royaumes" est maintenant au niveau racine de meta.json
+    # pour que le frontend WorldView.tsx puisse le lire directement sans
+    # devoir naviguer dans heraldique.royaumes_count.
+    # ===========================================================================
+    nb_royaumes = len(fiches_heraldiques["royaumes"])
+    print(f"[meta] nb_royaumes = {nb_royaumes} (générés), {royaumes} (demandés)")
+
     _save_json(cb / "meta.json", {
         "seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
         "name": nom_continent, "created": time.time(),
+        # NOUVEAU v2.19.15 : Nombre explicite de royaumes (au niveau racine)
+        "nb_royaumes": nb_royaumes,
         "levels": {
             "continent": {"w": w, "h": h, "scale": "25km"},
             "royaume": {"w": 10, "h": 7, "scale": "5km"},
@@ -1163,7 +1174,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         "quetes_count": len(quetes),
         "heraldique": {
             "continent": fiches_heraldiques["continent"]["nom"],
-            "royaumes_count": len(fiches_heraldiques["royaumes"]),
+            "royaumes_count": nb_royaumes,
             "duches_count": len(fiches_heraldiques["duches"]),
             "baronnies_count": len(fiches_heraldiques["baronnies"]),
         },
@@ -1202,7 +1213,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.14)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.15)")
     job.pct = 97
 
     return {
