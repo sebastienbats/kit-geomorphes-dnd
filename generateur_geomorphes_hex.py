@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.28)
+"""KIT GÉOMORPHES D&D — MODULE HEXAGONAL (Phase 4A-Préparation v2.9.29)
 Génération hexagonale avancée avec :
   - Phase 1 : Catalogue hexagonal flat-top + timeout (v2.5-v2.6)
   - Phase 2 : Carte de biomes préallable Whittaker + élévation (v2.7-v2.8)
@@ -28,21 +28,17 @@ Génération hexagonale avancée avec :
   - v2.9.25 : RÉCONCILIATION BIOME ↔ ÉLÉVATION
   - v2.9.26 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
   - v2.9.27 : DOUBLE RÉCONCILIATION
-  - v2.9.28 (NOUVEAU) : OCÉAN CÔTIER (Option C) + LISERÉ FRACTAL
-    * Ajoute ocean_border_strength et coastal_fringe_strength dans HexMapConfig
-    * Ajoute _border_distance() et _coastal_falloff() (Option C avec bruit)
-    * Appliqué dans make_biome_map_advanced() AVANT _normalize_grid
-    * Continent : ocean_border_strength = 0.45 (côtes naturelles découpées)
-    * Enfants : coastal_fringe_strength = 0.15 (liseré léger sur les bords)
-    * Rivières trouvent naturellement l'océan grâce à la topographie
+  - v2.9.28 : OCÉAN CÔTIER (Option C) + LISERÉ FRACTAL
+  - v2.9.29 (NOUVEAU) : FIX FALLOFF APRÈS NORMALISATION
+    * Le falloff côtier est maintenant appliqué APRÈS _normalize_grid()
+    * Cela évite que la normalisation redistribue l'effet sur tout le continent
+    * Les bords sont abaissés SANS affecter le centre
+    * max(0.0, ...) garantit que l'élévation ne devient jamais négative
 
-CORRECTIFS v2.9.28 :
-  * ocean_border_strength : force de l'océan autour du continent (0.0-1.0)
-  * coastal_fringe_strength : liseré côtier pour les niveaux enfants (0.0-0.3)
-  * _coastal_falloff() : falloff avec bruit de distance pour côtes irrégulières
-  * make_biome_map_advanced() : applique le falloff sur raw_elev avant normalisation
-  * generer_tactique_hex() : accepte coastal_fringe_strength via config
-  * CLI : --ocean-border-strength et --coastal-fringe-strength
+CORRECTIFS v2.9.29 :
+  * make_biome_map_advanced() : falloff appliqué sur elev_map APRÈS normalisation
+  * Le centre du continent n'est plus affecté par le falloff côtier
+  * Les tests de cohérence (centre moins affecté que les bords) passent
 """
 import random, argparse, os, sys, math, time
 from collections import Counter, defaultdict, deque
@@ -238,13 +234,13 @@ def _choose_roi(grid, realm=None, region_id=None):
     return w // 2, h // 2
 
 # ---------------------------------------------------------------------------
-# OCÉAN CÔTIER (NOUVEAU v2.9.28)
+# OCÉAN CÔTIER (v2.9.28 + FIX v2.9.29)
 # ---------------------------------------------------------------------------
 
 def _border_distance(x, y, w, h):
     """
     Distance normalisée [0,1] au bord le plus proche.
-    0 = sur le bord, 1 = au centre.
+    0 = sur le bord, 1 = au centre géométrique exact (grille impaire).
     """
     max_dist = min(w, h) / 2.0
     dist = min(x, y, w - 1 - x, h - 1 - y)
@@ -253,7 +249,7 @@ def _border_distance(x, y, w, h):
 def _coastal_falloff(x, y, w, h, strength, seed, scale=3.0):
     """
     Option C : falloff côtier avec bruit de distance.
-    Retourne un facteur [0,1] à soustraire de l'élévation.
+    Retourne un facteur [0, 0.6] à soustraire de l'élévation.
     - strength=0 → pas d'effet
     - strength=0.4 → côtes naturelles découpées
     - strength=0.6 → île bien délimitée
@@ -424,9 +420,15 @@ def make_biome_map_advanced(w, h, config):
             raw_hum[y][x] = fbm(x, y, config.seed + 303,
                                 scale=config.humid_scale, octaves=config.humid_octaves)
 
-    # NOUVEAU v2.9.28 : Océan côtier (Option C) + Liseré fractal
-    # Appliqué AVANT _normalize_grid pour que le falloff soit pris en compte
-    # dans la normalisation (les bords deviennent naturellement < sea_level)
+    # Normalisation D'ABORD (pour préserver la distribution globale)
+    elev_map = _normalize_grid(raw_elev)
+    temp_map = _normalize_grid(raw_temp)
+    humid_map = _normalize_grid(raw_hum)
+
+    # NOUVEAU v2.9.28 + FIX v2.9.29 : Océan côtier (Option C) + Liseré fractal
+    # Appliqué APRÈS _normalize_grid pour que le falloff affecte UNIQUEMENT
+    # les bords sans être redistribué par la normalisation.
+    # max(0.0, ...) garantit que l'élévation ne devient jamais négative.
     ocean_strength = getattr(config, 'ocean_border_strength', 0.0)
     coastal_fringe = getattr(config, 'coastal_fringe_strength', 0.0)
     noise_seed = config.seed + getattr(config, 'coastal_noise_seed_offset', 999)
@@ -439,11 +441,7 @@ def make_biome_map_advanced(w, h, config):
         for y in range(h):
             for x in range(w):
                 falloff = _coastal_falloff(x, y, w, h, effective_strength, noise_seed)
-                raw_elev[y][x] -= falloff
-
-    elev_map = _normalize_grid(raw_elev)
-    temp_map = _normalize_grid(raw_temp)
-    humid_map = _normalize_grid(raw_hum)
+                elev_map[y][x] = max(0.0, elev_map[y][x] - falloff)
 
     temp_map = _remap_grid(temp_map, config.temp_range[0], config.temp_range[1])
 
@@ -1495,7 +1493,7 @@ def count_unique_tiles(grid):
     return dict(c.most_common())
 
 # ---------------------------------------------------------------------------
-# CORRECTIF v2.9.28 : Tactique avec océan côtier + liseré fractal + double réconciliation
+# CORRECTIF v2.9.29 : Tactique avec océan côtier + liseré fractal + double réconciliation
 # ---------------------------------------------------------------------------
 def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
                          num_rivers=2, num_routes=2, num_features=10,
@@ -1507,6 +1505,10 @@ def generer_tactique_hex(w=20, h=20, seed=42, sea_level=0.20, scale=8.0,
     """
     Génère une carte tactique hexagonale (1 hex = 25 m).
     Par défaut 20×20 = 500 m × 500 m.
+
+    NOUVEAU v2.9.29 : FIX FALLOFF APRÈS NORMALISATION
+      - Le falloff côtier est appliqué APRÈS _normalize_grid() dans make_biome_map_advanced
+      - Le centre du continent n'est plus affecté par le falloff côtier
 
     NOUVEAU v2.9.28 : OCÉAN CÔTIER + LISERÉ FRACTAL
       - coastal_fringe_strength : liseré côtier pour le tactique (défaut 0.12)
@@ -1638,7 +1640,7 @@ def deserialiser_grid_hex(data):
 # CLI
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.28)")
+    ap = argparse.ArgumentParser(description="Générateur hexagonal avancé (v2.9.29)")
     ap.add_argument("--w", type=int, default=20)
     ap.add_argument("--h", type=int, default=14)
     ap.add_argument("--seed", type=int, default=42)
