@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.19.14
+TEST GLOBAL SERVICE v2.19.15
 ==============================
-Valide toutes les fonctions API de service.py v2.19.14, incluant :
+Valide toutes les fonctions API de service.py v2.19.15, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
   * L'équilibre systémique du monde dynamique
   * Les PNJ donneurs de quêtes et de rencontre
@@ -13,6 +13,7 @@ Valide toutes les fonctions API de service.py v2.19.14, incluant :
   * [NOUVEAU v2.19.14] Paramètres côtiers fractals (océan + liseré)
   * [NOUVEAU v2.19.14] Héritage topographique (mix 85/15)
   * [NOUVEAU v2.19.14] Réconciliation biome/élévation
+  * [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json (fix Vue Monde ×8)
 
 Tests effectués :
   1. Création et chargement d'un monde
@@ -28,9 +29,11 @@ Tests effectués :
   11. Événements MJ (déclenchement, stats, chaînes, bulletin)
   12. Audit des modules (16/16)
   13. Test direct de _est_nom_par_defaut()
-  14. [NOUVEAU] Paramètres côtiers fractals (meta.json)
-  15. [NOUVEAU] Héritage topographique (élévation parent/enfant)
-  16. [NOUVEAU] Océan côtier (tuiles EA sur les bords)
+  14. Paramètres côtiers fractals (meta.json)
+  15. Héritage topographique (élévation parent/enfant)
+  16. Océan côtier (tuiles EA sur les bords)
+  17. Réconciliation biome/élévation
+  18. [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json
 """
 import sys
 import time
@@ -43,14 +46,14 @@ sys.path.insert(0, str(ROOT))
 from server import service as S
 
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.19.14 (Narration + PNJ + Donjons + Combats + Événements + Côtier)")
+print("TEST GLOBAL SERVICE v2.19.15 (Narration + PNJ + Donjons + Combats + Événements + Côtier + nb_royaumes)")
 print("=" * 70)
 
 # ===========================================================================
 # 1. CRÉATION ET CHARGEMENT D'UN MONDE
 # ===========================================================================
 print("\n🔧 Étape 1 : Création d'un monde...")
-wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV21914')
+wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV21915')
 print(f"   ✅ World: {wid}, Seed: {seed}")
 print("   ⏳ Attente de la génération (30s)...")
 time.sleep(30)
@@ -304,9 +307,9 @@ print(f"   ✅ {nb_tests_reussis}/{nb_tests_total} tests de détection réussis"
 assert nb_tests_reussis == nb_tests_total, "Certains tests de détection ont échoué"
 
 # ===========================================================================
-# 14. PARAMÈTRES CÔTIERS FRACTALS (NOUVEAU v2.19.14)
+# 14. PARAMÈTRES CÔTIERS FRACTALS (v2.19.14)
 # ===========================================================================
-print(f"\n🌊 Étape 15 : Paramètres côtiers fractals (NOUVEAU v2.19.14)...")
+print(f"\n🌊 Étape 15 : Paramètres côtiers fractals (v2.19.14)...")
 
 # Charger meta.json pour vérifier coastal_config
 meta_path = W['bundle'] / 'meta.json'
@@ -336,9 +339,9 @@ assert 'description' in coastal_config, "Descriptions manquantes"
 print(f"   ✅ Paramètres côtiers validés")
 
 # ===========================================================================
-# 15. HÉRITAGE TOPOGRAPHIQUE (NOUVEAU v2.19.14)
+# 15. HÉRITAGE TOPOGRAPHIQUE (v2.19.14)
 # ===========================================================================
-print(f"\n🏔️  Étape 16 : Héritage topographique (NOUVEAU v2.19.14)...")
+print(f"\n🏔️  Étape 16 : Héritage topographique (v2.19.14)...")
 
 # Vérifier que topographic_inheritance existe dans meta.json
 assert 'topographic_inheritance' in meta, "topographic_inheritance manquant dans meta.json"
@@ -361,9 +364,9 @@ assert topo_inherit.get('duche_roi') is not None, "Duché ROI manquant"
 print(f"   ✅ Héritage topographique validé")
 
 # ===========================================================================
-# 16. OCÉAN CÔTIER (NOUVEAU v2.19.14)
+# 16. OCÉAN CÔTIER (v2.19.14)
 # ===========================================================================
-print(f"\n🌊 Étape 17 : Océan côtier (NOUVEAU v2.19.14)...")
+print(f"\n🌊 Étape 17 : Océan côtier (v2.19.14)...")
 
 # Charger l'élévation du continent pour vérifier la présence de tuiles EA
 elev_continent_path = W['bundle'] / 'elev_continent.json'
@@ -407,9 +410,9 @@ else:
     print(f"   ⚠️  elev_continent.json non trouvé (test ignoré)")
 
 # ===========================================================================
-# 17. RÉCONCILIATION BIOME/ÉLÉVATION (NOUVEAU v2.19.14)
+# 17. RÉCONCILIATION BIOME/ÉLÉVATION (v2.19.14)
 # ===========================================================================
-print(f"\n⚖️  Étape 18 : Réconciliation biome/élévation (NOUVEAU v2.19.14)...")
+print(f"\n⚖️  Étape 18 : Réconciliation biome/élévation (v2.19.14)...")
 
 # Charger une grille pour vérifier la cohérence
 grid_tactique = W.get('grid_tactique')
@@ -451,10 +454,41 @@ else:
     print(f"   ⚠️  grid_tactique non disponible (test ignoré)")
 
 # ===========================================================================
+# 18. NB_ROYAUMES EXPLICITE (NOUVEAU v2.19.15 — FIX BUG ×8)
+# ===========================================================================
+print(f"\n👑 Étape 19 : nb_royaumes explicite dans meta.json (NOUVEAU v2.19.15)...")
+
+# FIX v2.19.15 : Vérifier que nb_royaumes est au niveau RACINE de meta.json
+# (pas seulement imbriqué dans heraldique.royaumes_count)
+assert 'nb_royaumes' in meta, "nb_royaumes manquant dans meta.json (fix v2.19.15)"
+
+nb_royaumes_explicite = meta['nb_royaumes']
+nb_royaumes_heraldique = meta.get('heraldique', {}).get('royaumes_count', 0)
+nb_royaumes_demandes = meta.get('royaumes', 0)
+
+print(f"   nb_royaumes (racine) : {nb_royaumes_explicite}")
+print(f"   nb_royaumes (heraldique) : {nb_royaumes_heraldique}")
+print(f"   nb_royaumes (demandés) : {nb_royaumes_demandes}")
+
+# Vérifier la cohérence
+assert nb_royaumes_explicite == nb_royaumes_heraldique, \
+    f"Incohérence : nb_royaumes={nb_royaumes_explicite} != heraldique.royaumes_count={nb_royaumes_heraldique}"
+
+assert nb_royaumes_explicite > 0, "nb_royaumes doit être > 0"
+
+# Vérifier que ce n'est PAS le nombre de régions tactiques (bug ×8)
+nb_regions_tactiques = len(meta.get('monde_hex', {}).get('royaumes', [])) if 'monde_hex' in meta else 0
+if nb_regions_tactiques > 0:
+    assert nb_royaumes_explicite != nb_regions_tactiques, \
+        f"nb_royaumes ({nb_royaumes_explicite}) ne doit pas être égal au nombre de régions tactiques ({nb_regions_tactiques})"
+
+print(f"   ✅ nb_royaumes explicite validé ({nb_royaumes_explicite} royaumes)")
+
+# ===========================================================================
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.19.14 RÉUSSI")
+print("✅ TEST GLOBAL v2.19.15 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -468,12 +502,14 @@ print(f"   Combats Hexagonaux : ✅")
 print(f"   Événements MJ : ✅")
 print(f"   Audit (16/16 modules) : ✅")
 print(f"   Détection noms par défaut : ✅")
-print(f"   Paramètres côtiers fractals : ✅ (NOUVEAU v2.19.14)")
-print(f"   Héritage topographique : ✅ (NOUVEAU v2.19.14)")
-print(f"   Océan côtier : ✅ (NOUVEAU v2.19.14)")
-print(f"   Réconciliation biome/élévation : ✅ (NOUVEAU v2.19.14)")
+print(f"   Paramètres côtiers fractals : ✅ (v2.19.14)")
+print(f"   Héritage topographique : ✅ (v2.19.14)")
+print(f"   Océan côtier : ✅ (v2.19.14)")
+print(f"   Réconciliation biome/élévation : ✅ (v2.19.14)")
+print(f"   nb_royaumes explicite : ✅ (NOUVEAU v2.19.15 — fix bug ×8)")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.14 !")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.15 !")
+print("   La Vue Monde affichera maintenant le VRAI nombre de royaumes.")
 print("=" * 70)
 
 sys.exit(0)
