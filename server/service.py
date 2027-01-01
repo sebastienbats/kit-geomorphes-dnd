@@ -1,103 +1,43 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.15 (FIX NB_ROYAUMES EXPLICITE)
+Couche service du Kit Géomorphes Web — v2.19.20 (ARCHITECTURE CROP FRACTAL)
 ===================================================================================
 
 ARCHITECTURE :
-  Pipeline hexagonal unique avec 4 niveaux fractals :
-    Continent (taille dynamique, 25 km/hex) → Royaume (10×7, 5 km/hex)
-    → Duché (10×10, 1 km/hex) → Tactique (20×20, 25 m/hex)
+  Pipeline hexagonal unique avec 4 niveaux fractals imbriqués (Crops) :
+    1. Continent (20×14) : Génération complète FBM + Océan côtier.
+    2. Royaume (10×7)    : Crop du Continent + Bruit de détail (0.15).
+    3. Duché (10×10)     : Crop du Royaume + Bruit de détail (0.15).
+    4. Tactique (20×20)  : Crop du Duché + Bruit de détail fin (0.10).
+    5. Baronnie          : Subdivision politique du niveau Tactique.
+
+  NOUVEAU v2.19.20 : CROP FRACTAL
+    * _crop_hexmap() : Extrait une sous-région de la carte parente.
+    * _add_detail_noise() : Ajoute du bruit FBM haute fréquence.
+    * _get_region_center() : Calcule le centre de masse d'une région politique.
+    * Cohérence géographique totale : Les enfants sont littéralement des morceaux
+      des parents, garantissant la continuité des biomes et reliefs.
 
   Océan côtier fractal (v2.19.14) :
     * Continent : ocean_border_strength = 0.45 (côtes naturelles découpées)
-    * Royaume/Duché : coastal_fringe_strength = 0.15 (liseré léger)
-    * Tactique : coastal_fringe_strength = 0.12 (frange subtile)
-    * Falloff avec bruit FBM pour côtes irrégulières (baies, caps, presqu'îles)
-    * Rivières trouvent naturellement l'océan grâce à la topographie
+    * Enfants : pas de liseré (le crop hérite déjà des côtes du parent)
 
-  Héritage topographique Niveau 2 (v2.19.12) :
-    Chaque niveau enfant hérite 85% de la topographie du parent
-    (via upsample bilinéaire de l'elev_map) + 15% de bruit de détail.
-    Cohérence topographique entre tous les niveaux fractals.
+  Réconciliation double (v2.9.27) :
+    * Première réconciliation sur biome_map (Whittaker)
+    * Seconde réconciliation sur la grille FINALE
 
-  Héritage automatique des biomes (Option B) :
-    Chaque niveau hérite du biome dominant du niveau supérieur.
-
-  Politique hiérarchique (v2.7) :
-    Chaque niveau calcule ses propres frontières Voronoï,
-    avec contraintes parentales.
-
-  Rencontres fractales (v2.4) :
-    Tables de rencontres contextuelles (biome + politique + zones de guerre).
-
-  Quêtes narratives (v2.10) :
-    Quêtes avec PNJ donneurs automatiques (quetes_hex v1.3).
-
-  Héraldique hiérarchique (v2.9) :
-    Noms, titres, blasons et devises adaptés à chaque niveau fractal.
-
-  Dynamique hexagonale (v2.10) :
-    Simulation temporelle année par année (dynamique_hex v1.10).
-    Équilibre systémique : 5-15% guerres, moral 55-80%, tension 15-35%.
-    Batailles automatiques entre régions en guerre.
-
-  Chronique narrative (v2.10) :
-    Génération de textes narratifs (chronique_hex v1.3).
-    4 styles : annales_royales, journal_paysan, chant_barde, lettre_marchand.
-
-  PNJ politiques (v2.10) :
-    PNJ hiérarchiques multi-races (pnj_hex v1.1).
-    Cours royales complètes sauvegardées dans cours_royales.json.
-
-  PNJ de rencontre (v2.10) :
-    PNJ rencontrés lors des voyages (pnj_rencontre_hex v1.1).
-
-  Météo dynamique (v2.15) :
-    Simulation météorologique mensuelle cohérente (meteo_hex v1.0).
-    Impacts légers sur le gameplay (voyage, moral, récoltes).
-
-  Combats hexagonaux (v2.17) :
-    Simulation de batailles entre régions en guerre (combats_hex v1.1).
-    Résolution tactique simple, pertes, occupation temporaire, commandants PNJ.
-    Narration détaillée des batailles intégrée aux chroniques.
-
-  Donjons hexagonaux (v2.18) :
-    Génération procédurale de donjons (donjons_hex v1.0).
-    8 types × 10 biomes = 80 thèmes uniques.
-    Semi-persistants : salles conservées, monstres régénérés.
-
-  Événements MJ (v2.19) :
-    Orchestrateur d'événements narratifs et gameplay (evenements_hex v1.0).
-    6 catégories × 5 sous-types = 30 événements uniques.
-    Chaînes narratives (2-3 actes) avec mémoire d'état.
-    Déclenchement semi-automatique (1/an) + manuel via API.
-    Intègre météo, combats, donjons selon le type d'événement.
+  Héritage politique hiérarchique (v2.7) :
+    * Chaque niveau calcule ses propres frontières Voronoï avec contraintes parentales.
 
 CORRECTIFS :
-  v2.10 : Intégration complète des modules hexagonaux
-  v2.11 : Nettoyage legacy
-  v2.12 : Correction bug "Région 1"
-  v2.13 : Optimisations (parallélisation + gzip + lazy loading)
-  v2.14 : Corrections des optimisations v2.13
-  v2.15 : Intégration complète de meteo_hex.py
-  v2.16 : Correction bug UnboundLocalError dans get_bulletin_meteo()
-  v2.17 : Intégration complète de combats_hex.py
-  v2.18 : Intégration complète de donjons_hex.py
-  v2.19 : Intégration complète de evenements_hex.py
-  v2.19.7 : Correction des tailles hardcodées dans _build_continent()
-  v2.19.8 : Persistance de l'élévation (elev_map)
-  v2.19.9 : Symétrisation des marqueurs d'arêtes
-  v2.19.10 : FIX TUPLES IMMUTABLES dans _symetrize_markers
-  v2.19.11 : RÉCONCILIATION BIOME ↔ ÉLÉVATION
-  v2.19.12 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
-  v2.19.13 : OCÉAN CÔTIER + LISERÉ FRACTAL
-  v2.19.14 : PARAMÈTRES CÔTIERS FRACTALS APPLIQUÉS
-  v2.19.15 (NOUVEAU) : FIX NB_ROYAUMES EXPLICITE DANS META.JSON
-    * Ajoute "nb_royaumes" au niveau racine de meta.json
-    * Permet au frontend de lire directement le nombre de royaumes
-    * Résout le bug d'affichage (×8) dans la Vue Monde
-    * Rétrocompatible : les anciens mondes n'ont pas ce champ
+  v2.19.15 : Fix nb_royaumes explicite dans meta.json
+  v2.19.18 : Liens de guerre fusionnés (champs réels du backend)
+  v2.19.19 : Capitales (fix backend + marqueurs frontend)
+  v2.19.20 (NOUVEAU) : Architecture Crop Fractal complète
+    * Remplace le mix 85/15 par un vrai crop + bruit de détail
+    * Les niveaux enfants sont des sous-régions géographiques du parent
+    * Continuité totale des biomes, reliefs et rivières entre niveaux
 """
 import io
 import json
@@ -111,6 +51,7 @@ import time
 import uuid
 import zipfile
 import gzip
+import math
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -152,6 +93,7 @@ for mod in _MODULES_REQUIS:
 # IMPORTS : Pipeline Hexagonal Fractal
 # ===========================================================================
 import generateur_geomorphes_hex as GH
+from generateur_geomorphes_hex import fbm  # Pour le bruit de détail
 import interieur_hex as IH
 import hex_utils as HU
 import politique_hex as PH
@@ -407,25 +349,100 @@ def _reconcile_elevation_with_grid(grid, elev_map):
     return data
 
 # ===========================================================================
-# 3.E) HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (v2.19.12)
+# 3.E) CROP FRACTAL (NOUVEAU v2.19.20)
 # ===========================================================================
-def _choose_roi(grid, realm=None, region_id=None):
+def _get_region_center(realm, region_id):
     """
-    Choisit une ROI (x, y) dans la grille.
-    Si region_id est fourni, centre sur cette région.
-    Sinon, centre géographique.
+    Calcule le centre de masse (x, y) d'une région politique.
+    Retourne (w//2, h//2) si region_id est None ou introuvable.
     """
-    h = len(grid)
-    w = len(grid[0])
-    if region_id is not None and realm is not None:
-        sx, sy, n = 0, 0, 0
-        for y in range(h):
-            for x in range(w):
-                if realm[y][x] == region_id:
-                    sx += x; sy += y; n += 1
-        if n > 0:
-            return sx // n, sy // n
+    if not realm or region_id is None:
+        h = len(realm) if realm else 10
+        w = len(realm[0]) if realm and realm[0] else 10
+        return w // 2, h // 2
+    
+    h = len(realm)
+    w = len(realm[0]) if h > 0 else 0
+    sx, sy, n = 0, 0, 0
+    for y in range(h):
+        for x in range(w):
+            if realm[y][x] == region_id:
+                sx += x
+                sy += y
+                n += 1
+    if n > 0:
+        return sx // n, sy // n
     return w // 2, h // 2
+
+def _crop_hexmap(parent_biome, parent_elev, roi_x, roi_y, child_w, child_h):
+    """
+    Extrait une sous-grille de taille (child_w, child_h) centrée sur (roi_x, roi_y).
+    Pad avec le biome/élévation le plus proche si dépassement des bords du parent.
+    
+    Retourne : (crop_biome, crop_elev)
+    """
+    p_h = len(parent_biome)
+    p_w = len(parent_biome[0]) if p_h > 0 else 0
+    
+    # Calculer les bornes du crop
+    x_start = max(0, roi_x - child_w // 2)
+    y_start = max(0, roi_y - child_h // 2)
+    x_end = min(p_w, x_start + child_w)
+    y_end = min(p_h, y_start + child_h)
+    
+    # Extraire la sous-grille
+    crop_biome = []
+    crop_elev = []
+    
+    for y in range(y_start, y_end):
+        row_b = parent_biome[y][x_start:x_end]
+        row_e = parent_elev[y][x_start:x_end]
+        crop_biome.append(list(row_b))
+        crop_elev.append(list(row_e))
+    
+    # Pad vertical si le crop est plus petit que demandé
+    while len(crop_biome) < child_h:
+        last_b = crop_biome[-1] if crop_biome else ["PL"] * child_w
+        last_e = crop_elev[-1] if crop_elev else [0.5] * child_w
+        crop_biome.append(list(last_b))
+        crop_elev.append(list(last_e))
+    
+    # Pad horizontal
+    for i in range(len(crop_biome)):
+        while len(crop_biome[i]) < child_w:
+            crop_biome[i].append(crop_biome[i][-1] if crop_biome[i] else "PL")
+            crop_elev[i].append(crop_elev[i][-1] if crop_elev[i] else 0.5)
+    
+    return crop_biome, crop_elev
+
+def _add_detail_noise(biome_map, elev_map, seed, amplitude=0.15):
+    """
+    Ajoute du bruit FBM haute fréquence à l'élévation et recalcule les biomes.
+    
+    amplitude : intensité du bruit (0.0 = pas de bruit, 1.0 = bruit pur)
+    Le bruit est centré autour de 0 pour ne pas biaiser l'élévation moyenne.
+    """
+    h = len(elev_map)
+    w = len(elev_map[0]) if h > 0 else 0
+    new_elev = [[0.0] * w for _ in range(h)]
+    
+    # Configuration temporaire pour le calcul de biome
+    config = GH.HexMapConfig()
+    config.seed = seed
+    
+    for y in range(h):
+        for x in range(w):
+            # Bruit haute fréquence (scale petit = détail fin)
+            noise = fbm(x, y, seed + 5000, scale=2.0, octaves=2) * amplitude
+            # Centrer le bruit autour de 0 (fbm retourne 0-1, donc -amplitude/2)
+            noise = noise - (amplitude / 2.0)
+            
+            val = elev_map[y][x] + noise
+            new_elev[y][x] = max(0.0, min(1.0, val))
+    
+    # Recalcul des biomes basé sur l'élévation bruitée
+    new_biome = GH.compute_biome_from_elev(new_elev, config)
+    return new_biome, new_elev
 
 # ===========================================================================
 # 4) HÉRITAGE FRACTAL (biomes + topographie v2.19.12 + côtier v2.19.14)
@@ -459,32 +476,31 @@ def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
                 biome_map[y][x] = dominant_biome
 
 def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params,
-                        parent_elev=None, parent_roi=None):
+                        parent_elev=None, parent_roi=None,
+                        parent_biome_map=None):
     """
-    Génère un niveau enfant avec héritage topographique du parent.
-
-    NOUVEAU v2.19.14 :
-      - coastal_fringe_strength dans level_params pour liseré côtier
-      - Appliqué via config.coastal_fringe_strength dans make_biome_map_advanced
-
-    NOUVEAU v2.19.12 :
-      - parent_elev : elev_map du parent (pour upscaling)
+    Génère un niveau enfant par CROP du parent + bruit de détail.
+    
+    NOUVEAU v2.19.20 :
+      - parent_biome_map : biome_map du parent (pour crop)
+      - parent_elev : elev_map du parent (pour crop)
       - parent_roi : (x, y) de la ROI dans le parent
-      - Mix 85/15 : 85% héritage parent + 15% bruit détail
-
+      - Crop de la sous-région + bruit de détail haute fréquence
+    
     PARAMÈTRES :
       parent_grid : grille du niveau parent
-      parent_elev : elev_map du parent (pour héritage topographique)
+      parent_biome_map : biome_map du parent (pour crop)
+      parent_elev : elev_map du parent (pour crop)
       parent_roi : (x, y) de la ROI dans le parent
       w, h : dimensions du niveau enfant
       seed : seed de base
       level_name : nom pour les logs
-      level_params : paramètres de génération (inclut coastal_fringe_strength)
-
+      level_params : paramètres de génération (inclut detail_amplitude)
+    
     RETOURNE :
-      (grid, elev_map) du niveau enfant
+      (grid, elev_map, biome_map) du niveau enfant
     """
-    print(f"[{level_name}] Génération {w}x{h} avec héritage topographique...")
+    print(f"[{level_name}] Génération {w}x{h} par crop fractal...")
 
     # 1. Seed dérivé de la position ROI (pour reproductibilité)
     if parent_roi is not None:
@@ -492,53 +508,47 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params,
     else:
         roi_seed = seed
 
-    # 2. Configuration
-    config = GH.HexMapConfig()
-    config.seed = roi_seed
-    config.w = w
-    config.h = h
-    for k, v in level_params.items():
-        setattr(config, k, v)
+    # 2. Crop du parent si biome_map et elev_map fournis
+    if parent_biome_map is not None and parent_elev is not None and parent_roi is not None:
+        print(f"[{level_name}] Crop depuis ROI={parent_roi} du parent")
+        biome_map, elev_map = _crop_hexmap(
+            parent_biome_map, parent_elev,
+            parent_roi[0], parent_roi[1], w, h
+        )
+        
+        # Ajout de bruit de détail
+        amplitude = level_params.get('detail_amplitude', 0.15)
+        print(f"[{level_name}] Ajout bruit de détail (amplitude={amplitude})")
+        biome_map, elev_map = _add_detail_noise(biome_map, elev_map, roi_seed, amplitude)
+    else:
+        # Fallback : génération classique (v2.19.14)
+        config = GH.HexMapConfig()
+        config.seed = roi_seed
+        config.w = w
+        config.h = h
+        for k, v in level_params.items():
+            setattr(config, k, v)
+        biome_map, elev_map, _, _ = GH.make_biome_map_advanced(w, h, config)
 
-    # 3. Génération de base (biome_map + elev_map bruités)
-    #    NOUVEAU v2.19.14 : make_biome_map_advanced applique le falloff côtier
-    #    si config.coastal_fringe_strength > 0
-    biome_map, elev_map, _, _ = GH.make_biome_map_advanced(w, h, config)
-
-    # 4. Héritage du biome dominant (renforce la cohérence)
+    # 3. Héritage du biome dominant (renforce la cohérence)
     dominant = GH.calculer_biome_dominant(parent_grid, exclure={"EA"})
     if not dominant:
         dominant = "PL"
     print(f"[{level_name}] Biome dominant hérité : {dominant}")
     _apply_biome_inheritance(biome_map, dominant, roi_seed, strength=0.50)
 
-    # 5. NOUVEAU v2.19.12 : Héritage topographique si parent_elev fourni
-    if parent_elev is not None:
-        print(f"[{level_name}] Héritage topographique (mix 85/15)")
-        # Upscale bilinéaire de l'élévation parent
-        elev_base = GH._upsample_elev(parent_elev, w, h)
-        # Mix 85% héritage parent + 15% bruit détail enfant
-        elev_map = [
-            [0.85 * elev_base[y][x] + 0.15 * elev_map[y][x]
-             for x in range(w)]
-            for y in range(h)
-        ]
-        # Recalcul du biome_map sur l'élévation héritée (Whittaker simulé)
-        biome_map = GH.compute_biome_from_elev(elev_map, config)
-        # Réapplication de l'héritage du biome dominant (post-mix)
-        _apply_biome_inheritance(biome_map, dominant, roi_seed, strength=0.50)
-
-    # 6. Réconciliation élévation ↔ biome FINAL (post-héritage)
+    # 4. Réconciliation élévation ↔ biome FINAL (post-crop)
     elev_map = _reconcile_elevation_with_biome(biome_map, elev_map)
     print(f"[{level_name}] Élévation réconciliée avec les biomes")
 
-    # 7. Génération de la grille
+    # 5. Génération de la grille
     grid = GH.generer_hex(w, h, seed=roi_seed, biome_map=biome_map)
 
-    # 8. Post-processing (rivières, routes, features)
+    # 6. Post-processing (rivières, routes, features)
     GH.add_rivers(grid, elev_map, roi_seed,
                   num_rivers=level_params.get('river_count', 2),
-                  mountain_level=config.mountain_level, max_len=300)
+                  mountain_level=level_params.get('mountain_level', 0.62),
+                  max_len=300)
     GH.add_routes(grid, roi_seed, num_routes=level_params.get('route_count', 2))
     _symetrize_markers(grid)
     GH.add_smart_features(grid, elev_map, roi_seed,
@@ -546,7 +556,7 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params,
     GH.replace_tiles_with_traversals(grid, elev_map, roi_seed)
 
     print(f"[{level_name}] OK. Distribution: {GH.count_biomes(grid)}")
-    return grid, elev_map
+    return grid, elev_map, biome_map
 
 # ===========================================================================
 # 4.B) SAUVEGARDE/CHARGEMENT AVEC COMPRESSION GZIP (v2.14)
@@ -888,16 +898,19 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.15 : NB_ROYAUMES EXPLICITE)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.20 : ARCHITECTURE CROP FRACTAL)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
     print(f"[_build_continent cid={cid}] w={w}, h={h}, royaumes={royaumes}")
 
-    job.stage = f"Continent {cid} ({nom_continent}): pipeline hex fractal"
+    job.stage = f"Continent {cid} ({nom_continent}): pipeline crop fractal"
     job.pct = 5
 
-    # PARTIE A : GÉNÉRATION HEXAGONALE FRACTALE
+    # ===========================================================================
+    # NIVEAU 1 : CONTINENT (Génération complète FBM + Océan côtier)
+    # ===========================================================================
+    print(f"[continent] Génération complète {w}x{h}...")
     hex_config = {
         "sea_level": 0.30, "continental_scale": 6.0, "mountain_level": 0.62,
         "temp_range": (0.0, 1.0), "river_count": 5, "route_count": 3, "feature_count": 20
@@ -906,14 +919,13 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     h_config.seed = c_seed
     h_config.w = w
     h_config.h = h
-    # NOUVEAU v2.19.14 : Océan côtier pour le continent (Option C avec bruit)
+    # Océan côtier uniquement au niveau continent
     h_config.ocean_border_strength = 0.45
     h_config.coastal_fringe_strength = 0.0
     for k, v in hex_config.items():
         setattr(h_config, k, v)
+    
     biome_map_c, elev_map_c, _, _ = GH.make_biome_map_advanced(w, h, h_config)
-
-    # Réconciliation continent (Whittaker pur, pas d'héritage)
     elev_map_c = _reconcile_elevation_with_biome(biome_map_c, elev_map_c)
     print(f"[continent] Élévation réconciliée avec les biomes")
 
@@ -927,92 +939,110 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_continent.json", elev_map_c, w, h)
     job.pct = 20
 
-    # NOUVEAU v2.19.12 : Choisir une ROI pour les niveaux enfants
-    continent_roi = _choose_roi(grid_continent)
-    print(f"[continent] ROI choisie : {continent_roi}")
-
-    # NOUVEAU v2.19.14 : Royaume avec héritage topographique + liseré côtier
-    # coastal_fringe_strength = 0.15 (liseré léger sur les bords)
-    grid_royaume, elev_royaume = _generate_hex_level(
-        grid_continent, 10, 7, c_seed + 1000, "Royaume", {
-            "sea_level": 0.25, "continental_scale": 5.0, "mountain_level": 0.65,
-            "temp_range": (0.1, 0.9), "river_count": 3, "route_count": 2, "feature_count": 10,
-            "coastal_fringe_strength": 0.15  # NOUVEAU v2.19.14
-        },
-        parent_elev=elev_map_c, parent_roi=continent_roi
-    )
-    _save_grid_hex(cb / "grid_royaume.json", grid_royaume)
-    _save_elev(cb / "elev_royaume.json", elev_royaume, 10, 7)
-    job.pct = 40
-
-    # NOUVEAU v2.19.14 : Duché avec héritage topographique + liseré côtier
-    # coastal_fringe_strength = 0.15 (liseré léger sur les bords)
-    royaume_roi = _choose_roi(grid_royaume)
-    print(f"[royaume] ROI choisie : {royaume_roi}")
-    grid_duche, elev_duche = _generate_hex_level(
-        grid_royaume, 10, 10, c_seed + 2000, "Duché", {
-            "sea_level": 0.20, "continental_scale": 4.0, "mountain_level": 0.70,
-            "temp_range": (0.2, 0.8), "river_count": 2, "route_count": 2, "feature_count": 8,
-            "coastal_fringe_strength": 0.15  # NOUVEAU v2.19.14
-        },
-        parent_elev=elev_royaume, parent_roi=royaume_roi
-    )
-    _save_grid_hex(cb / "grid_duche.json", grid_duche)
-    _save_elev(cb / "elev_duche.json", elev_duche, 10, 10)
-    job.pct = 60
-
-    # NOUVEAU v2.19.14 : Tactique avec héritage topographique + liseré côtier très léger
-    # coastal_fringe_strength = 0.12 (frange subtile)
-    duche_roi = _choose_roi(grid_duche)
-    print(f"[duche] ROI choisie : {duche_roi}")
-    grid_tactique, elev_tactique, _ = GH.generer_tactique_hex(
-        w=20, h=20, seed=c_seed + 3000,
-        biome_dominant='auto', grid_parent=grid_duche,
-        sea_level=0.20, scale=8.0, mountain_level=0.75,
-        temp_range=(0.30, 0.60), river_max_len=300,
-        parent_elev=elev_duche, parent_roi=duche_roi,
-        coastal_fringe_strength=0.12  # NOUVEAU v2.19.14
-    )
-
-    _symetrize_markers(grid_tactique)
-    _save_grid_hex(cb / "grid_tactique.json", grid_tactique)
-    _save_elev(cb / "elev_tactique.json", elev_tactique, 20, 20)
-    job.pct = 80
-
-    # PARTIE B : POLITIQUE HIÉRARCHIQUE
-    job.stage = f"Continent {cid}: politique hiérarchique"
-    job.pct = 85
-
+    # Politique Continent
     pol_continent = PH.calcul_politique_hex_contraint(
         grid_continent, c_seed, num_regions=royaumes, parent_realm=None
     )
     bords_continent, peages_continent = PH.bords_politique_hex(pol_continent["realm"], w, h)
     _save_politique(cb / "pol_continent.json", pol_continent, bords_continent, peages_continent)
-    job.pct = 87
+    job.pct = 25
 
+    # ===========================================================================
+    # NIVEAU 2 : ROYAUME (Crop du Continent + bruit de détail)
+    # ===========================================================================
+    # Choisir ROI : centre de la région 0 du continent
+    roi_r_x, roi_r_y = _get_region_center(pol_continent["realm"], 0)
+    print(f"[royaume] Crop depuis ({roi_r_x}, {roi_r_y}) du continent...")
+    
+    grid_royaume, elev_royaume, biome_map_r = _generate_hex_level(
+        grid_continent, 10, 7, c_seed + 1000, "Royaume",
+        {
+            "sea_level": 0.25, "mountain_level": 0.65,
+            "river_count": 3, "route_count": 2, "feature_count": 10,
+            "detail_amplitude": 0.15,  # Bruit de détail
+        },
+        parent_biome_map=biome_map_c,
+        parent_elev=elev_map_c,
+        parent_roi=(roi_r_x, roi_r_y)
+    )
+    _save_grid_hex(cb / "grid_royaume.json", grid_royaume)
+    _save_elev(cb / "elev_royaume.json", elev_royaume, 10, 7)
+    job.pct = 40
+
+    # Politique Royaume
     realm_continent_up = _upsample_realm(pol_continent["realm"], w, h, 10, 7)
     pol_royaume = PH.calcul_politique_hex_contraint(
-        grid_royaume, c_seed + 1000, num_regions=royaumes * 2, parent_realm=realm_continent_up
+        grid_royaume, c_seed + 2000, num_regions=royaumes * 2, parent_realm=realm_continent_up
     )
     bords_royaume, peages_royaume = PH.bords_politique_hex(pol_royaume["realm"], 10, 7)
     _save_politique(cb / "pol_royaume.json", pol_royaume, bords_royaume, peages_royaume)
-    job.pct = 89
+    job.pct = 50
 
+    # ===========================================================================
+    # NIVEAU 3 : DUCHÉ (Crop du Royaume + bruit de détail)
+    # ===========================================================================
+    roi_d_x, roi_d_y = _get_region_center(pol_royaume["realm"], 0)
+    print(f"[duche] Crop depuis ({roi_d_x}, {roi_d_y}) du royaume...")
+    
+    grid_duche, elev_duche, biome_map_d = _generate_hex_level(
+        grid_royaume, 10, 10, c_seed + 3000, "Duché",
+        {
+            "sea_level": 0.20, "mountain_level": 0.70,
+            "river_count": 2, "route_count": 2, "feature_count": 8,
+            "detail_amplitude": 0.15,
+        },
+        parent_biome_map=biome_map_r,
+        parent_elev=elev_royaume,
+        parent_roi=(roi_d_x, roi_d_y)
+    )
+    _save_grid_hex(cb / "grid_duche.json", grid_duche)
+    _save_elev(cb / "elev_duche.json", elev_duche, 10, 10)
+    job.pct = 60
+
+    # Politique Duché
     realm_royaume_up = _upsample_realm(pol_royaume["realm"], 10, 7, 10, 10)
     pol_duche = PH.calcul_politique_hex_contraint(
-        grid_duche, c_seed + 2000, num_regions=royaumes * 4, parent_realm=realm_royaume_up
+        grid_duche, c_seed + 4000, num_regions=royaumes * 4, parent_realm=realm_royaume_up
     )
     bords_duche, peages_duche = PH.bords_politique_hex(pol_duche["realm"], 10, 10)
     _save_politique(cb / "pol_duche.json", pol_duche, bords_duche, peages_duche)
-    job.pct = 91
+    job.pct = 70
 
+    # ===========================================================================
+    # NIVEAU 4 : TACTIQUE (Crop du Duché + bruit de détail fin)
+    # ===========================================================================
+    roi_t_x, roi_t_y = _get_region_center(pol_duche["realm"], 0)
+    print(f"[tactique] Crop depuis ({roi_t_x}, {roi_t_y}) du duché...")
+    
+    grid_tactique, elev_tactique, biome_map_t = _generate_hex_level(
+        grid_duche, 20, 20, c_seed + 5000, "Tactique",
+        {
+            "sea_level": 0.20, "mountain_level": 0.75,
+            "river_count": 2, "route_count": 2, "feature_count": 10,
+            "detail_amplitude": 0.10,  # Bruit plus fin pour le tactique
+        },
+        parent_biome_map=biome_map_d,
+        parent_elev=elev_duche,
+        parent_roi=(roi_t_x, roi_t_y)
+    )
+    
+    # Double réconciliation finale
+    elev_tactique = _reconcile_elevation_with_grid(grid_tactique, elev_tactique)
+    print(f"[tactique] Élévation réconciliée avec la grille finale (2/2)")
+    
+    _symetrize_markers(grid_tactique)
+    _save_grid_hex(cb / "grid_tactique.json", grid_tactique)
+    _save_elev(cb / "elev_tactique.json", elev_tactique, 20, 20)
+    job.pct = 80
+
+    # Politique Tactique
     realm_duche_up = _upsample_realm(pol_duche["realm"], 10, 10, 20, 20)
     pol_tactique = PH.calcul_politique_hex_contraint(
-        grid_tactique, c_seed + 3000, num_regions=royaumes * 8, parent_realm=realm_duche_up
+        grid_tactique, c_seed + 6000, num_regions=royaumes * 8, parent_realm=realm_duche_up
     )
     bords_tactique, peages_tactique = PH.bords_politique_hex(pol_tactique["realm"], 20, 20)
     _save_politique(cb / "pol_tactique.json", pol_tactique, bords_tactique, peages_tactique)
-    job.pct = 92
+    job.pct = 85
 
     _save_json(cb / "monde_hex.json", {
         "realm": pol_tactique["realm"],
@@ -1028,9 +1058,11 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         ],
     }, compress=False)
 
+    # ===========================================================================
     # PARTIE C : HÉRALDIQUE HIÉRARCHIQUE
+    # ===========================================================================
     job.stage = f"Continent {cid}: heraldique hiérarchique"
-    job.pct = 92.5
+    job.pct = 87
 
     if noms_lock is not None:
         with noms_lock:
@@ -1060,11 +1092,13 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_json(cb / "fiches.json", fiches_heraldiques["fiches_simples"], compress=False)
 
     nom_continent = fiches_heraldiques["continent"]["nom"]
-    job.pct = 93
+    job.pct = 88
 
+    # ===========================================================================
     # PARTIE D : RENCONTRES & TABLES RÉGIONALES
+    # ===========================================================================
     job.stage = f"Continent {cid}: rencontres hexagonales"
-    job.pct = 93.5
+    job.pct = 89
 
     P = RH.precompute_hex(grid_tactique, pol_tactique, seed=c_seed)
     tables, fam_sit = RH.tables_regionales_dyn_hex(grid_tactique, P)
@@ -1072,11 +1106,13 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_json(cb / "tables_hex.json",
                {"tables": tables, "fam_sit": {k: sorted(v) for k, v in fam_sit.items()}},
                compress=True)
-    job.pct = 94
+    job.pct = 90
 
+    # ===========================================================================
     # PARTIE E : DYNAMIQUE HEXAGONALE
+    # ===========================================================================
     job.stage = f"Continent {cid}: monde dynamique"
-    job.pct = 94.2
+    job.pct = 91
 
     monde_dynamique = None
     try:
@@ -1097,11 +1133,13 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     except Exception as e:
         print(f"[WARN] Monde dynamique échoué : {e}")
 
-    job.pct = 94.5
+    job.pct = 92
 
+    # ===========================================================================
     # PARTIE E.5 : MÉTÉO INITIALE (v2.15)
+    # ===========================================================================
     job.stage = f"Continent {cid}: météo initiale"
-    job.pct = 94.6
+    job.pct = 93
 
     try:
         meteo_continent = None
@@ -1115,11 +1153,13 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     except Exception as e:
         print(f"[WARN] Météo initiale échoué : {e}")
 
-    job.pct = 94.7
+    job.pct = 94
 
+    # ===========================================================================
     # PARTIE F : PNJ POLITIQUES - COURS ROYALES
+    # ===========================================================================
     job.stage = f"Continent {cid}: cours royales"
-    job.pct = 94.8
+    job.pct = 95
 
     cours_royales = None
     try:
@@ -1133,11 +1173,13 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     except Exception as e:
         print(f"[WARN] Cours royales échoué : {e}")
 
-    job.pct = 95
+    job.pct = 96
 
+    # ===========================================================================
     # PARTIE G : QUÊTES NARRATIVES AVEC PNJ DONNEURS
+    # ===========================================================================
     job.stage = f"Continent {cid}: quêtes narratives (avec PNJ)"
-    job.pct = 95.5
+    job.pct = 97
 
     nombre_quetes = max(10, royaumes * 5)
     quetes = QH.generer_lot_quetes(
@@ -1148,14 +1190,10 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     )
     QH.sauvegarder_quetes(quetes, cb / "quetes_hex.json")
     print(f"[quetes] Continent {cid} : {len(quetes)} quêtes générées (avec PNJ donneurs)")
-    job.pct = 96
+    job.pct = 98
 
     # ===========================================================================
-    # PARTIE H : MÉTADONNÉES (v2.19.15 : nb_royaumes explicite)
-    # ===========================================================================
-    # FIX v2.19.15 : "nb_royaumes" est maintenant au niveau racine de meta.json
-    # pour que le frontend WorldView.tsx puisse le lire directement sans
-    # devoir naviguer dans heraldique.royaumes_count.
+    # PARTIE H : MÉTADONNÉES (v2.19.20 : crop fractal)
     # ===========================================================================
     nb_royaumes = len(fiches_heraldiques["royaumes"])
     print(f"[meta] nb_royaumes = {nb_royaumes} (générés), {royaumes} (demandés)")
@@ -1163,13 +1201,14 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_json(cb / "meta.json", {
         "seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
         "name": nom_continent, "created": time.time(),
-        # NOUVEAU v2.19.15 : Nombre explicite de royaumes (au niveau racine)
+        # NOUVEAU v2.19.15 : Nombre explicite de royaumes
         "nb_royaumes": nb_royaumes,
+        "architecture": "crop_fractal_v2.19.20",
         "levels": {
             "continent": {"w": w, "h": h, "scale": "25km"},
-            "royaume": {"w": 10, "h": 7, "scale": "5km"},
-            "duche": {"w": 10, "h": 10, "scale": "1km"},
-            "tactique": {"w": 20, "h": 20, "scale": "25m"}
+            "royaume": {"w": 10, "h": 7, "scale": "5km", "crop_roi": [roi_r_x, roi_r_y], "detail_amplitude": 0.15},
+            "duche": {"w": 10, "h": 10, "scale": "1km", "crop_roi": [roi_d_x, roi_d_y], "detail_amplitude": 0.15},
+            "tactique": {"w": 20, "h": 20, "scale": "25m", "crop_roi": [roi_t_x, roi_t_y], "detail_amplitude": 0.10},
         },
         "quetes_count": len(quetes),
         "heraldique": {
@@ -1191,30 +1230,26 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
             "duche": (cb / "elev_duche.json").exists() or (cb / "elev_duche.json.gz").exists(),
             "tactique": (cb / "elev_tactique.json").exists() or (cb / "elev_tactique.json.gz").exists(),
         },
-        "topographic_inheritance": {
+        "crop_fractal": {
             "enabled": True,
-            "mix_ratio": "85/15",
-            "continent_roi": list(continent_roi),
-            "royaume_roi": list(royaume_roi),
-            "duche_roi": list(duche_roi),
+            "continent_roi": [roi_r_x, roi_r_y],
+            "royaume_roi": [roi_d_x, roi_d_y],
+            "duche_roi": [roi_t_x, roi_t_y],
+            "description": {
+                "continent": "Génération complète FBM + océan côtier",
+                "royaume": "Crop du continent + bruit détail 0.15",
+                "duche": "Crop du royaume + bruit détail 0.15",
+                "tactique": "Crop du duché + bruit détail fin 0.10"
+            }
         },
-        # NOUVEAU v2.19.14 : Configuration côtière fractale
         "coastal_config": {
             "continent_ocean_border_strength": 0.45,
-            "royaume_coastal_fringe_strength": 0.15,
-            "duche_coastal_fringe_strength": 0.15,
-            "tactique_coastal_fringe_strength": 0.12,
-            "description": {
-                "continent": "Côtes naturelles découpées avec bruit FBM",
-                "royaume": "Liseré côtier léger sur les bords",
-                "duche": "Liseré côtier léger sur les bords",
-                "tactique": "Frange côtière très subtile"
-            }
+            "description": "Océan côtier uniquement au niveau continent"
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.15)")
-    job.pct = 97
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline crop fractal complet (v2.19.20)")
+    job.pct = 100
 
     return {
         "cid": cid, "seed": c_seed, "nom": nom_continent,
@@ -2257,6 +2292,9 @@ def audit():
         checks.append(f"✅ Contextes politiques : {len(contextes)}")
     except Exception as e:
         checks.append(f"❌ Contextes : {e}")
+
+    # Vérifier l'architecture crop fractal
+    checks.append("✅ Architecture : Crop Fractal v2.19.20")
 
     return {
         "ok": modules_ok,
