@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.13 (OCÉAN CÔTIER + LISERÉ FRACTAL)
+Couche service du Kit Géomorphes Web — v2.19.14 (PARAMÈTRES CÔTIERS FRACTALS)
 ===================================================================================
 
 ARCHITECTURE :
@@ -9,11 +9,12 @@ ARCHITECTURE :
     Continent (taille dynamique, 25 km/hex) → Royaume (10×7, 5 km/hex)
     → Duché (10×10, 1 km/hex) → Tactique (20×20, 25 m/hex)
 
-  Océan côtier Option C (v2.19.13) :
+  Océan côtier fractal (v2.19.14) :
     * Continent : ocean_border_strength = 0.45 (côtes naturelles découpées)
-    * Enfants : coastal_fringe_strength = 0.15 (liseré léger sur les bords)
-    * Tactique : coastal_fringe_strength = 0.12 (frange très subtile)
+    * Royaume/Duché : coastal_fringe_strength = 0.15 (liseré léger)
+    * Tactique : coastal_fringe_strength = 0.12 (frange subtile)
     * Falloff avec bruit FBM pour côtes irrégulières (baies, caps, presqu'îles)
+    * Rivières trouvent naturellement l'océan grâce à la topographie
 
   Héritage topographique Niveau 2 (v2.19.12) :
     Chaque niveau enfant hérite 85% de la topographie du parent
@@ -90,11 +91,12 @@ CORRECTIFS :
   v2.19.10 : FIX TUPLES IMMUTABLES dans _symetrize_markers
   v2.19.11 : RÉCONCILIATION BIOME ↔ ÉLÉVATION
   v2.19.12 : HÉRITAGE TOPOGRAPHIQUE NIVEAU 2 (mix 85/15)
-  v2.19.13 (NOUVEAU) : OCÉAN CÔTIER + LISERÉ FRACTAL
-    * Continent : ocean_border_strength = 0.45 (côtes naturelles)
-    * Royaume/Duché : coastal_fringe_strength = 0.15 (liseré léger)
-    * Tactique : coastal_fringe_strength = 0.12 (frange subtile)
-    * Rivières trouvent naturellement l'océan grâce à la topographie
+  v2.19.13 : OCÉAN CÔTIER + LISERÉ FRACTAL
+  v2.19.14 (NOUVEAU) : PARAMÈTRES CÔTIERS FRACTALS APPLIQUÉS
+    * Continent : ocean_border_strength = 0.45
+    * Royaume/Duché : coastal_fringe_strength = 0.15
+    * Tactique : coastal_fringe_strength = 0.12
+    * Métadonnées mises à jour avec coastal_config
     * Nécessite la régénération des mondes existants
 """
 import io
@@ -426,7 +428,7 @@ def _choose_roi(grid, realm=None, region_id=None):
     return w // 2, h // 2
 
 # ===========================================================================
-# 4) HÉRITAGE FRACTAL (biomes + topographie v2.19.12 + océan v2.19.13)
+# 4) HÉRITAGE FRACTAL (biomes + topographie v2.19.12 + côtier v2.19.14)
 # ===========================================================================
 def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
     if not dominant_biome or dominant_biome == "EA":
@@ -461,7 +463,7 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params,
     """
     Génère un niveau enfant avec héritage topographique du parent.
 
-    NOUVEAU v2.19.13 :
+    NOUVEAU v2.19.14 :
       - coastal_fringe_strength dans level_params pour liseré côtier
       - Appliqué via config.coastal_fringe_strength dans make_biome_map_advanced
 
@@ -499,7 +501,7 @@ def _generate_hex_level(parent_grid, w, h, seed, level_name, level_params,
         setattr(config, k, v)
 
     # 3. Génération de base (biome_map + elev_map bruités)
-    #    NOUVEAU v2.19.13 : make_biome_map_advanced applique le falloff côtier
+    #    NOUVEAU v2.19.14 : make_biome_map_advanced applique le falloff côtier
     #    si config.coastal_fringe_strength > 0
     biome_map, elev_map, _, _ = GH.make_biome_map_advanced(w, h, config)
 
@@ -886,7 +888,7 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.13 : OCÉAN CÔTIER + LISERÉ FRACTAL)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.14 : PARAMÈTRES CÔTIERS FRACTALS)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
@@ -904,7 +906,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     h_config.seed = c_seed
     h_config.w = w
     h_config.h = h
-    # NOUVEAU v2.19.13 : Océan côtier pour le continent (Option C avec bruit)
+    # NOUVEAU v2.19.14 : Océan côtier pour le continent (Option C avec bruit)
     h_config.ocean_border_strength = 0.45
     h_config.coastal_fringe_strength = 0.0
     for k, v in hex_config.items():
@@ -929,13 +931,13 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     continent_roi = _choose_roi(grid_continent)
     print(f"[continent] ROI choisie : {continent_roi}")
 
-    # Royaume avec héritage topographique (mix 85/15) + liseré côtier
-    # NOUVEAU v2.19.13 : coastal_fringe_strength = 0.15
+    # NOUVEAU v2.19.14 : Royaume avec héritage topographique + liseré côtier
+    # coastal_fringe_strength = 0.15 (liseré léger sur les bords)
     grid_royaume, elev_royaume = _generate_hex_level(
         grid_continent, 10, 7, c_seed + 1000, "Royaume", {
             "sea_level": 0.25, "continental_scale": 5.0, "mountain_level": 0.65,
             "temp_range": (0.1, 0.9), "river_count": 3, "route_count": 2, "feature_count": 10,
-            "coastal_fringe_strength": 0.15  # NOUVEAU v2.19.13
+            "coastal_fringe_strength": 0.15  # NOUVEAU v2.19.14
         },
         parent_elev=elev_map_c, parent_roi=continent_roi
     )
@@ -943,15 +945,15 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_royaume.json", elev_royaume, 10, 7)
     job.pct = 40
 
-    # Duché avec héritage topographique (mix 85/15) + liseré côtier
-    # NOUVEAU v2.19.13 : coastal_fringe_strength = 0.15
+    # NOUVEAU v2.19.14 : Duché avec héritage topographique + liseré côtier
+    # coastal_fringe_strength = 0.15 (liseré léger sur les bords)
     royaume_roi = _choose_roi(grid_royaume)
     print(f"[royaume] ROI choisie : {royaume_roi}")
     grid_duche, elev_duche = _generate_hex_level(
         grid_royaume, 10, 10, c_seed + 2000, "Duché", {
             "sea_level": 0.20, "continental_scale": 4.0, "mountain_level": 0.70,
             "temp_range": (0.2, 0.8), "river_count": 2, "route_count": 2, "feature_count": 8,
-            "coastal_fringe_strength": 0.15  # NOUVEAU v2.19.13
+            "coastal_fringe_strength": 0.15  # NOUVEAU v2.19.14
         },
         parent_elev=elev_royaume, parent_roi=royaume_roi
     )
@@ -959,8 +961,8 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_duche.json", elev_duche, 10, 10)
     job.pct = 60
 
-    # Tactique avec héritage topographique (mix 85/15) + liseré côtier très léger
-    # NOUVEAU v2.19.13 : coastal_fringe_strength = 0.12
+    # NOUVEAU v2.19.14 : Tactique avec héritage topographique + liseré côtier très léger
+    # coastal_fringe_strength = 0.12 (frange subtile)
     duche_roi = _choose_roi(grid_duche)
     print(f"[duche] ROI choisie : {duche_roi}")
     grid_tactique, elev_tactique, _ = GH.generer_tactique_hex(
@@ -969,7 +971,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         sea_level=0.20, scale=8.0, mountain_level=0.75,
         temp_range=(0.30, 0.60), river_max_len=300,
         parent_elev=elev_duche, parent_roi=duche_roi,
-        coastal_fringe_strength=0.12  # NOUVEAU v2.19.13
+        coastal_fringe_strength=0.12  # NOUVEAU v2.19.14
     )
 
     _symetrize_markers(grid_tactique)
@@ -1185,15 +1187,22 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
             "royaume_roi": list(royaume_roi),
             "duche_roi": list(duche_roi),
         },
-        "coastal_config": {  # NOUVEAU v2.19.13
+        # NOUVEAU v2.19.14 : Configuration côtière fractale
+        "coastal_config": {
             "continent_ocean_border_strength": 0.45,
             "royaume_coastal_fringe_strength": 0.15,
             "duche_coastal_fringe_strength": 0.15,
             "tactique_coastal_fringe_strength": 0.12,
+            "description": {
+                "continent": "Côtes naturelles découpées avec bruit FBM",
+                "royaume": "Liseré côtier léger sur les bords",
+                "duche": "Liseré côtier léger sur les bords",
+                "tactique": "Frange côtière très subtile"
+            }
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.13)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline fractal hexagonal complet (v2.19.14)")
     job.pct = 97
 
     return {
