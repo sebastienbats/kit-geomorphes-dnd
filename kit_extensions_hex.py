@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-KIT EXTENSIONS HEXAGONAL (v1.0)
+KIT EXTENSIONS HEXAGONAL (v1.1)
 Adaptation de kit_extensions.py pour grille hexagonale.
 
 Fonctions adaptées :
   - calcul_politique_hex() : Voronoï hexagonal
   - bords_politique_hex() : frontières entre royaumes
   - overlay_politique_hex() : dessin sur image hex
+
+CORRECTIFS v1.1 :
+  * Gestion grille vide : retourne None au lieu de lever une exception
+  * Limite num_royaumes au nombre de cases disponibles (w*h)
+  * Remplace la boucle infinie par une liste 'available' avec pop()
+  * Log d'avertissement quand num_royaumes est réduit
 """
 import random
 from PIL import Image, ImageDraw
@@ -33,12 +39,24 @@ def calcul_politique_hex(grid_hex, seed, num_royaumes):
         "realm": grille 2D de region_id,
         "caps": liste de (x, y) des capitales,
         "royaumes": liste de dicts {id, nom, couleur, capital}
-    }
+    } ou None si la grille est vide.
     """
     h = len(grid_hex)
     w = len(grid_hex[0]) if h > 0 else 0
     
+    # FIX v1.1 : Gestion grille vide
+    if h == 0 or w == 0:
+        print("[calcul_politique_hex] ⚠️  Grille vide, retourne None")
+        return None
+    
     rng = random.Random(seed)
+    
+    # FIX v1.1 : Limiter num_royaumes au nombre de cases disponibles
+    max_royaumes = w * h
+    if num_royaumes > max_royaumes:
+        print(f"[calcul_politique_hex] ⚠️  num_royaumes={num_royaumes} > {max_royaumes} cases, "
+              f"limité à {max_royaumes}")
+        num_royaumes = max_royaumes
     
     # Choisir num_royaumes capitales aléatoires
     caps = []
@@ -52,12 +70,12 @@ def calcul_politique_hex(grid_hex, seed, num_royaumes):
             caps.append((x, y))
         attempts += 1
     
-    # Si pas assez de capitales valides, compléter aléatoirement
-    while len(caps) < num_royaumes:
-        x = rng.randint(0, w - 1)
-        y = rng.randint(0, h - 1)
-        if (x, y) not in caps:
-            caps.append((x, y))
+    # FIX v1.1 : Compléter aléatoirement SANS boucle infinie
+    # Construire la liste des cases disponibles
+    available = [(x, y) for y in range(h) for x in range(w) if (x, y) not in caps]
+    while len(caps) < num_royaumes and available:
+        idx = rng.randint(0, len(available) - 1)
+        caps.append(available.pop(idx))
     
     # Voronoï hexagonal
     seeds = [(x, y, i) for i, (x, y) in enumerate(caps)]
