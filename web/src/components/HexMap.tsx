@@ -570,7 +570,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* OVERLAY : LABELS CENTRÉS SUR LES RÉGIONS */}
+          {/* NOUVEAU v2.19.17 : LABELS CENTRÉS SUR LES RÉGIONS (centres partagés) */}
           {/* ---------------------------------------------------------------- */}
           {showLabels && realm && (
             <RegionLabels
@@ -580,6 +580,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
               hexSize={size}
               gridWidth={grid.width}
               gridHeight={grid.height}
+              regionCenters={regionCenters}  // ← NOUVEAU : centres partagés avec WarZoneOverlay
             />
           )}
 
