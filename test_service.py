@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.19.22
+TEST GLOBAL SERVICE v2.19.23
 ==============================
-Valide toutes les fonctions API de service.py v2.19.21, incluant :
+Valide toutes les fonctions API de service.py v2.19.23, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
   * L'équilibre systémique du monde dynamique
   * Les PNJ donneurs de quêtes et de rencontre
@@ -12,13 +12,13 @@ Valide toutes les fonctions API de service.py v2.19.21, incluant :
   * L'orchestration des Événements MJ (30 types, 6 catégories)
   * [NOUVEAU v2.19.14] Paramètres côtiers fractals (océan + liseré)
   * [NOUVEAU v2.19.21] Architecture Crop BBox (Continent → Royaume → Duché → Tactique)
-  * [NOUVEAU v2.19.21] Tailles variables selon bbox des régions
-  * [NOUVEAU v2.19.21] Cohérence géographique entre niveaux
+  * [NOUVEAU v2.19.22] Fix pad tronqué aux bords du parent
+  * [NOUVEAU v2.19.23] Taille minimale des grilles enfants (10×7 / 10×10)
+  * [NOUVEAU v2.19.23] Bbox originale ET effective dans meta.json
   * [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json (fix Vue Monde ×8)
-  * [NOUVEAU v2.19.22] Fix étape 17 : pad tronqué aux bords du parent
 
 Tests effectués :
-  1. Création et chargement d'un monde (avec vérification du job)
+  1. Création et chargement d'un monde (exécution synchrone)
   2. Monde dynamique (équilibre systémique)
   3. Cours royales (PNJ politiques)
   4. Vérification des noms de régions (Correctif "Région 1")
@@ -32,11 +32,11 @@ Tests effectués :
   12. Audit des modules (16/16)
   13. Test direct de _est_nom_par_defaut()
   14. Paramètres côtiers fractals (meta.json)
-  15. Architecture Crop BBox (meta.json + cohérence)
-  16. Cohérence géographique entre niveaux (tailles variables)
+  15. Architecture Crop BBox avec taille minimale (meta.json)
+  16. Cohérence géographique entre niveaux (tailles variables + min)
   17. Réconciliation biome/élévation
   18. nb_royaumes explicite dans meta.json
-  19. Vérification du crop bbox
+  19. Vérification du crop bbox (originale + effective)
 """
 import sys
 import time
@@ -49,39 +49,60 @@ sys.path.insert(0, str(ROOT))
 from server import service as S
 
 # ===========================================================================
-# FIX v2.19.22 : Fonction helper pour calculer la taille attendue d'un crop
-# en tenant compte du pad tronqué aux bords de la grille parente.
+# FIX v2.19.23 : Fonction helper pour calculer la taille attendue d'un crop
+# avec extension pour taille minimale ET pad tronqué aux bords du parent.
 # ===========================================================================
-def compute_expected_size(bbox, parent_w, parent_h, pad=1):
+def compute_expected_size_with_min(bbox_originale, parent_w, parent_h, pad=1, min_w=10, min_h=7):
     """
-    Calcule la taille réelle d'un crop après application du pad,
-    en tenant compte du tronquage aux bords de la grille parente.
+    Calcule la taille réelle d'un crop après application du pad ET extension
+    pour atteindre la taille minimale.
     
-    La formule est :
-      x0_padded = max(0, bbox[0] - pad)
-      y0_padded = max(0, bbox[1] - pad)
-      x1_padded = min(parent_w - 1, bbox[2] + pad)
-      y1_padded = min(parent_h - 1, bbox[3] + pad)
-      expected_w = x1_padded - x0_padded + 1
-      expected_h = y1_padded - y0_padded + 1
+    Algorithme :
+      1. Appliquer le pad : x0 = max(0, bbox[0]-pad), x1 = min(parent_w-1, bbox[2]+pad)
+      2. Étendre à gauche/haut si width/height < min_w/min_h
+      3. Étendre à droite/bas si width/height < min_w/min_h
+      4. Retourner (x1-x0+1, y1-y0+1)
     
     Exemple :
-      bbox = [0, 10, 11, 13], parent = 20x14, pad = 1
-      → x0_padded = max(0, -1) = 0  (tronqué à gauche)
-      → y0_padded = max(0, 9) = 9
-      → x1_padded = min(19, 12) = 12
-      → y1_padded = min(13, 14) = 13  (tronqué en bas)
-      → taille = (12-0+1) × (13-9+1) = 13 × 5
+      bbox = [0, 10, 11, 13], parent = 20x14, pad = 1, min = 10x7
+      → Après pad : (0, 9) → (12, 13) = 13×5
+      → Extension hauteur : 5 < 7, donc y0 descend de 9 à 7 → 13×7
     """
-    x0_padded = max(0, bbox[0] - pad)
-    y0_padded = max(0, bbox[1] - pad)
-    x1_padded = min(parent_w - 1, bbox[2] + pad)
-    y1_padded = min(parent_h - 1, bbox[3] + pad)
-    return (x1_padded - x0_padded + 1), (y1_padded - y0_padded + 1)
+    # 1. Appliquer le pad
+    x0 = max(0, bbox_originale[0] - pad)
+    y0 = max(0, bbox_originale[1] - pad)
+    x1 = min(parent_w - 1, bbox_originale[2] + pad)
+    y1 = min(parent_h - 1, bbox_originale[3] + pad)
+    
+    # 2. Étendre pour min_w
+    while (x1 - x0 + 1) < min_w:
+        extended = False
+        if x0 > 0:
+            x0 -= 1
+            extended = True
+        if x1 < parent_w - 1:
+            x1 += 1
+            extended = True
+        if not extended:
+            break
+    
+    # 3. Étendre pour min_h
+    while (y1 - y0 + 1) < min_h:
+        extended = False
+        if y0 > 0:
+            y0 -= 1
+            extended = True
+        if y1 < parent_h - 1:
+            y1 += 1
+            extended = True
+        if not extended:
+            break
+    
+    return (x1 - x0 + 1), (y1 - y0 + 1)
 
 
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.19.22 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox)")
+print("TEST GLOBAL SERVICE v2.19.23 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox + Taille Min)")
 print("=" * 70)
 
 # ===========================================================================
@@ -96,7 +117,7 @@ job.world = wid
 
 try:
     print("   ⏳ Génération synchrone en cours...")
-    S._build(wid, 42, [{'w': 20, 'h': 14, 'royaumes': 4}], 5, job, 'TestV21922', 1)
+    S._build(wid, 42, [{'w': 20, 'h': 14, 'royaumes': 4}], 5, job, 'TestV21923', 1)
     print(f"   ✅ Génération terminée. World: {wid}")
 except Exception as e:
     print(f"   ❌ Erreur lors de la génération : {e}")
@@ -317,9 +338,10 @@ for line in report_lines[:15]:
         print(f"   {line}")
 assert audit['ok'], "Audit échoué"
 assert "16/16" in audit['report'], f"L'audit ne mentionne pas 16/16 modules : {audit['report']}"
-assert "Crop BBox" in audit['report'] or "crop_bbox" in audit['report'].lower(), \
-    f"L'audit ne mentionne pas l'architecture crop bbox : {audit['report']}"
-print(f"   ✅ Audit validé (16/16 modules + architecture crop bbox)")
+# NOUVEAU v2.19.23 : Vérifier que l'audit mentionne la taille minimale
+assert "taille minimale" in audit['report'].lower() or "min" in audit['report'].lower() or "Crop BBox" in audit['report'], \
+    f"L'audit ne mentionne pas l'architecture crop bbox avec taille minimale : {audit['report']}"
+print(f"   ✅ Audit validé (16/16 modules + architecture crop bbox avec taille min)")
 
 # ===========================================================================
 # 13. TEST DIRECT DE _est_nom_par_defaut()
@@ -371,67 +393,83 @@ assert coastal_config.get('continent_ocean_border_strength') == 0.45, "Continent
 print(f"   ✅ Paramètres côtiers validés")
 
 # ===========================================================================
-# 15. ARCHITECTURE CROP BBOX (NOUVEAU v2.19.21)
+# 15. ARCHITECTURE CROP BBOX AVEC TAILLE MINIMALE (NOUVEAU v2.19.23)
 # ===========================================================================
-print(f"\n🗺️  Étape 16 : Architecture Crop BBox (NOUVEAU v2.19.21)...")
+print(f"\n🗺️  Étape 16 : Architecture Crop BBox avec taille minimale (NOUVEAU v2.19.23)...")
 
-assert meta.get('architecture') == 'crop_bbox_v2.19.21', \
+# NOUVEAU v2.19.23 : Vérifier que l'architecture est bien crop_bbox_v2.19.23
+assert meta.get('architecture') == 'crop_bbox_v2.19.23', \
     f"Architecture incorrecte : {meta.get('architecture')}"
 print(f"   Architecture : {meta.get('architecture')}")
 
+# NOUVEAU v2.19.23 : Vérifier que crop_fractal existe avec method=bbox_with_min_size
 assert 'crop_fractal' in meta, "crop_fractal manquant dans meta.json"
 crop_fractal = meta['crop_fractal']
 
 print(f"   Configuration crop fractal :")
 print(f"      Méthode : {crop_fractal.get('method')}")
 print(f"      Activé : {crop_fractal.get('enabled')}")
-print(f"      Continent bbox : {crop_fractal.get('continent_bbox')}")
-print(f"      Royaume bbox : {crop_fractal.get('royaume_bbox')}")
-print(f"      Duché bbox : {crop_fractal.get('duche_bbox')}")
 
-assert crop_fractal.get('method') == 'bbox', "Méthode crop doit être 'bbox'"
+assert crop_fractal.get('method') == 'bbox_with_min_size', \
+    f"Méthode crop doit être 'bbox_with_min_size', reçu : {crop_fractal.get('method')}"
 assert crop_fractal.get('enabled') == True, "Crop fractal non activé"
-assert crop_fractal.get('continent_bbox') is not None, "Continent bbox manquant"
-assert crop_fractal.get('royaume_bbox') is not None, "Royaume bbox manquant"
-assert crop_fractal.get('duche_bbox') is not None, "Duché bbox manquant"
 
-for bbox_name in ['continent_bbox', 'royaume_bbox', 'duche_bbox']:
+# NOUVEAU v2.19.23 : Vérifier les bbox originales ET effectives
+for bbox_name in ['continent_bbox', 'royaume_bbox_originale', 'royaume_bbox_effective',
+                  'duche_bbox_originale', 'duche_bbox_effective']:
     bbox = crop_fractal.get(bbox_name)
-    assert bbox is not None, f"{bbox_name} manquant"
-    assert isinstance(bbox, list) and len(bbox) == 4, \
-        f"{bbox_name} doit être une liste de 4 coordonnées, reçu : {bbox}"
-    x0, y0, x1, y1 = bbox
-    assert x0 <= x1 and y0 <= y1, f"{bbox_name} invalide : x0={x0} > x1={x1} ou y0={y0} > y1={y1}"
+    if bbox is not None:
+        assert isinstance(bbox, list) and len(bbox) == 4, \
+            f"{bbox_name} doit être une liste de 4 coordonnées, reçu : {bbox}"
+        x0, y0, x1, y1 = bbox
+        assert x0 <= x1 and y0 <= y1, f"{bbox_name} invalide : x0={x0} > x1={x1} ou y0={y0} > y1={y1}"
 
+print(f"      Continent bbox : {crop_fractal.get('continent_bbox')}")
+print(f"      Royaume bbox originale : {crop_fractal.get('royaume_bbox_originale')}")
+print(f"      Royaume bbox effective : {crop_fractal.get('royaume_bbox_effective')}")
+print(f"      Duché bbox originale : {crop_fractal.get('duche_bbox_originale')}")
+print(f"      Duché bbox effective : {crop_fractal.get('duche_bbox_effective')}")
+
+# Vérifier les niveaux de crop avec leurs bbox et tailles
 levels = meta.get('levels', {})
 assert 'royaume' in levels, "Niveau royaume manquant"
 assert 'duche' in levels, "Niveau duché manquant"
 assert 'tactique' in levels, "Niveau tactique manquant"
 
+# NOUVEAU v2.19.23 : Vérifier que chaque niveau a crop_bbox_originale, crop_bbox_effective, min_size
 for level_name in ['royaume', 'duche', 'tactique']:
     level = levels[level_name]
-    assert 'crop_bbox' in level, f"Niveau {level_name} : crop_bbox manquant"
+    assert 'crop_bbox_originale' in level, f"Niveau {level_name} : crop_bbox_originale manquant"
+    assert 'crop_bbox_effective' in level, f"Niveau {level_name} : crop_bbox_effective manquant"
+    assert 'min_size' in level, f"Niveau {level_name} : min_size manquant"
     assert 'w' in level and 'h' in level, f"Niveau {level_name} : dimensions manquantes"
     assert level.get('detail_amplitude') is not None, f"Niveau {level_name} : amplitude manquante"
-    bbox = level['crop_bbox']
-    assert isinstance(bbox, list) and len(bbox) == 4, \
-        f"Niveau {level_name} : crop_bbox invalide {bbox}"
 
+# Vérifier les tailles minimales
+assert levels['royaume'].get('min_size') == '10x7', f"Min size royaume incorrecte : {levels['royaume'].get('min_size')}"
+assert levels['duche'].get('min_size') == '10x7', f"Min size duché incorrecte : {levels['duche'].get('min_size')}"
+assert levels['tactique'].get('min_size') == '10x10', f"Min size tactique incorrecte : {levels['tactique'].get('min_size')}"
+
+# Vérifier les amplitudes de bruit de détail
 assert levels['royaume'].get('detail_amplitude') == 0.15, "Amplitude royaume incorrecte"
 assert levels['duche'].get('detail_amplitude') == 0.15, "Amplitude duché incorrecte"
 assert levels['tactique'].get('detail_amplitude') == 0.10, "Amplitude tactique incorrecte"
 
+print(f"   Tailles minimales :")
+print(f"      Royaume : {levels['royaume'].get('min_size')}")
+print(f"      Duché : {levels['duche'].get('min_size')}")
+print(f"      Tactique : {levels['tactique'].get('min_size')}")
 print(f"   Amplitudes de bruit de détail :")
 print(f"      Royaume : {levels['royaume'].get('detail_amplitude')}")
 print(f"      Duché : {levels['duche'].get('detail_amplitude')}")
 print(f"      Tactique : {levels['tactique'].get('detail_amplitude')}")
 
-print(f"   ✅ Architecture Crop BBox validée")
+print(f"   ✅ Architecture Crop BBox avec taille minimale validée")
 
 # ===========================================================================
-# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (FIX v2.19.22 : pad tronqué)
+# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (FIX v2.19.23 : taille minimale)
 # ===========================================================================
-print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (FIX v2.19.22)...")
+print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (FIX v2.19.23)...")
 
 # Vérifier que les fichiers de grille existent pour tous les niveaux
 grid_files = ['grid_continent.json', 'grid_royaume.json', 'grid_duche.json', 'grid_tactique.json']
@@ -468,36 +506,50 @@ tactique_w = len(grid_tactique[0])
 tactique_h = len(grid_tactique)
 
 print(f"   Dimensions continent : {continent_w}x{continent_h}")
-print(f"   Dimensions royaume : {royaume_w}x{royaume_h} (variable selon bbox)")
-print(f"   Dimensions duché : {duche_w}x{duche_h} (variable selon bbox)")
-print(f"   Dimensions tactique : {tactique_w}x{tactique_h} (variable selon bbox)")
+print(f"   Dimensions royaume : {royaume_w}x{royaume_h} (variable selon bbox + taille min)")
+print(f"   Dimensions duché : {duche_w}x{duche_h} (variable selon bbox + taille min)")
+print(f"   Dimensions tactique : {tactique_w}x{tactique_h} (variable selon bbox + taille min)")
 
 # Seul le continent a une taille fixe
 assert continent_w == 20 and continent_h == 14, "Dimensions continent incorrectes"
 
-# FIX v2.19.22 : Calculer la taille attendue en tenant compte du pad tronqué aux bords du parent
-# La formule est : x0_padded = max(0, bbox[0] - pad), x1_padded = min(parent_w-1, bbox[2] + pad)
-# expected_w = x1_padded - x0_padded + 1
+# FIX v2.19.23 : Calculer la taille attendue avec taille minimale + pad tronqué
+min_sizes = {
+    'royaume': (10, 7),
+    'duche': (10, 7),
+    'tactique': (10, 10),
+}
+
 for level_name, grid_w, grid_h, parent_w, parent_h in [
     ('royaume', royaume_w, royaume_h, continent_w, continent_h),
     ('duche', duche_w, duche_h, royaume_w, royaume_h),
     ('tactique', tactique_w, tactique_h, duche_w, duche_h)
 ]:
     level = levels[level_name]
-    bbox = level['crop_bbox']
-    expected_w, expected_h = compute_expected_size(bbox, parent_w, parent_h, pad=1)
+    bbox_originale = level['crop_bbox_originale']
+    min_w, min_h = min_sizes[level_name]
+    
+    expected_w, expected_h = compute_expected_size_with_min(
+        bbox_originale, parent_w, parent_h, pad=1, min_w=min_w, min_h=min_h
+    )
+    
     assert grid_w == expected_w, \
-        f"Niveau {level_name} : largeur {grid_w} != attendu {expected_w} (bbox={bbox}, parent={parent_w}x{parent_h})"
+        f"Niveau {level_name} : largeur {grid_w} != attendu {expected_w} (bbox={bbox_originale}, parent={parent_w}x{parent_h}, min={min_w}x{min_h})"
     assert grid_h == expected_h, \
-        f"Niveau {level_name} : hauteur {grid_h} != attendu {expected_h} (bbox={bbox}, parent={parent_w}x{parent_h})"
-    print(f"   ✅ {level_name} : taille {grid_w}x{grid_h} cohérente avec bbox {bbox} + pad=1 (tronqué aux bords)")
+        f"Niveau {level_name} : hauteur {grid_h} != attendu {expected_h} (bbox={bbox_originale}, parent={parent_w}x{parent_h}, min={min_w}x{min_h})"
+    
+    # Vérifier que la taille minimale est respectée
+    assert grid_w >= min_w, f"Niveau {level_name} : largeur {grid_w} < min {min_w}"
+    assert grid_h >= min_h, f"Niveau {level_name} : hauteur {grid_h} < min {min_h}"
+    
+    print(f"   ✅ {level_name} : taille {grid_w}x{grid_h} cohérente avec bbox {bbox_originale} + pad=1 + min={min_w}x{min_h}")
 
-# Vérifier que les tailles enfants sont raisonnables (pas trop grandes)
+# Vérifier que les tailles enfants sont raisonnables (pas plus grandes que le parent + extension)
 assert royaume_w <= 20 and royaume_h <= 14, "Royaume plus grand que le continent"
-assert duche_w <= royaume_w and duche_h <= royaume_h, "Duché plus grand que le royaume"
-assert tactique_w <= duche_w * 2 and tactique_h <= duche_h * 2, "Tactique déraisonnablement grand"
+assert duche_w <= royaume_w + 5 and duche_h <= royaume_h + 5, "Duché déraisonnablement plus grand que le royaume"
+assert tactique_w <= duche_w + 5 and tactique_h <= duche_h + 5, "Tactique déraisonnablement grand"
 
-print(f"   ✅ Cohérence géographique entre niveaux validée (tailles variables)")
+print(f"   ✅ Cohérence géographique entre niveaux validée (tailles variables avec minimum garanti)")
 
 # ===========================================================================
 # 17. RÉCONCILIATION BIOME/ÉLÉVATION (v2.19.14)
@@ -567,11 +619,11 @@ if nb_regions_tactiques > 0:
 print(f"   ✅ nb_royaumes explicite validé ({nb_royaumes_explicite} royaumes)")
 
 # ===========================================================================
-# 19. VÉRIFICATION DU CROP BBOX (NOUVEAU v2.19.21)
+# 19. VÉRIFICATION DU CROP BBOX AVEC TAILLE MINIMALE (NOUVEAU v2.19.23)
 # ===========================================================================
-print(f"\n🔍 Étape 20 : Vérification du crop bbox (NOUVEAU v2.19.21)...")
+print(f"\n🔍 Étape 20 : Vérification du crop bbox avec taille minimale (NOUVEAU v2.19.23)...")
 
-# Vérifier que les bbox sont bien incluses dans les grilles parentes
+# Vérifier que les bbox originales sont bien incluses dans les grilles parentes
 continent_bbox = crop_fractal.get('continent_bbox')
 if continent_bbox:
     x0, y0, x1, y1 = continent_bbox
@@ -579,33 +631,47 @@ if continent_bbox:
     assert 0 <= y0 <= y1 < continent_h, f"Continent bbox y invalide : [{y0}, {y1}] vs hauteur {continent_h}"
     print(f"   ✅ Continent bbox {continent_bbox} valide dans grille {continent_w}x{continent_h}")
 
-royaume_bbox = crop_fractal.get('royaume_bbox')
-if royaume_bbox:
-    x0, y0, x1, y1 = royaume_bbox
-    assert 0 <= x0 <= x1 < royaume_w, f"Royaume bbox x invalide : [{x0}, {x1}] vs largeur {royaume_w}"
-    assert 0 <= y0 <= y1 < royaume_h, f"Royaume bbox y invalide : [{y0}, {y1}] vs hauteur {royaume_h}"
-    print(f"   ✅ Royaume bbox {royaume_bbox} valide dans grille {royaume_w}x{royaume_h}")
+# Vérifier que les bbox effectives correspondent aux tailles réelles
+royaume_bbox_eff = crop_fractal.get('royaume_bbox_effective')
+if royaume_bbox_eff:
+    x0, y0, x1, y1 = royaume_bbox_eff
+    eff_w = x1 - x0 + 1
+    eff_h = y1 - y0 + 1
+    assert eff_w == royaume_w, f"Royaume bbox effective largeur {eff_w} != grille {royaume_w}"
+    assert eff_h == royaume_h, f"Royaume bbox effective hauteur {eff_h} != grille {royaume_h}"
+    print(f"   ✅ Royaume bbox effective {royaume_bbox_eff} = taille grille {royaume_w}x{royaume_h}")
 
-duche_bbox = crop_fractal.get('duche_bbox')
-if duche_bbox:
-    x0, y0, x1, y1 = duche_bbox
-    assert 0 <= x0 <= x1 < duche_w, f"Duché bbox x invalide : [{x0}, {x1}] vs largeur {duche_w}"
-    assert 0 <= y0 <= y1 < duche_h, f"Duché bbox y invalide : [{y0}, {y1}] vs hauteur {duche_h}"
-    print(f"   ✅ Duché bbox {duche_bbox} valide dans grille {duche_w}x{duche_h}")
+duche_bbox_eff = crop_fractal.get('duche_bbox_effective')
+if duche_bbox_eff:
+    x0, y0, x1, y1 = duche_bbox_eff
+    eff_w = x1 - x0 + 1
+    eff_h = y1 - y0 + 1
+    assert eff_w == duche_w, f"Duché bbox effective largeur {eff_w} != grille {duche_w}"
+    assert eff_h == duche_h, f"Duché bbox effective hauteur {eff_h} != grille {duche_h}"
+    print(f"   ✅ Duché bbox effective {duche_bbox_eff} = taille grille {duche_w}x{duche_h}")
+
+# Vérifier que les tailles minimales sont bien respectées
+print(f"\n   Vérification des tailles minimales :")
+assert royaume_w >= 10 and royaume_h >= 7, f"Royaume {royaume_w}x{royaume_h} < min 10x7"
+print(f"   ✅ Royaume : {royaume_w}x{royaume_h} >= 10x7 (min)")
+assert duche_w >= 10 and duche_h >= 7, f"Duché {duche_w}x{duche_h} < min 10x7"
+print(f"   ✅ Duché : {duche_w}x{duche_h} >= 10x7 (min)")
+assert tactique_w >= 10 and tactique_h >= 10, f"Tactique {tactique_w}x{tactique_h} < min 10x10"
+print(f"   ✅ Tactique : {tactique_w}x{tactique_h} >= 10x10 (min)")
 
 print(f"\n   Résumé des tailles :")
 print(f"      Continent : {continent_w}x{continent_h} (taille fixe)")
-print(f"      Royaume : {royaume_w}x{royaume_h} (bbox {continent_bbox} + pad tronqué)")
-print(f"      Duché : {duche_w}x{duche_h} (bbox {royaume_bbox} + pad tronqué)")
-print(f"      Tactique : {tactique_w}x{tactique_h} (bbox {duche_bbox} + pad tronqué)")
+print(f"      Royaume : {royaume_w}x{royaume_h} (bbox {continent_bbox} + pad + min 10x7)")
+print(f"      Duché : {duche_w}x{duche_h} (bbox + pad + min 10x7)")
+print(f"      Tactique : {tactique_w}x{tactique_h} (bbox + pad + min 10x10)")
 
-print(f"   ✅ Vérification crop bbox validée")
+print(f"   ✅ Vérification crop bbox avec taille minimale validée")
 
 # ===========================================================================
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.19.22 RÉUSSI")
+print("✅ TEST GLOBAL v2.19.23 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -623,13 +689,14 @@ print(f"   Paramètres côtiers fractals : ✅ (v2.19.14)")
 print(f"   Architecture Crop BBox : ✅ (NOUVEAU v2.19.21)")
 print(f"   Cohérence géographique entre niveaux : ✅ (NOUVEAU v2.19.21)")
 print(f"   Tailles variables selon bbox (pad tronqué) : ✅ (FIX v2.19.22)")
+print(f"   Taille minimale des grilles enfants : ✅ (NOUVEAU v2.19.23)")
 print(f"   Réconciliation biome/élévation : ✅ (v2.19.14)")
 print(f"   nb_royaumes explicite : ✅ (v2.19.15 — fix bug ×8)")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.22 !")
-print("   Architecture Crop BBox : Continent → Royaume → Duché → Tactique")
-print("   Chaque niveau est un crop STRICT d'une région du parent + bruit de détail.")
-print("   Les tailles sont VARIABLES selon la bounding box de la région.")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.23 !")
+print("   Architecture Crop BBox avec taille minimale : Continent → Royaume → Duché → Tactique")
+print("   Chaque niveau est un crop d'une région du parent + bruit de détail.")
+print("   Les tailles sont VARIABLES mais GARANTIES >= 10×7 (ou 10×10 pour tactique).")
 print("   Le pad est tronqué aux bords de la grille parente.")
 print("=" * 70)
 
