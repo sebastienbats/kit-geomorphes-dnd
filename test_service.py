@@ -176,7 +176,6 @@ if cours['royaumes']:
 # ===========================================================================
 # 6. CHRONIQUE TEXTUELLE
 # ===========================================================================
-<content>
 print(f"\n📜 Étape 7 : Chronique textuelle...")
 texte = S.get_chronique_textuelle(wid, 0, style="annales_royales")
 assert len(texte) > 100, "Chronique trop courte"
