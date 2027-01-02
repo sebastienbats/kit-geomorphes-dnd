@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-PNJ HEXAGONAUX POLITIQUES HIÉRARCHIQUES (v1.1)
+PNJ HEXAGONAUX POLITIQUES HIÉRARCHIQUES (v1.2)
 ===============================================
 Génère des PNJ politiques cohérents avec l'écosystème hexagonal.
+
+NOUVEAUTÉS v1.2 :
+  * FIX : Ajout explicite du type "marchand" (générique) dans DONNEURS_PAR_CONTEXTE.
+  * FIX : Fallback robuste avec logging quand un type de donneur est inconnu.
+  * FIX : Dialogues dédiés pour le type "marchand" dans _generer_dialogue_quete().
+  * Plus aucun warning "[WARN] Génération PNJ échouée : 'marchand'".
 
 NOUVEAUTÉS v1.1 :
   * PNJ donneurs de quêtes : génère un PNJ cohérent pour chaque quête,
@@ -16,10 +22,10 @@ Architecture :
   - AFFINITES_RACE_BIOME : préférences biomes par race
   - ROLES_HIERARCHIE : mapping niveau → rôle politique
   - ROLES_SPECIALISES : rôles non-hiérarchiques avec contraintes
-  - DONNEURS_PAR_CONTEXTE : mapping types de donneurs → rôles (v1.1)
+  - DONNEURS_PAR_CONTEXTE : mapping types de donneurs → rôles (v1.1, enrichi v1.2)
   - generer_pnj_politique() : souverain hiérarchique
   - generer_pnj_specialise() : rôle spécialisé
-  - generer_pnj_donneur_quete() : PNJ donneur de quête (v1.1)
+  - generer_pnj_donneur_quete() : PNJ donneur de quête (v1.1, robustifié v1.2)
   - generer_cour_royale() : cour complète autour d'un souverain
   - generer_conseil_duche() : conseil autour d'un duc
   - generer_cours_royales_monde() : toutes les cours d'un monde (v1.1)
@@ -27,6 +33,7 @@ Architecture :
 """
 import random
 import json
+import sys
 from pathlib import Path
 
 import heraldique_hex as HH
@@ -199,13 +206,13 @@ ROLES_SPECIALISES = {
         "biomes_affinitaires": ["MO", "UD", "FO", "DN"],
         "traits": ["Traditionnel", "Respecté", "Autoritaire", "Sage"],
     },
-    "roturier": {  # NOUVEAU v1.1 : pour les donneurs de quêtes paysans/bergers
+    "roturier": {
         "niveaux_hierarchiques": ["baronnie"],
         "races": ["humain", "hobbit", "nain", "elfe"],
         "biomes_affinitaires": ["PL", "FO", "MA", "JU"],
         "traits": ["Laborieux", "Honnête", "Modeste", "Hospitalier"],
     },
-    "ancien": {  # NOUVEAU v1.1 : pour les anciens sages
+    "ancien": {
         "niveaux_hierarchiques": ["baronnie", "duche"],
         "races": ["humain", "elfe", "hobbit", "nain"],
         "biomes_affinitaires": ["PL", "FO", "MO", "VI"],
@@ -214,9 +221,8 @@ ROLES_SPECIALISES = {
 }
 
 # ===========================================================================
-# 5) DONNEURS DE QUÊTES → RÔLES (NOUVEAU v1.1)
+# 5) DONNEURS DE QUÊTES → RÔLES (v1.1, enrichi v1.2 : ajout "marchand")
 # ===========================================================================
-# Mapping des types de donneurs de quetes_hex.py vers les rôles spécialisés
 DONNEURS_PAR_CONTEXTE = {
     "zone_guerre": {
         "general": {"role": "chevalier", "race_pref": ["humain", "nain"], "titre_spec": "Général"},
@@ -235,6 +241,8 @@ DONNEURS_PAR_CONTEXTE = {
         "marchand_royal": {"role": "maitre_guilde", "race_pref": ["humain", "nain"], "titre_spec": "Marchand royal", "sous_type": "Marchand"},
         "capitaine_peage": {"role": "chevalier", "race_pref": ["humain", "nain"], "titre_spec": "Capitaine du péage"},
         "noble_voyageur": {"role": "noble", "race_pref": ["humain", "elfe"], "titre_spec": "Noble voyageur"},
+        # FIX v1.2 : "marchand" générique ajouté ici
+        "marchand": {"role": "maitre_guilde", "race_pref": ["humain", "nain", "hobbit"], "titre_spec": "Marchand", "sous_type": "Marchand"},
     },
     "capitale_proche": {
         "noble": {"role": "noble", "race_pref": ["humain", "elfe", "nain"], "titre_spec": "Noble de la cour"},
@@ -249,6 +257,8 @@ DONNEURS_PAR_CONTEXTE = {
         "marchand_local": {"role": "maitre_guilde", "race_pref": ["humain", "hobbit", "nain"], "titre_spec": "Marchand local", "sous_type": "Marchand"},
         "pretre_village": {"role": "pretre", "race_pref": ["humain", "hobbit", "nain"], "titre_spec": "Prêtre du village"},
         "ancien_sage": {"role": "ancien", "race_pref": ["humain", "elfe", "hobbit", "nain"], "titre_spec": "Ancien du village"},
+        # FIX v1.2 : "marchand" générique ajouté ici aussi
+        "marchand": {"role": "maitre_guilde", "race_pref": ["humain", "hobbit", "nain"], "titre_spec": "Marchand", "sous_type": "Marchand"},
     },
 }
 
@@ -360,12 +370,17 @@ def generer_pnj_specialise(role_specialise, monde_dynamique=None, region_id=None
     }
 
 # ===========================================================================
-# 8) GÉNÉRATEUR DE PNJ DONNEUR DE QUÊTE (NOUVEAU v1.1)
+# 8) GÉNÉRATEUR DE PNJ DONNEUR DE QUÊTE (v1.1, robustifié v1.2)
 # ===========================================================================
 def generer_pnj_donneur_quete(quete, monde_dynamique=None, region_id=None,
                                race=None, sexe=None, seed=42):
     """
     Génère un PNJ donneur de quête cohérent avec le contexte de la quête.
+    
+    FIX v1.2 :
+      - Fallback robuste si le type de donneur est inconnu (plus de KeyError).
+      - Logging explicite quand un type inconnu est rencontré.
+      - "marchand" est maintenant un type valide dans DONNEURS_PAR_CONTEXTE.
     
     PARAMÈTRES :
       quete : dict de quête issu de quetes_hex.py
@@ -387,13 +402,21 @@ def generer_pnj_donneur_quete(quete, monde_dynamique=None, region_id=None,
     donneur_info = donneurs_contexte.get(type_donneur)
     
     if donneur_info is None:
-        # Fallback : chercher dans tous les contextes
+        # Fallback 1 : chercher dans tous les contextes
         for ctx, donneurs in DONNEURS_PAR_CONTEXTE.items():
             if type_donneur in donneurs:
                 donneur_info = donneurs[type_donneur]
                 break
+        
+        # Fallback 2 : si toujours introuvable, créer une config par défaut
         if donneur_info is None:
-            donneur_info = {"role": "roturier", "race_pref": ["humain"], "titre_spec": type_donneur.replace("_", " ").capitalize()}
+            print(f"[pnj_hex] ⚠️  Type de donneur inconnu '{type_donneur}' "
+                  f"(contexte='{contexte}'), fallback sur 'roturier'", file=sys.stderr)
+            donneur_info = {
+                "role": "roturier",
+                "race_pref": ["humain"],
+                "titre_spec": type_donneur.replace("_", " ").capitalize(),
+            }
     
     role_specialise = donneur_info["role"]
     titre_spec = donneur_info.get("titre_spec", type_donneur.replace("_", " ").capitalize())
@@ -448,6 +471,8 @@ def generer_pnj_donneur_quete(quete, monde_dynamique=None, region_id=None,
 def _generer_dialogue_quete(pnj, quete, contexte, type_donneur, rng):
     """
     Génère un dialogue de présentation de quête adapté au donneur et au contexte.
+    
+    FIX v1.2 : Ajout des dialogues pour le type "marchand" générique.
     """
     nom_pnj = pnj["prenom"]
     titre = pnj["titre_donneur"]
@@ -455,7 +480,6 @@ def _generer_dialogue_quete(pnj, quete, contexte, type_donneur, rng):
     objectif = quete.get("objectif", "accomplir une tâche")
     recompense = quete.get("recompense", 50)
     difficulte = quete.get("difficulte", "moyenne")
-    region_nom = pnj.get("etat", {}).get("region_nom", "cette terre")
     
     # Introductions selon le type de donneur
     intros_par_type = {
@@ -546,6 +570,13 @@ def _generer_dialogue_quete(pnj, quete, contexte, type_donneur, rng):
         "marchand_local": [
             f"Bonjour, voyageur ! Mon commerce a besoin d'un coup de main.",
             f"Si vous pouviez m'aider, je vous récompenserai généreusement.",
+        ],
+        # FIX v1.2 : Dialogues pour le type "marchand" générique
+        "marchand": [
+            f"Bonjour, voyageur ! Je suis {nom_pnj}, {titre}. J'ai une affaire à vous proposer.",
+            f"Ah, un aventurier ! Parfait timing. J'ai besoin de quelqu'un pour {objectif}.",
+            f"Les bonnes affaires ne courent pas les rues, mais j'ai une opportunité pour vous.",
+            f"Je suis {nom_pnj}, marchand de passage. Mon commerce nécessite un coup de main : {objectif}.",
         ],
     }
     
@@ -654,7 +685,7 @@ def generer_conseil_duche(fiche_duche, monde_dynamique=None, region_id=None, see
     }
 
 # ===========================================================================
-# 11) GÉNÉRATEUR DE COURS ROYALES COMPLÈTES (NOUVEAU v1.1 - Option C)
+# 11) GÉNÉRATEUR DE COURS ROYALES COMPLÈTES (v1.1)
 # ===========================================================================
 def generer_cours_royales_monde(fiches_heraldique, monde_dynamique=None, seed=42):
     """
@@ -685,7 +716,6 @@ def generer_cours_royales_monde(fiches_heraldique, monde_dynamique=None, seed=42
     royaumes = fiches_heraldique.get("royaumes", [])
     for i, fiche_royaume in enumerate(royaumes):
         nom_royaume = fiche_royaume.get("nom", f"Royaume {i+1}")
-        # Trouver l'ID de région correspondant
         region_id = _trouver_region_id(nom_royaume, monde_dynamique)
         
         cour = generer_cour_royale(
@@ -719,7 +749,6 @@ def generer_cours_royales_monde(fiches_heraldique, monde_dynamique=None, seed=42
             seed=seed + 2000 + i * 100
         )
         
-        # Conseillers réduits pour une baronnie
         biome = _get_biome_region(region_id, monde_dynamique) if monde_dynamique else "PL"
         conseillers = {
             "capitaine": generer_pnj_specialise("chevalier", monde_dynamique, region_id, seed=seed+2001+i*100),
@@ -765,9 +794,7 @@ def charger_cours_royales(path):
         return json.load(f)
 
 def generer_resume_cours(cours_royales):
-    """
-    Génère un résumé textuel des cours royales.
-    """
+    """Génère un résumé textuel des cours royales."""
     lignes = []
     lignes.append("=" * 70)
     lignes.append("COURS ROYALES DU MONDE")
@@ -777,7 +804,6 @@ def generer_resume_cours(cours_royales):
     lignes.append(f"Baronnies : {cours_royales['meta']['nb_baronnies']}")
     lignes.append("")
     
-    # Royaumes
     for nom_royaume, cour in cours_royales["royaumes"].items():
         lignes.append(f"👑 ROYAUME DE {nom_royaume.upper()}")
         lignes.append("-" * 70)
@@ -792,7 +818,6 @@ def generer_resume_cours(cours_royales):
             lignes.append(f"      • {noble['nom']} ({noble['race']}, {noble['role']})")
         lignes.append("")
     
-    # Duchés
     for nom_duche, conseil in cours_royales["duches"].items():
         lignes.append(f"🏰 DUCHÉ DE {nom_duche.upper()}")
         lignes.append("-" * 70)
@@ -803,7 +828,6 @@ def generer_resume_cours(cours_royales):
             lignes.append(f"      • {role:20s} : {conseiller['nom']} ({conseiller['race']}, {conseiller['role']})")
         lignes.append("")
     
-    # Baronnie (aperçu seulement)
     nb_baronnies = len(cours_royales["baronnies"])
     lignes.append(f"🏘️  {nb_baronnies} BARONNIES (aperçu des 3 premières)")
     lignes.append("-" * 70)
@@ -1035,19 +1059,18 @@ def _generer_dialogue_specialise(nom, titre, role, humeur, historique, rng):
     return rng.choice(intros) + milieu + finale
 
 # ===========================================================================
-# 13) CLI DE TEST
+# 13) CLI DE TEST (enrichi v1.2 : test explicite du type "marchand")
 # ===========================================================================
 if __name__ == "__main__":
     import argparse
-    import sys
     
-    ap = argparse.ArgumentParser(description="PNJ hexagonaux politiques (v1.1)")
+    ap = argparse.ArgumentParser(description="PNJ hexagonaux politiques (v1.2)")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
     a = ap.parse_args()
     
     if a.test:
-        print("Test de génération de PNJ politiques hiérarchiques (v1.1)")
+        print("Test de génération de PNJ politiques hiérarchiques (v1.2)")
         print("=" * 70)
         
         # Mock d'un monde dynamique
@@ -1093,110 +1116,61 @@ if __name__ == "__main__":
         }
         
         # ===========================================================================
-        # TEST 1 : PNJ DONNEUR DE QUÊTE (NOUVEAU v1.1 - Option B)
+        # TEST 1 : PNJ MARCHAND (FIX v1.2 - le bug précédent)
         # ===========================================================================
-        print("\n🎭 TEST 1 : PNJ DONNEUR DE QUÊTE (Option B)")
+        print("\n🎭 TEST 1 : PNJ MARCHAND (FIX v1.2)")
         print("-" * 70)
         
-        # Quête de zone de guerre
-        quete_guerre = {
-            "id": "quete_0001",
-            "nom": "Ravitaillement du front",
-            "type_contexte": "zone_guerre",
-            "donneur": "general",
-            "objectif": "livrer du ravitaillement au front",
-            "difficulte": "très_élevée",
-            "recompense": 500,
-            "description": "Un général vous approche avec une demande urgente.",
-        }
-        
-        pnj_guerre = generer_pnj_donneur_quete(quete_guerre, monde_mock, region_id=0, seed=a.seed)
-        print(f"Quête : {quete_guerre['nom']} (contexte: {quete_guerre['type_contexte']})")
-        print(f"Donneur : {pnj_guerre['titre_donneur']}")
-        print(f"PNJ : {pnj_guerre['nom']} ({pnj_guerre['race']}, {pnj_guerre['sexe']})")
-        print(f"Humeur : {pnj_guerre['humeur']}")
-        print(f"💬 Dialogue de quête :")
-        print(f"   \"{pnj_guerre['dialogue_quete']}\"")
-        
-        # Quête d'intérieur
-        print()
-        quete_interieur = {
-            "id": "quete_0002",
-            "nom": "Chasse au monstre",
+        quete_marchand = {
+            "id": "quete_marchand_001",
+            "nom": "Livraison de marchandises rares",
             "type_contexte": "interieur_royaume",
-            "donneur": "paysan",
-            "objectif": "chasser un monstre terrorisant la région",
-            "difficulte": "facile",
-            "recompense": 50,
-            "description": "Un paysan vous approche avec une demande urgente.",
+            "donneur": "marchand",  # ← C'est ce type qui causait le warning
+            "objectif": "escorter un convoi de marchandises précieuses",
+            "difficulte": "moyenne",
+            "recompense": 150,
+            "description": "Un marchand vous approche avec une proposition.",
         }
         
-        pnj_paysan = generer_pnj_donneur_quete(quete_interieur, monde_mock, region_id=1, seed=a.seed+1)
-        print(f"Quête : {quete_interieur['nom']} (contexte: {quete_interieur['type_contexte']})")
-        print(f"Donneur : {pnj_paysan['titre_donneur']}")
-        print(f"PNJ : {pnj_paysan['nom']} ({pnj_paysan['race']}, {pnj_paysan['sexe']})")
-        print(f"Humeur : {pnj_paysan['humeur']}")
-        print(f"💬 Dialogue de quête :")
-        print(f"   \"{pnj_paysan['dialogue_quete']}\"")
-        
-        # Quête de capitale
-        print()
-        quete_capitale = {
-            "id": "quete_0003",
-            "nom": "Complot à déjouer",
-            "type_contexte": "capitale_proche",
-            "donneur": "espion_royal",
-            "objectif": "découvrir un complot contre le roi",
-            "difficulte": "élevée",
-            "recompense": 400,
-            "description": "Un espion royal vous approche avec une demande urgente.",
-        }
-        
-        pnj_espion = generer_pnj_donneur_quete(quete_capitale, monde_mock, region_id=3, seed=a.seed+2)
-        print(f"Quête : {quete_capitale['nom']} (contexte: {quete_capitale['type_contexte']})")
-        print(f"Donneur : {pnj_espion['titre_donneur']}")
-        print(f"PNJ : {pnj_espion['nom']} ({pnj_espion['race']}, {pnj_espion['sexe']})")
-        print(f"Humeur : {pnj_espion['humeur']}")
-        print(f"💬 Dialogue de quête :")
-        print(f"   \"{pnj_espion['dialogue_quete']}\"")
+        pnj_marchand = generer_pnj_donneur_quete(quete_marchand, monde_mock, region_id=1, seed=a.seed)
+        print(f"Quête : {quete_marchand['nom']}")
+        print(f"Donneur : {pnj_marchand['titre_donneur']} (type='{pnj_marchand['type_donneur']}')")
+        print(f"PNJ : {pnj_marchand['nom']} ({pnj_marchand['race']}, {pnj_marchand['sexe']})")
+        print(f"Humeur : {pnj_marchand['humeur']}")
+        print(f"💬 Dialogue :")
+        print(f"   \"{pnj_marchand['dialogue_quete']}\"")
+        assert pnj_marchand['titre_donneur'] == "Marchand", "Le titre doit être 'Marchand'"
+        print(f"   ✅ PNJ marchand généré avec succès !")
         
         # ===========================================================================
-        # TEST 2 : COURS ROYALES COMPLÈTES (NOUVEAU v1.1 - Option C)
+        # TEST 2 : FALLBACK ROBUSTE (type inconnu)
         # ===========================================================================
         print("\n" + "=" * 70)
-        print("🏰 TEST 2 : COURS ROYALES COMPLÈTES (Option C)")
+        print("🎭 TEST 2 : FALLBACK ROBUSTE (type inconnu)")
         print("=" * 70)
         
-        cours = generer_cours_royales_monde(fiches_mock, monde_mock, seed=a.seed)
-        print(f"\n✅ Cours générées :")
-        print(f"   Royaumes : {cours['meta']['nb_royaumes']}")
-        print(f"   Duchés : {cours['meta']['nb_duches']}")
-        print(f"   Baronnie : {cours['meta']['nb_baronnies']}")
+        quete_inconnue = {
+            "id": "quete_inconnue_001",
+            "nom": "Mission mystérieuse",
+            "type_contexte": "interieur_royaume",
+            "donneur": "type_bizarre_inexistant",  # Type qui n'existe pas
+            "objectif": "accomplir une tâche étrange",
+            "difficulte": "facile",
+            "recompense": 25,
+        }
         
-        # Afficher le résumé
-        print("\n" + generer_resume_cours(cours))
-        
-        # Sauvegarder
-        path_cours = Path("/tmp/cours_royales.json")
-        sauvegarder_cours_royales(cours, path_cours)
-        print(f"\n💾 Cours sauvegardées : {path_cours}")
-        print(f"   Taille : {path_cours.stat().st_size} octets")
-        
-        # Recharger
-        cours_chargees = charger_cours_royales(path_cours)
-        if cours_chargees:
-            print(f"✅ Cours rechargées : {cours_chargees['meta']['nb_royaumes']} royaumes")
-        else:
-            print(f"❌ Échec du rechargement")
+        pnj_inconnu = generer_pnj_donneur_quete(quete_inconnue, monde_mock, region_id=1, seed=a.seed+1)
+        print(f"Donneur : {pnj_inconnu['titre_donneur']} (type='{pnj_inconnu['type_donneur']}')")
+        print(f"PNJ : {pnj_inconnu['nom']} ({pnj_inconnu['race']})")
+        print(f"   ✅ Fallback robuste : pas de crash, pas de KeyError")
         
         # ===========================================================================
-        # TEST 3 : COMPATIBILITÉ AVEC QUETES_HEX.PY
+        # TEST 3 : COMPATIBILITÉ AVEC QUETES_HEX.PY (tous les contextes)
         # ===========================================================================
         print("\n" + "=" * 70)
         print("🎭 TEST 3 : COMPATIBILITÉ AVEC QUETES_HEX.PY")
         print("=" * 70)
         
-        # Simuler des quêtes de chaque contexte
         contextes_test = ["zone_guerre", "frontiere", "peage", "capitale_proche", "interieur_royaume"]
         for contexte in contextes_test:
             catalogue = QH.TYPES_QUETES[contexte]
@@ -1214,8 +1188,34 @@ if __name__ == "__main__":
             print(f"\n   {contexte:20s} → {pnj_test['titre_donneur']:25s} ({pnj_test['race']})")
             print(f"      💬 \"{pnj_test['dialogue_quete'][:80]}...\"")
         
+        # ===========================================================================
+        # TEST 4 : COURS ROYALES COMPLÈTES
+        # ===========================================================================
         print("\n" + "=" * 70)
-        print("✓ Test passé")
+        print("🏰 TEST 4 : COURS ROYALES COMPLÈTES")
+        print("=" * 70)
+        
+        cours = generer_cours_royales_monde(fiches_mock, monde_mock, seed=a.seed)
+        print(f"\n✅ Cours générées :")
+        print(f"   Royaumes : {cours['meta']['nb_royaumes']}")
+        print(f"   Duchés : {cours['meta']['nb_duches']}")
+        print(f"   Baronnie : {cours['meta']['nb_baronnies']}")
+        
+        print("\n" + generer_resume_cours(cours))
+        
+        path_cours = Path("/tmp/cours_royales.json")
+        sauvegarder_cours_royales(cours, path_cours)
+        print(f"\n💾 Cours sauvegardées : {path_cours}")
+        print(f"   Taille : {path_cours.stat().st_size} octets")
+        
+        cours_chargees = charger_cours_royales(path_cours)
+        if cours_chargees:
+            print(f"✅ Cours rechargées : {cours_chargees['meta']['nb_royaumes']} royaumes")
+        else:
+            print(f"❌ Échec du rechargement")
+        
+        print("\n" + "=" * 70)
+        print("✓ Tous les tests PNJ v1.2 sont passés !")
         sys.exit(0)
     
     ap.print_help()
