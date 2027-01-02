@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.19.20
+TEST GLOBAL SERVICE v2.19.21
 ==============================
-Valide toutes les fonctions API de service.py v2.19.20, incluant :
+Valide toutes les fonctions API de service.py v2.19.21, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
   * L'équilibre systémique du monde dynamique
   * Les PNJ donneurs de quêtes et de rencontre
@@ -11,8 +11,9 @@ Valide toutes les fonctions API de service.py v2.19.20, incluant :
   * La simulation et le suivi des Combats Hexagonaux (v2.17)
   * L'orchestration des Événements MJ (30 types, 6 catégories)
   * [NOUVEAU v2.19.14] Paramètres côtiers fractals (océan + liseré)
-  * [NOUVEAU v2.19.20] Architecture Crop Fractal (Continent → Royaume → Duché → Tactique)
-  * [NOUVEAU v2.19.20] Cohérence géographique entre niveaux
+  * [NOUVEAU v2.19.21] Architecture Crop BBox (Continent → Royaume → Duché → Tactique)
+  * [NOUVEAU v2.19.21] Tailles variables selon bbox des régions
+  * [NOUVEAU v2.19.21] Cohérence géographique entre niveaux
   * [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json (fix Vue Monde ×8)
 
 Tests effectués :
@@ -30,8 +31,8 @@ Tests effectués :
   12. Audit des modules (16/16)
   13. Test direct de _est_nom_par_defaut()
   14. Paramètres côtiers fractals (meta.json)
-  15. Architecture Crop Fractal (meta.json + cohérence)
-  16. Cohérence géographique entre niveaux
+  15. Architecture Crop BBox (meta.json + cohérence)
+  16. Cohérence géographique entre niveaux (tailles variables)
   17. Réconciliation biome/élévation
   18. nb_royaumes explicite dans meta.json
 """
@@ -46,14 +47,14 @@ sys.path.insert(0, str(ROOT))
 from server import service as S
 
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.19.20 (Narration + PNJ + Donjons + Combats + Événements + Crop Fractal)")
+print("TEST GLOBAL SERVICE v2.19.21 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox)")
 print("=" * 70)
 
 # ===========================================================================
 # 1. CRÉATION ET CHARGEMENT D'UN MONDE
 # ===========================================================================
 print("\n🔧 Étape 1 : Création d'un monde...")
-wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV21920')
+wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV21921')
 print(f"   ✅ World: {wid}, Seed: {seed}")
 print("   ⏳ Attente de la génération (45s)...")
 time.sleep(45)
@@ -277,10 +278,10 @@ for line in report_lines[:15]:
 assert audit['ok'], "Audit échoué"
 # Vérifier que l'audit mentionne bien 16 modules
 assert "16/16" in audit['report'], f"L'audit ne mentionne pas 16/16 modules : {audit['report']}"
-# Vérifier que l'audit mentionne l'architecture crop fractal
-assert "Crop Fractal" in audit['report'] or "crop_fractal" in audit['report'].lower(), \
-    f"L'audit ne mentionne pas l'architecture crop fractal : {audit['report']}"
-print(f"   ✅ Audit validé (16/16 modules + architecture crop fractal)")
+# NOUVEAU v2.19.21 : Vérifier que l'audit mentionne l'architecture crop bbox
+assert "Crop BBox" in audit['report'] or "crop_bbox" in audit['report'].lower(), \
+    f"L'audit ne mentionne pas l'architecture crop bbox : {audit['report']}"
+print(f"   ✅ Audit validé (16/16 modules + architecture crop bbox)")
 
 # ===========================================================================
 # 13. TEST DIRECT DE _est_nom_par_defaut()
@@ -335,36 +336,57 @@ assert coastal_config.get('continent_ocean_border_strength') == 0.45, "Continent
 print(f"   ✅ Paramètres côtiers validés")
 
 # ===========================================================================
-# 15. ARCHITECTURE CROP FRACTAL (NOUVEAU v2.19.20)
+# 15. ARCHITECTURE CROP BBOX (NOUVEAU v2.19.21)
 # ===========================================================================
-print(f"\n🗺️  Étape 16 : Architecture Crop Fractal (NOUVEAU v2.19.20)...")
+print(f"\n🗺️  Étape 16 : Architecture Crop BBox (NOUVEAU v2.19.21)...")
 
-# Vérifier que l'architecture est bien crop_fractal_v2.19.20
-assert meta.get('architecture') == 'crop_fractal_v2.19.20', \
+# NOUVEAU v2.19.21 : Vérifier que l'architecture est bien crop_bbox_v2.19.21
+assert meta.get('architecture') == 'crop_bbox_v2.19.21', \
     f"Architecture incorrecte : {meta.get('architecture')}"
 print(f"   Architecture : {meta.get('architecture')}")
 
-# Vérifier que crop_fractal existe
+# NOUVEAU v2.19.21 : Vérifier que crop_fractal existe avec method=bbox
 assert 'crop_fractal' in meta, "crop_fractal manquant dans meta.json"
 crop_fractal = meta['crop_fractal']
 
 print(f"   Configuration crop fractal :")
+print(f"      Méthode : {crop_fractal.get('method')}")
 print(f"      Activé : {crop_fractal.get('enabled')}")
-print(f"      Continent ROI : {crop_fractal.get('continent_roi')}")
-print(f"      Royaume ROI : {crop_fractal.get('royaume_roi')}")
-print(f"      Duché ROI : {crop_fractal.get('duche_roi')}")
+print(f"      Continent bbox : {crop_fractal.get('continent_bbox')}")
+print(f"      Royaume bbox : {crop_fractal.get('royaume_bbox')}")
+print(f"      Duché bbox : {crop_fractal.get('duche_bbox')}")
 
-# Vérifier les valeurs
+# NOUVEAU v2.19.21 : Vérifier les valeurs bbox
+assert crop_fractal.get('method') == 'bbox', "Méthode crop doit être 'bbox'"
 assert crop_fractal.get('enabled') == True, "Crop fractal non activé"
-assert crop_fractal.get('continent_roi') is not None, "Continent ROI manquant"
-assert crop_fractal.get('royaume_roi') is not None, "Royaume ROI manquant"
-assert crop_fractal.get('duche_roi') is not None, "Duché ROI manquant"
+assert crop_fractal.get('continent_bbox') is not None, "Continent bbox manquant"
+assert crop_fractal.get('royaume_bbox') is not None, "Royaume bbox manquant"
+assert crop_fractal.get('duche_bbox') is not None, "Duché bbox manquant"
 
-# Vérifier les niveaux de crop
+# Vérifier que les bbox sont bien des tuples de 4 coordonnées (x0, y0, x1, y1)
+for bbox_name in ['continent_bbox', 'royaume_bbox', 'duche_bbox']:
+    bbox = crop_fractal.get(bbox_name)
+    assert bbox is not None, f"{bbox_name} manquant"
+    assert isinstance(bbox, list) and len(bbox) == 4, \
+        f"{bbox_name} doit être une liste de 4 coordonnées, reçu : {bbox}"
+    x0, y0, x1, y1 = bbox
+    assert x0 <= x1 and y0 <= y1, f"{bbox_name} invalide : x0={x0} > x1={x1} ou y0={y0} > y1={y1}"
+
+# Vérifier les niveaux de crop avec leurs bbox et tailles
 levels = meta.get('levels', {})
 assert 'royaume' in levels, "Niveau royaume manquant"
 assert 'duche' in levels, "Niveau duché manquant"
 assert 'tactique' in levels, "Niveau tactique manquant"
+
+# NOUVEAU v2.19.21 : Vérifier que chaque niveau a une crop_bbox et une taille variable
+for level_name in ['royaume', 'duche', 'tactique']:
+    level = levels[level_name]
+    assert 'crop_bbox' in level, f"Niveau {level_name} : crop_bbox manquant"
+    assert 'w' in level and 'h' in level, f"Niveau {level_name} : dimensions manquantes"
+    assert level.get('detail_amplitude') is not None, f"Niveau {level_name} : amplitude manquante"
+    bbox = level['crop_bbox']
+    assert isinstance(bbox, list) and len(bbox) == 4, \
+        f"Niveau {level_name} : crop_bbox invalide {bbox}"
 
 # Vérifier les amplitudes de bruit de détail
 assert levels['royaume'].get('detail_amplitude') == 0.15, "Amplitude royaume incorrecte"
@@ -376,12 +398,12 @@ print(f"      Royaume : {levels['royaume'].get('detail_amplitude')}")
 print(f"      Duché : {levels['duche'].get('detail_amplitude')}")
 print(f"      Tactique : {levels['tactique'].get('detail_amplitude')}")
 
-print(f"   ✅ Architecture Crop Fractal validée")
+print(f"   ✅ Architecture Crop BBox validée")
 
 # ===========================================================================
-# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (NOUVEAU v2.19.20)
+# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (NOUVEAU v2.19.21)
 # ===========================================================================
-print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (NOUVEAU v2.19.20)...")
+print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (NOUVEAU v2.19.21)...")
 
 # Vérifier que les fichiers de grille existent pour tous les niveaux
 grid_files = ['grid_continent.json', 'grid_royaume.json', 'grid_duche.json', 'grid_tactique.json']
@@ -397,7 +419,7 @@ for ef in elev_files:
     assert ef_path.exists() or ef_path.with_suffix('.json.gz').exists(), f"{ef} manquant"
     print(f"   ✅ {ef} présent")
 
-# Vérifier les dimensions des grilles
+# NOUVEAU v2.19.21 : Vérifier les dimensions des grilles (tailles variables)
 grid_continent = W.get('grid_continent')
 grid_royaume = W.get('grid_royaume')
 grid_duche = W.get('grid_duche')
@@ -408,17 +430,46 @@ assert grid_royaume is not None, "Grille royaume manquante"
 assert grid_duche is not None, "Grille duché manquante"
 assert grid_tactique is not None, "Grille tactique manquante"
 
-print(f"   Dimensions continent : {len(grid_continent[0])}x{len(grid_continent)}")
-print(f"   Dimensions royaume : {len(grid_royaume[0])}x{len(grid_royaume)}")
-print(f"   Dimensions duché : {len(grid_duche[0])}x{len(grid_duche)}")
-print(f"   Dimensions tactique : {len(grid_tactique[0])}x{len(grid_tactique)}")
+continent_w = len(grid_continent[0])
+continent_h = len(grid_continent)
+royaume_w = len(grid_royaume[0])
+royaume_h = len(grid_royaume)
+duche_w = len(grid_duche[0])
+duche_h = len(grid_duche)
+tactique_w = len(grid_tactique[0])
+tactique_h = len(grid_tactique)
 
-assert len(grid_continent[0]) == 20 and len(grid_continent) == 14, "Dimensions continent incorrectes"
-assert len(grid_royaume[0]) == 10 and len(grid_royaume) == 7, "Dimensions royaume incorrectes"
-assert len(grid_duche[0]) == 10 and len(grid_duche) == 10, "Dimensions duché incorrectes"
-assert len(grid_tactique[0]) == 20 and len(grid_tactique) == 20, "Dimensions tactique incorrectes"
+print(f"   Dimensions continent : {continent_w}x{continent_h}")
+print(f"   Dimensions royaume : {royaume_w}x{royaume_h} (variable selon bbox)")
+print(f"   Dimensions duché : {duche_w}x{duche_h} (variable selon bbox)")
+print(f"   Dimensions tactique : {tactique_w}x{tactique_h} (variable selon bbox)")
 
-print(f"   ✅ Cohérence géographique entre niveaux validée")
+# NOUVEAU v2.19.21 : Seul le continent a une taille fixe
+assert continent_w == 20 and continent_h == 14, "Dimensions continent incorrectes"
+
+# NOUVEAU v2.19.21 : Les tailles enfants sont variables mais doivent correspondre aux bbox
+# La taille doit être : (x1 - x0 + 1) + 2*pad (pad=1 par défaut)
+for level_name, grid_w, grid_h in [
+    ('royaume', royaume_w, royaume_h),
+    ('duche', duche_w, duche_h),
+    ('tactique', tactique_w, tactique_h)
+]:
+    level = levels[level_name]
+    bbox = level['crop_bbox']
+    expected_w = (bbox[2] - bbox[0] + 1) + 2  # +2 pour le pad de 1 de chaque côté
+    expected_h = (bbox[3] - bbox[1] + 1) + 2
+    assert grid_w == expected_w, \
+        f"Niveau {level_name} : largeur {grid_w} != attendu {expected_w} (bbox={bbox})"
+    assert grid_h == expected_h, \
+        f"Niveau {level_name} : hauteur {grid_h} != attendu {expected_h} (bbox={bbox})"
+    print(f"   ✅ {level_name} : taille {grid_w}x{grid_h} cohérente avec bbox {bbox} + pad=1")
+
+# NOUVEAU v2.19.21 : Vérifier que les tailles enfants sont raisonnables (pas trop grandes)
+assert royaume_w <= 20 and royaume_h <= 14, "Royaume plus grand que le continent"
+assert duche_w <= royaume_w and duche_h <= royaume_h, "Duché plus grand que le royaume"
+assert tactique_w <= duche_w * 2 and tactique_h <= duche_h * 2, "Tactique déraisonnablement grand"
+
+print(f"   ✅ Cohérence géographique entre niveaux validée (tailles variables)")
 
 # ===========================================================================
 # 17. RÉCONCILIATION BIOME/ÉLÉVATION (v2.19.14)
@@ -494,10 +545,46 @@ if nb_regions_tactiques > 0:
 print(f"   ✅ nb_royaumes explicite validé ({nb_royaumes_explicite} royaumes)")
 
 # ===========================================================================
+# 19. VÉRIFICATION DU CROP BBOX (NOUVEAU v2.19.21)
+# ===========================================================================
+print(f"\n🔍 Étape 20 : Vérification du crop bbox (NOUVEAU v2.19.21)...")
+
+# Vérifier que les bbox sont bien incluses dans les grilles parentes
+continent_bbox = crop_fractal.get('continent_bbox')
+if continent_bbox:
+    x0, y0, x1, y1 = continent_bbox
+    assert 0 <= x0 <= x1 < continent_w, f"Continent bbox x invalide : [{x0}, {x1}] vs largeur {continent_w}"
+    assert 0 <= y0 <= y1 < continent_h, f"Continent bbox y invalide : [{y0}, {y1}] vs hauteur {continent_h}"
+    print(f"   ✅ Continent bbox {continent_bbox} valide dans grille {continent_w}x{continent_h}")
+
+royaume_bbox = crop_fractal.get('royaume_bbox')
+if royaume_bbox:
+    x0, y0, x1, y1 = royaume_bbox
+    assert 0 <= x0 <= x1 < royaume_w, f"Royaume bbox x invalide : [{x0}, {x1}] vs largeur {royaume_w}"
+    assert 0 <= y0 <= y1 < royaume_h, f"Royaume bbox y invalide : [{y0}, {y1}] vs hauteur {royaume_h}"
+    print(f"   ✅ Royaume bbox {royaume_bbox} valide dans grille {royaume_w}x{royaume_h}")
+
+duche_bbox = crop_fractal.get('duche_bbox')
+if duche_bbox:
+    x0, y0, x1, y1 = duche_bbox
+    assert 0 <= x0 <= x1 < duche_w, f"Duché bbox x invalide : [{x0}, {x1}] vs largeur {duche_w}"
+    assert 0 <= y0 <= y1 < duche_h, f"Duché bbox y invalide : [{y0}, {y1}] vs hauteur {duche_h}"
+    print(f"   ✅ Duché bbox {duche_bbox} valide dans grille {duche_w}x{duche_h}")
+
+# Vérifier que les tailles enfants sont cohérentes avec les bbox + pad
+print(f"\n   Résumé des tailles :")
+print(f"      Continent : {continent_w}x{continent_h} (taille fixe)")
+print(f"      Royaume : {royaume_w}x{royaume_h} (bbox {continent_bbox} + pad)")
+print(f"      Duché : {duche_w}x{duche_h} (bbox {royaume_bbox} + pad)")
+print(f"      Tactique : {tactique_w}x{tactique_h} (bbox {duche_bbox} + pad)")
+
+print(f"   ✅ Vérification crop bbox validée")
+
+# ===========================================================================
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.19.20 RÉUSSI")
+print("✅ TEST GLOBAL v2.19.21 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -512,14 +599,16 @@ print(f"   Événements MJ : ✅")
 print(f"   Audit (16/16 modules) : ✅")
 print(f"   Détection noms par défaut : ✅")
 print(f"   Paramètres côtiers fractals : ✅ (v2.19.14)")
-print(f"   Architecture Crop Fractal : ✅ (NOUVEAU v2.19.20)")
-print(f"   Cohérence géographique entre niveaux : ✅ (NOUVEAU v2.19.20)")
+print(f"   Architecture Crop BBox : ✅ (NOUVEAU v2.19.21)")
+print(f"   Cohérence géographique entre niveaux : ✅ (NOUVEAU v2.19.21)")
+print(f"   Tailles variables selon bbox : ✅ (NOUVEAU v2.19.21)")
 print(f"   Réconciliation biome/élévation : ✅ (v2.19.14)")
 print(f"   nb_royaumes explicite : ✅ (v2.19.15 — fix bug ×8)")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.20 !")
-print("   Architecture Crop Fractal : Continent → Royaume → Duché → Tactique")
-print("   Chaque niveau est une sous-région géographique du précédent.")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.21 !")
+print("   Architecture Crop BBox : Continent → Royaume → Duché → Tactique")
+print("   Chaque niveau est un crop STRICT d'une région du parent + bruit de détail.")
+print("   Les tailles sont VARIABLES selon la bounding box de la région.")
 print("=" * 70)
 
 sys.exit(0)
