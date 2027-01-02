@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-POLITIQUE HEXAGONALE HIÉRARCHIQUE (v1.3)
+POLITIQUE HEXAGONALE HIÉRARCHIQUE (v1.4)
 ========================================
 Voronoï avec contraintes parentales pour cohérence fractale.
 
@@ -26,11 +26,18 @@ CORRECTIFS :
   v1.2 :
     * FIX dépaquetage de `seeds` (tuples à 3 éléments x, y, rid)
       dans la boucle de contrainte parentale et la construction des régions.
-  v1.3 (NOUVEAU) :
+  v1.3 :
     * FIX boucle infinie quand num_regions > w*h
     * Garde en début de fonction : num_regions limité à w*h
     * Protection dans la boucle fallback avec max_attempts
     * Log clair quand la limitation s'applique
+  v1.4 (NOUVEAU) :
+    * Distribution PROPORTIONNELLE des régions enfants selon la taille
+      de chaque région parente (au lieu du round-robin égalitaire).
+    * Un grand royaume reçoit naturellement plus de duchés qu'un petit.
+    * Minimum garanti par parent (au moins 1 enfant).
+    * Ajustement des arrondis pour atteindre EXACTEMENT num_regions.
+    * Log détaillé de la distribution finale.
 """
 import random
 import json
@@ -74,6 +81,9 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
     
     FIX v1.3 : limite num_regions au nombre de cases disponibles (w*h)
     pour éviter les boucles infinies quand la grille est petite.
+    
+    NOUVEAU v1.4 : distribution proportionnelle des régions enfants
+    selon la taille réelle de chaque région parente.
     
     PARAMÈTRES :
       grid_hex : grille hexagonale (liste de listes de (tile, k, edges))
@@ -135,12 +145,60 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
     
     # ===================================================================
     # 2. Répartir les nouvelles régions entre les parents
-    # Chaque parent reçoit au moins 1 enfant, le reste est distribué
+    # NOUVEAU v1.4 : Distribution PROPORTIONNELLE à la taille de chaque parent
+    # (au lieu du round-robin égalitaire des versions précédentes)
     # ===================================================================
-    regions_par_parent = {pid: 0 for pid in parent_ids}
-    for i in range(num_regions):
-        pid = parent_ids[i % len(parent_ids)]
-        regions_par_parent[pid] += 1
+    
+    # A. Calculer la surface (nombre de cases) de chaque région parente
+    parent_sizes = {pid: 0 for pid in parent_ids}
+    for y in range(h):
+        for x in range(w):
+            pid = parent_realm[y][x] if parent_realm is not None else 0
+            if pid in parent_sizes:
+                parent_sizes[pid] += 1
+
+    total_cells = sum(parent_sizes.values())
+    regions_par_parent = {}
+    
+    # B. Minimum garanti : chaque parent a au moins 1 enfant
+    # (ou 2 si le nombre de régions le permet largement)
+    min_per_parent = max(1, num_regions // (len(parent_ids) * 2))
+    
+    # C. Calcul de la part proportionnelle
+    for pid in parent_ids:
+        if total_cells > 0:
+            share = int((parent_sizes[pid] / total_cells) * num_regions)
+            # On garantit le minimum, même pour les petites régions
+            regions_par_parent[pid] = max(min_per_parent, share)
+        else:
+            regions_par_parent[pid] = min_per_parent
+
+    # D. Ajustement des arrondis pour atteindre EXACTEMENT num_regions
+    current_total = sum(regions_par_parent.values())
+    diff = num_regions - current_total
+    
+    # On trie les parents du plus grand au plus petit pour absorber les différences
+    sorted_pids = sorted(parent_ids, key=lambda p: parent_sizes[p], reverse=True)
+    idx = 0
+    safety_counter = 0
+    max_safety = num_regions * 3  # Sécurité contre boucle infinie
+    
+    while diff != 0 and safety_counter < max_safety:
+        pid = sorted_pids[idx % len(sorted_pids)]
+        if diff > 0:
+            regions_par_parent[pid] += 1
+            diff -= 1
+        else:
+            # On ne retire que si le parent a plus que le minimum vital
+            if regions_par_parent[pid] > 1:
+                regions_par_parent[pid] -= 1
+                diff += 1
+        idx += 1
+        safety_counter += 1
+    
+    print(f"[politique_hex] Distribution proportionnelle : {regions_par_parent}")
+    print(f"[politique_hex]   Tailles parents : {parent_sizes}")
+    print(f"[politique_hex]   Total demandé : {num_regions}, total alloué : {sum(regions_par_parent.values())}")
     
     # ===================================================================
     # 3. Placer les capitales (contraintes par région parente)
@@ -298,6 +356,8 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
         "regions_count": len(regions),
         "corrections_parentales": corrections if parent_realm is not None else 0,
         "parent_ids": parent_ids,
+        "parent_sizes": parent_sizes,  # NOUVEAU v1.4 : tailles des parents
+        "regions_par_parent": regions_par_parent,  # NOUVEAU v1.4 : distribution
     }
     
     return {
@@ -662,7 +722,7 @@ if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Politique hexagonale hiérarchique (v1.3)")
+    ap = argparse.ArgumentParser(description="Politique hexagonale hiérarchique (v1.4)")
     ap.add_argument("--audit", action="store_true", help="Audit du module")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
