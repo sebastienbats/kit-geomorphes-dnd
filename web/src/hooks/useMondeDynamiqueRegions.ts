@@ -3,20 +3,23 @@
 import { useState, useEffect, useCallback } from 'react';
 
 export interface DynRegion {
-  id: number;        // ✅ toujours un int (0..N)
+  id: number;
   nom: string;
   moral: number;
   tension: number;
   richesse: number;
   population: number;
+  biome_dominant?: string;
 }
 
 /**
- * Charge les régions du MONDE DYNAMIQUE (niveau tactique, IDs 0..7),
- * indépendamment du niveau de carte affiché.
+ * Charge les régions du MONDE DYNAMIQUE (niveau tactique, IDs 0..N).
  *
- * ⚠️ Les clés de `monde.regions` sont des STRINGS ("0","1"...) après
- *    json.load côté Python. On les convertit en int pour l'UI.
+ * ⚠️ Indépendant du niveau de carte affiché (Continent/Royaume/Duché/Tactique).
+ *    Le monde dynamique est TOUJOURS ancré sur le niveau tactique.
+ *
+ * Les clés de `monde.regions` sont des STRINGS ("0","1"...) après json.load
+ * côté Python. On les convertit en int pour l'UI.
  */
 export function useMondeDynamiqueRegions(
   worldId: string,
@@ -31,7 +34,7 @@ export function useMondeDynamiqueRegions(
     setError(null);
     try {
       const url =
-        `http://localhost:8000/api/worlds/${worldId}` +
+        `/api/worlds/${worldId}` +
         `/continent/${continentId}/data/monde_dynamique`;
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -39,12 +42,13 @@ export function useMondeDynamiqueRegions(
 
       const regs: DynRegion[] = Object.entries(dyn.regions || {})
         .map(([k, v]: [string, any]) => ({
-          id: Number(k),          // ✅ "0" -> 0
-          nom: v.nom,
-          moral: v.moral,
-          tension: v.tension,
-          richesse: v.richesse,
-          population: v.population,
+          id: Number(k),
+          nom: v.nom ?? `Région ${k}`,
+          moral: v.moral ?? 0.5,
+          tension: v.tension ?? 0.5,
+          richesse: v.richesse ?? 500,
+          population: v.population ?? 1000,
+          biome_dominant: v.biome_dominant,
         }))
         .sort((a, b) => a.id - b.id);
 
@@ -57,7 +61,9 @@ export function useMondeDynamiqueRegions(
     }
   }, [worldId, continentId]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+  }, [load]);
 
   return { regions, loading, error, reload: load };
 }
