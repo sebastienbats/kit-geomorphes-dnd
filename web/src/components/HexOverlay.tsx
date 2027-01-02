@@ -4,6 +4,51 @@ import { useMemo } from 'react';
 import type { HexGrid } from '@/lib/types';
 
 // ===========================================================================
+// PALETTE DE COULEURS PAR NIVEAU FRACTAL (NOUVEAU v2.19.26)
+// ===========================================================================
+// Chaque niveau politique utilise une couleur, une épaisseur et une opacité
+// distinctes pour une hiérarchie visuelle immédiate.
+// ===========================================================================
+export interface FrontierConfig {
+  stroke: string;
+  strokeWidth: number;
+  opacity: number;
+  glow: string;
+  label: string;
+}
+
+export const FRONTIER_COLORS: Record<string, FrontierConfig> = {
+  continent: {
+    stroke: '#FFD700',            // Or
+    strokeWidth: 3,
+    opacity: 0.95,
+    glow: 'rgba(255, 215, 0, 0.35)',
+    label: 'Frontières de royaumes',
+  },
+  royaume: {
+    stroke: '#DC2626',            // Rouge
+    strokeWidth: 2.5,
+    opacity: 0.90,
+    glow: 'rgba(220, 38, 38, 0.25)',
+    label: 'Frontières de duchés',
+  },
+  duche: {
+    stroke: '#2563EB',            // Bleu
+    strokeWidth: 2,
+    opacity: 0.85,
+    glow: 'rgba(37, 99, 235, 0.20)',
+    label: 'Frontières de baronnies',
+  },
+  tactique: {
+    stroke: '#7C3AED',            // Violet
+    strokeWidth: 1.5,
+    opacity: 0.80,
+    glow: 'rgba(124, 58, 237, 0.15)',
+    label: 'Frontières tactiques',
+  },
+};
+
+// ===========================================================================
 // TYPES
 // ===========================================================================
 export interface HexOverlayProps {
@@ -27,6 +72,9 @@ export interface HexOverlayProps {
   
   /** Noms des régions pour l'affichage (regionId → nom) */
   regionNames?: Record<number, string>;
+  
+  /** NOUVEAU v2.19.26 : Niveau fractal pour personnaliser les couleurs */
+  frontierLevel?: 'continent' | 'royaume' | 'duche' | 'tactique';
 }
 
 // ===========================================================================
@@ -91,10 +139,14 @@ export function HexOverlay({
   hexSize,
   showRegionNames = false,
   regionNames = {},
+  frontierLevel = 'continent',  // NOUVEAU v2.19.26 : défaut = continent
 }: HexOverlayProps) {
+  // Récupérer la configuration de couleur selon le niveau fractal
+  const config = FRONTIER_COLORS[frontierLevel] || FRONTIER_COLORS.continent;
+
   const borders = useMemo(
-    () => computeBorders(grid, realm, hexToPixel, hexSize),
-    [grid, realm, hexToPixel, hexSize]
+    () => computeBorders(grid, realm, hexToPixel, hexSize, config),
+    [grid, realm, hexToPixel, hexSize, frontierLevel]
   );
   const warZones = useMemo(
     () => computeWarZones(grid, realm, zonesGuerre, hexToPixel, hexSize),
@@ -115,22 +167,28 @@ export function HexOverlay({
 }
 
 // ===========================================================================
-// CALCUL DES FRONTIÈRES POLITIQUES
+// CALCUL DES FRONTIÈRES POLITIQUES (NOUVEAU v2.19.26 : couleurs dynamiques)
 // Logique identique à hex_utils.get_borders() :
 //   - Parcours TOUTES les cellules et TOUTES les 6 arêtes
 //   - Clé canonique pour éviter les doublons (chaque arête dessinée 1 fois)
 //   - Utilise EDGE_OFFSETS pour trouver le voisin
 //   - Utilise edgeToVerts pour placer les sommets
+//   - NOUVEAU : couleur/épaisseur/opacité selon frontierLevel
 // ===========================================================================
 function computeBorders(
   grid: HexGrid,
   realm?: number[][],
   hexToPixel?: (x: number, y: number) => { x: number; y: number },
-  hexSize?: number
+  hexSize?: number,
+  config?: FrontierConfig
 ) {
   if (!realm || !hexToPixel || !hexSize) return null;
 
-  const lines: JSX.Element[] = [];
+  // Fallback sur la config continent si non fournie
+  const cfg = config || FRONTIER_COLORS.continent;
+
+  const glowLines: JSX.Element[] = [];
+  const borderLines: JSX.Element[] = [];
   const seen = new Set<string>(); // Clé canonique pour éviter les doublons
 
   for (let y = 0; y < grid.height; y++) {
@@ -163,24 +221,49 @@ function computeBorders(
         const vertsA = hexVerts(cA.x, cA.y, hexSize);
         const [i, j] = edgeToVerts(edgeIdx);
 
-        lines.push(
+        // NOUVEAU v2.19.26 : Glow subtil derrière chaque frontière
+        glowLines.push(
+          <line
+            key={`g-${canonical}`}
+            x1={vertsA[i].x}
+            y1={vertsA[i].y}
+            x2={vertsA[j].x}
+            y2={vertsA[j].y}
+            stroke={cfg.glow}
+            strokeWidth={cfg.strokeWidth + 3}
+            strokeLinecap="round"
+            opacity={0.6}
+          />
+        );
+
+        // Frontière principale avec couleur du niveau
+        borderLines.push(
           <line
             key={`b-${canonical}`}
             x1={vertsA[i].x}
             y1={vertsA[i].y}
             x2={vertsA[j].x}
             y2={vertsA[j].y}
-            stroke="#FFD700"
-            strokeWidth={2}
+            stroke={cfg.stroke}
+            strokeWidth={cfg.strokeWidth}
             strokeLinecap="round"
-            opacity={0.85}
+            opacity={cfg.opacity}
           />
         );
       }
     }
   }
 
-  return lines.length > 0 ? <g className="borders">{lines}</g> : null;
+  if (glowLines.length === 0 && borderLines.length === 0) return null;
+
+  return (
+    <g className="borders">
+      {/* Glow rendu en premier (derrière) */}
+      {glowLines.length > 0 && <g>{glowLines}</g>}
+      {/* Frontières principales par-dessus */}
+      {borderLines.length > 0 && <g>{borderLines}</g>}
+    </g>
+  );
 }
 
 // ===========================================================================
