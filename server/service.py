@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.25 (HÉRITAGE PUR SANS BRUIT)
+Couche service du Kit Géomorphes Web — v2.19.27 (DENSITÉ DYNAMIQUE PAR TAILLE)
 ===================================================================================
 
 ARCHITECTURE :
@@ -11,6 +11,14 @@ ARCHITECTURE :
     3. Duché (crop bbox région 0 du royaume + pad + taille min 10×7) : SANS bruit.
     4. Tactique (crop bbox région 0 du duché + pad + taille min 10×10) : SANS bruit.
     5. Baronnie : Subdivision politique du niveau Tactique.
+
+  NOUVEAU v2.19.27 : DENSITÉ DYNAMIQUE PAR TAILLE DE RÉGION
+    * Nombre de sous-régions calculé selon la surface réelle (w × h)
+    * Densité cible : 1 région enfant pour ~15 cases hexagonales
+    * Tactique : densité plus forte (1 pour ~8 cases) pour plus de granularité
+    * Minimum garanti : 2 régions par niveau
+    * Sécurité : jamais plus de régions que de cases disponibles (w*h - 1)
+    * Distribution proportionnelle dans politique_hex.py (Patch 2)
 
   NOUVEAU v2.19.25 : HÉRITAGE PUR (detail_amplitude = 0.0)
     * _add_detail_noise() : retour immédiat si amplitude == 0.0 (skip complet)
@@ -50,7 +58,8 @@ CORRECTIFS :
   v2.19.22 : Fix pad tronqué aux bords du parent
   v2.19.23 : Taille minimale des grilles enfants (10×7 / 10×10)
   v2.19.24 : Fix taille min effective = min(min, parent)
-  v2.19.25 (NOUVEAU) : Héritage pur sans bruit de détail (amplitude = 0.0)
+  v2.19.25 : Héritage pur sans bruit de détail (amplitude = 0.0)
+  v2.19.27 (NOUVEAU) : Densité dynamique basée sur la taille de la région parente
 """
 import io
 import json
@@ -506,6 +515,36 @@ def _add_detail_noise(biome_map, elev_map, seed, amplitude=0.15):
     return new_biome, new_elev
 
 # ===========================================================================
+# 3.G) CALCUL DE DENSITÉ DYNAMIQUE (NOUVEAU v2.19.27)
+# ===========================================================================
+# Densité cible : 1 région enfant pour N cases hexagonales
+CELLS_PER_REGION = 15           # Pour royaumes et duchés
+CELLS_PER_REGION_TACTIQUE = 8   # Plus dense pour le tactique (baronnies)
+MIN_REGIONS = 2                 # Minimum absolu pour avoir de la variété
+
+def _compute_dynamic_region_count(grid_w, grid_h, cells_per_region=CELLS_PER_REGION):
+    """
+    Calcule le nombre de régions enfants basé sur la surface réelle de la grille.
+    
+    NOUVEAU v2.19.27 : Remplace les multiplicateurs fixes (×2, ×4, ×8)
+    par un calcul proportionnel à la taille de la grille.
+    
+    PARAMÈTRES :
+      grid_w : largeur de la grille enfant
+      grid_h : hauteur de la grille enfant
+      cells_per_region : densité cible (1 région pour N cases)
+    
+    RETOURNE :
+      Nombre de régions à générer (garanti entre MIN_REGIONS et grid_w*grid_h - 1)
+    """
+    total_cells = grid_w * grid_h
+    # Calcul basé sur la densité
+    num_regions = max(MIN_REGIONS, total_cells // cells_per_region)
+    # Sécurité : ne jamais dépasser le nombre de cases disponibles
+    num_regions = min(num_regions, total_cells - 1)
+    return num_regions
+
+# ===========================================================================
 # 4) HÉRITAGE FRACTAL PAR BBOX (v2.19.23)
 # ===========================================================================
 def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
@@ -959,13 +998,13 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.25 : HÉRITAGE PUR SANS BRUIT)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.27 : DENSITÉ DYNAMIQUE)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
     print(f"[_build_continent cid={cid}] w={w}, h={h}, royaumes={royaumes}")
 
-    job.stage = f"Continent {cid} ({nom_continent}): pipeline crop bbox héritage pur"
+    job.stage = f"Continent {cid} ({nom_continent}): pipeline crop bbox densité dynamique"
     job.pct = 5
 
     # ===========================================================================
@@ -1029,9 +1068,16 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_royaume.json", elev_royaume, rw, rh)
     job.pct = 40
 
-    # Politique Royaume
+    # ===========================================================================
+    # NOUVEAU v2.19.27 : Densité dynamique pour les duchés
+    # ===========================================================================
+    # Densité cible : 1 duché pour ~15 cases hexagonales
+    num_duches = _compute_dynamic_region_count(rw, rh, CELLS_PER_REGION)
+    print(f"[royaume] Surface {rw}x{rh} = {rw*rh} cases → {num_duches} duchés générés (densité={CELLS_PER_REGION})")
+
+    # Politique Royaume (Duchés)
     pol_royaume = PH.calcul_politique_hex_contraint(
-        grid_royaume, c_seed + 2000, num_regions=royaumes * 2, parent_realm=None
+        grid_royaume, c_seed + 2000, num_regions=num_duches, parent_realm=None
     )
     bords_royaume, peages_royaume = PH.bords_politique_hex(pol_royaume["realm"], rw, rh)
     _save_politique(cb / "pol_royaume.json", pol_royaume, bords_royaume, peages_royaume)
@@ -1059,9 +1105,15 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_duche.json", elev_duche, dw, dh)
     job.pct = 60
 
-    # Politique Duché
+    # ===========================================================================
+    # NOUVEAU v2.19.27 : Densité dynamique pour les régions tactiques
+    # ===========================================================================
+    num_tactique = _compute_dynamic_region_count(dw, dh, CELLS_PER_REGION)
+    print(f"[duche] Surface {dw}x{dh} = {dw*dh} cases → {num_tactique} régions tactiques générées")
+
+    # Politique Duché (Régions Tactiques)
     pol_duche = PH.calcul_politique_hex_contraint(
-        grid_duche, c_seed + 4000, num_regions=royaumes * 4, parent_realm=None
+        grid_duche, c_seed + 4000, num_regions=num_tactique, parent_realm=None
     )
     bords_duche, peages_duche = PH.bords_politique_hex(pol_duche["realm"], dw, dh)
     _save_politique(cb / "pol_duche.json", pol_duche, bords_duche, peages_duche)
@@ -1095,9 +1147,16 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_tactique.json", elev_tactique, tw, th)
     job.pct = 80
 
-    # Politique Tactique
+    # ===========================================================================
+    # NOUVEAU v2.19.27 : Densité dynamique pour les subdivisions tactiques (baronnies)
+    # ===========================================================================
+    # Densité plus forte pour le tactique (1 pour ~8 cases)
+    num_baronnies = _compute_dynamic_region_count(tw, th, CELLS_PER_REGION_TACTIQUE)
+    print(f"[tactique] Surface {tw}x{th} = {tw*th} cases → {num_baronnies} subdivisions tactiques")
+
+    # Politique Tactique (Baronnies / Subdivisions fines)
     pol_tactique = PH.calcul_politique_hex_contraint(
-        grid_tactique, c_seed + 6000, num_regions=royaumes * 8, parent_realm=None
+        grid_tactique, c_seed + 6000, num_regions=num_baronnies, parent_realm=None
     )
     bords_tactique, peages_tactique = PH.bords_politique_hex(pol_tactique["realm"], tw, th)
     _save_politique(cb / "pol_tactique.json", pol_tactique, bords_tactique, peages_tactique)
@@ -1252,7 +1311,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.pct = 98
 
     # ===========================================================================
-    # PARTIE H : MÉTADONNÉES (v2.19.25 : héritage pur sans bruit)
+    # PARTIE H : MÉTADONNÉES (v2.19.27 : densité dynamique)
     # ===========================================================================
     nb_royaumes = len(fiches_heraldiques["royaumes"])
     print(f"[meta] nb_royaumes = {nb_royaumes} (générés), {royaumes} (demandés)")
@@ -1261,21 +1320,24 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         "seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
         "name": nom_continent, "created": time.time(),
         "nb_royaumes": nb_royaumes,
-        "architecture": "crop_bbox_v2.19.25",
+        "architecture": "crop_bbox_v2.19.27",
         "levels": {
             "continent": {"w": w, "h": h, "scale": "25km"},
             "royaume": {"w": rw, "h": rh, "scale": "5km", 
                         "crop_bbox_originale": list(bbox_r_orig),
                         "crop_bbox_effective": list(bbox_r_eff),
-                        "detail_amplitude": 0.0, "min_size": "10x7"},  # ✅ 0.0
+                        "detail_amplitude": 0.0, "min_size": "10x7",
+                        "num_duches": num_duches, "density": CELLS_PER_REGION},
             "duche": {"w": dw, "h": dh, "scale": "1km",
                       "crop_bbox_originale": list(bbox_d_orig),
                       "crop_bbox_effective": list(bbox_d_eff),
-                      "detail_amplitude": 0.0, "min_size": "10x7"},  # ✅ 0.0
+                      "detail_amplitude": 0.0, "min_size": "10x7",
+                      "num_regions_tactiques": num_tactique, "density": CELLS_PER_REGION},
             "tactique": {"w": tw, "h": th, "scale": "25m",
                          "crop_bbox_originale": list(bbox_t_orig),
                          "crop_bbox_effective": list(bbox_t_eff),
-                         "detail_amplitude": 0.0, "min_size": "10x10"},  # ✅ 0.0
+                         "detail_amplitude": 0.0, "min_size": "10x10",
+                         "num_subdivisions": num_baronnies, "density": CELLS_PER_REGION_TACTIQUE},
         },
         "quetes_count": len(quetes),
         "heraldique": {
@@ -1307,9 +1369,9 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
             "duche_bbox_effective": list(bbox_d_eff) if bbox_d_eff else None,
             "description": {
                 "continent": "Génération complète FBM + océan côtier",
-                "royaume": f"Crop bbox {bbox_r_orig} → {bbox_r_eff} ({rw}x{rh}) — SANS bruit de détail (héritage pur)",
-                "duche": f"Crop bbox {bbox_d_orig} → {bbox_d_eff} ({dw}x{dh}) — SANS bruit de détail (héritage pur)",
-                "tactique": f"Crop bbox {bbox_t_orig} → {bbox_t_eff} ({tw}x{th}) — SANS bruit de détail (héritage pur)"
+                "royaume": f"Crop bbox {bbox_r_orig} → {bbox_r_eff} ({rw}x{rh}) — SANS bruit, {num_duches} duchés (densité {CELLS_PER_REGION})",
+                "duche": f"Crop bbox {bbox_d_orig} → {bbox_d_eff} ({dw}x{dh}) — SANS bruit, {num_tactique} régions tactiques (densité {CELLS_PER_REGION})",
+                "tactique": f"Crop bbox {bbox_t_orig} → {bbox_t_eff} ({tw}x{th}) — SANS bruit, {num_baronnies} subdivisions (densité {CELLS_PER_REGION_TACTIQUE})"
             }
         },
         "coastal_config": {
@@ -1318,7 +1380,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline crop bbox héritage pur (v2.19.25)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline crop bbox densité dynamique (v2.19.27)")
     job.pct = 100
 
     return {
@@ -1328,6 +1390,9 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         "royaume_size": (rw, rh),
         "duche_size": (dw, dh),
         "tactique_size": (tw, th),
+        "num_duches": num_duches,
+        "num_regions_tactiques": num_tactique,
+        "num_subdivisions": num_baronnies,
     }
 
 # ===========================================================================
@@ -2366,8 +2431,8 @@ def audit():
     except Exception as e:
         checks.append(f"❌ Contextes : {e}")
 
-    # Vérifier l'architecture crop bbox avec héritage pur
-    checks.append("✅ Architecture : Crop BBox héritage pur (sans bruit) v2.19.25")
+    # Vérifier l'architecture crop bbox avec densité dynamique
+    checks.append("✅ Architecture : Crop BBox densité dynamique v2.19.27")
 
     return {
         "ok": modules_ok,
