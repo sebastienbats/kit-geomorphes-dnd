@@ -5,7 +5,7 @@ import type { HexGrid, HexPosition, NavigationLevel } from '@/lib/types';
 import { useWorldStore } from '@/lib/store';
 import { getPolitique, getRegionsEnGuerre, getFichesHeraldique, getContinentData, getElevation } from '@/lib/api';
 import TileTooltip from './TileTooltip';
-import { HexOverlay } from './HexOverlay';
+import { HexOverlay, FRONTIER_COLORS } from './HexOverlay';
 import { HydroOverlay } from './HydroOverlay';
 import RegionLabels from './RegionLabels';
 import WarZoneOverlay, { type WarLink } from './WarZoneOverlay';
@@ -228,12 +228,6 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   // ===========================================================================
   // NOUVEAU v2.19.18 : Liens de guerre fusionnés (champs RÉELS du backend)
   // ===========================================================================
-  // Champs identifiés dans monde_dynamique.json :
-  //   - region_att_id / region_def_id (IDs des régions)
-  //   - region_att_nom / region_def_nom (noms des régions)
-  //   - annee (année de la bataille)
-  //   - en_guerre : None (pas de guerres actives déclarées)
-  // ===========================================================================
   const warLinks = useMemo<WarLink[]>(() => {
     const links: WarLink[] = [];
     const seen = new Set<string>();
@@ -368,6 +362,9 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
   const showWarsEnabled = showWars && level !== 'tactique';
   const hasTiles = grid?.tiles && grid.tiles.length > 0;
 
+  // NOUVEAU v2.19.26 : Configuration de frontière selon le niveau fractal
+  const frontierConfig = FRONTIER_COLORS[level] || FRONTIER_COLORS.continent;
+
   return (
     <div className="absolute inset-0 overflow-hidden bg-slate-950">
       {/* =================================================================== */}
@@ -404,6 +401,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
             showBorders ? 'border-yellow-500' : 'border-slate-600'
           }`}
           title="Frontières politiques"
+          style={{ borderColor: showBorders ? frontierConfig.stroke : undefined }}
         >
           🗺️
         </button>
@@ -500,6 +498,27 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
               );
             })}
           </div>
+
+          {/* NOUVEAU v2.19.26 : Indicateur de couleur de frontière selon le niveau */}
+          {showBorders && (
+            <div className="mt-2 pt-2 border-t border-slate-700 flex items-center gap-2">
+              <div
+                className="rounded-full"
+                style={{ 
+                  background: frontierConfig.stroke,
+                  width: '16px',
+                  height: `${Math.max(3, frontierConfig.strokeWidth)}px`,
+                  boxShadow: `0 0 6px ${frontierConfig.glow}`,
+                }}
+              />
+              <span className="text-[9px] text-slate-400 font-mono">
+                {frontierConfig.label}
+              </span>
+              <span className="text-[8px] text-slate-500 ml-auto">
+                {frontierConfig.strokeWidth}px • {Math.round(frontierConfig.opacity * 100)}%
+              </span>
+            </div>
+          )}
 
           <p className="text-[9px] text-slate-500 mt-2 text-center font-mono">
             Zoom : {(zoom * 100).toFixed(0)}%
@@ -605,7 +624,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
           )}
 
           {/* ---------------------------------------------------------------- */}
-          {/* FRONTIÈRES POLITIQUES */}
+          {/* FRONTIÈRES POLITIQUES (NOUVEAU v2.19.26 : couleurs selon niveau) */}
           {/* ---------------------------------------------------------------- */}
           {showBorders && realm && (
             <HexOverlay
@@ -616,6 +635,7 @@ export default function HexMap({ grid, worldId, continentId, level }: Props) {
               hexSize={size}
               showRegionNames={false}
               regionNames={regionNames}
+              frontierLevel={level}  // ← NOUVEAU v2.19.26 : couleur selon niveau fractal
             />
           )}
 
