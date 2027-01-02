@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.19.25
+TEST GLOBAL SERVICE v2.19.27
 ==============================
-Valide toutes les fonctions API de service.py v2.19.25, incluant :
+Valide toutes les fonctions API de service.py v2.19.27, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
   * L'équilibre systémique du monde dynamique
   * Les PNJ donneurs de quêtes et de rencontre
@@ -18,6 +18,8 @@ Valide toutes les fonctions API de service.py v2.19.25, incluant :
   * [NOUVEAU v2.19.24] Fix : taille min effective = min(min, parent)
   * [NOUVEAU v2.19.25] Héritage pur sans bruit de détail (amplitude = 0.0)
   * [NOUVEAU v2.19.25] Optimisation skip dans _add_detail_noise()
+  * [NOUVEAU v2.19.27] Densité dynamique basée sur la taille de la région parente
+  * [NOUVEAU v2.19.27] Distribution proportionnelle dans politique_hex.py v1.4
   * [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json (fix Vue Monde ×8)
 
 Tests effectués :
@@ -35,11 +37,12 @@ Tests effectués :
   12. Audit des modules (16/16)
   13. Test direct de _est_nom_par_defaut()
   14. Paramètres côtiers fractals (meta.json)
-  15. Architecture Crop BBox héritage pur (meta.json)
+  15. Architecture Crop BBox héritage pur + densité dynamique (meta.json)
   16. Cohérence géographique entre niveaux (tailles variables + min effective)
   17. Réconciliation biome/élévation
   18. nb_royaumes explicite dans meta.json
   19. Vérification du crop bbox (originale + effective)
+  20. Densité dynamique (NOUVEAU v2.19.27)
 """
 import sys
 import time
@@ -100,8 +103,23 @@ def compute_expected_size_with_min(bbox_originale, parent_w, parent_h, pad=1, mi
     return (x1 - x0 + 1), (y1 - y0 + 1)
 
 
+# ===========================================================================
+# NOUVEAU v2.19.27 : Fonction helper pour calculer le nombre de régions attendu
+# selon la densité dynamique.
+# ===========================================================================
+def compute_expected_region_count(grid_w, grid_h, cells_per_region=15, min_regions=2):
+    """
+    Calcule le nombre de régions enfants basé sur la surface réelle de la grille.
+    Reproduit la logique de _compute_dynamic_region_count() dans service.py.
+    """
+    total_cells = grid_w * grid_h
+    num_regions = max(min_regions, total_cells // cells_per_region)
+    num_regions = min(num_regions, total_cells - 1)
+    return num_regions
+
+
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.19.25 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox + Héritage Pur)")
+print("TEST GLOBAL SERVICE v2.19.27 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox + Héritage Pur + Densité Dynamique)")
 print("=" * 70)
 
 # ===========================================================================
@@ -116,7 +134,7 @@ job.world = wid
 
 try:
     print("   ⏳ Génération synchrone en cours...")
-    S._build(wid, 42, [{'w': 20, 'h': 14, 'royaumes': 4}], 5, job, 'TestV21925', 1)
+    S._build(wid, 42, [{'w': 20, 'h': 14, 'royaumes': 4}], 5, job, 'TestV21927', 1)
     print(f"   ✅ Génération terminée. World: {wid}")
 except Exception as e:
     print(f"   ❌ Erreur lors de la génération : {e}")
@@ -337,10 +355,10 @@ for line in report_lines[:15]:
         print(f"   {line}")
 assert audit['ok'], "Audit échoué"
 assert "16/16" in audit['report'], f"L'audit ne mentionne pas 16/16 modules : {audit['report']}"
-# NOUVEAU v2.19.25 : Vérifier que l'audit mentionne l'héritage pur
-assert "héritage pur" in audit['report'].lower() or "sans bruit" in audit['report'].lower() or "Crop BBox" in audit['report'], \
-    f"L'audit ne mentionne pas l'architecture crop bbox héritage pur : {audit['report']}"
-print(f"   ✅ Audit validé (16/16 modules + architecture crop bbox héritage pur)")
+# NOUVEAU v2.19.27 : Vérifier que l'audit mentionne la densité dynamique
+assert "densité dynamique" in audit['report'].lower() or "Crop BBox" in audit['report'], \
+    f"L'audit ne mentionne pas l'architecture crop bbox densité dynamique : {audit['report']}"
+print(f"   ✅ Audit validé (16/16 modules + architecture crop bbox densité dynamique)")
 
 # ===========================================================================
 # 13. TEST DIRECT DE _est_nom_par_defaut()
@@ -392,12 +410,12 @@ assert coastal_config.get('continent_ocean_border_strength') == 0.45, "Continent
 print(f"   ✅ Paramètres côtiers validés")
 
 # ===========================================================================
-# 15. ARCHITECTURE CROP BBOX HÉRITAGE PUR (NOUVEAU v2.19.25)
+# 15. ARCHITECTURE CROP BBOX HÉRITAGE PUR + DENSITÉ DYNAMIQUE (NOUVEAU v2.19.27)
 # ===========================================================================
-print(f"\n🗺️  Étape 16 : Architecture Crop BBox héritage pur (NOUVEAU v2.19.25)...")
+print(f"\n🗺️  Étape 16 : Architecture Crop BBox densité dynamique (NOUVEAU v2.19.27)...")
 
-# NOUVEAU v2.19.25 : Vérifier que l'architecture est bien crop_bbox_v2.19.25
-assert meta.get('architecture') == 'crop_bbox_v2.19.25', \
+# NOUVEAU v2.19.27 : Vérifier que l'architecture est bien crop_bbox_v2.19.27
+assert meta.get('architecture') == 'crop_bbox_v2.19.27', \
     f"Architecture incorrecte : {meta.get('architecture')}"
 print(f"   Architecture : {meta.get('architecture')}")
 
@@ -466,7 +484,28 @@ print(f"      Royaume : {levels['royaume'].get('detail_amplitude')} (SANS bruit)
 print(f"      Duché : {levels['duche'].get('detail_amplitude')} (SANS bruit)")
 print(f"      Tactique : {levels['tactique'].get('detail_amplitude')} (SANS bruit)")
 
-print(f"   ✅ Architecture Crop BBox héritage pur (sans bruit) validée")
+# NOUVEAU v2.19.27 : Vérifier les champs de densité dynamique
+print(f"   Densité dynamique (NOUVEAU v2.19.27) :")
+for level_name in ['royaume', 'duche', 'tactique']:
+    level = levels[level_name]
+    # Vérifier la présence des champs de densité
+    if level_name == 'royaume':
+        assert 'num_duches' in level, f"Niveau {level_name} : num_duches manquant"
+        assert 'density' in level, f"Niveau {level_name} : density manquant"
+        assert level['density'] == 15, f"Densité royaume incorrecte : {level['density']} (attendu 15)"
+        print(f"      Royaume : {level.get('num_duches')} duchés (densité={level.get('density')})")
+    elif level_name == 'duche':
+        assert 'num_regions_tactiques' in level, f"Niveau {level_name} : num_regions_tactiques manquant"
+        assert 'density' in level, f"Niveau {level_name} : density manquant"
+        assert level['density'] == 15, f"Densité duché incorrecte : {level['density']} (attendu 15)"
+        print(f"      Duché : {level.get('num_regions_tactiques')} régions tactiques (densité={level.get('density')})")
+    elif level_name == 'tactique':
+        assert 'num_subdivisions' in level, f"Niveau {level_name} : num_subdivisions manquant"
+        assert 'density' in level, f"Niveau {level_name} : density manquant"
+        assert level['density'] == 8, f"Densité tactique incorrecte : {level['density']} (attendu 8)"
+        print(f"      Tactique : {level.get('num_subdivisions')} subdivisions (densité={level.get('density')})")
+
+print(f"   ✅ Architecture Crop BBox héritage pur + densité dynamique validée")
 
 # ===========================================================================
 # 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (v2.19.25)
@@ -692,10 +731,67 @@ print(f"      Tactique : {tactique_w}x{tactique_h} (bbox + pad + min 10x10)")
 print(f"   ✅ Vérification crop bbox avec taille minimale validée")
 
 # ===========================================================================
+# 20. DENSITÉ DYNAMIQUE (NOUVEAU v2.19.27)
+# ===========================================================================
+print(f"\n📊 Étape 21 : Vérification de la densité dynamique (NOUVEAU v2.19.27)...")
+
+# NOUVEAU v2.19.27 : Vérifier que le nombre de régions enfants est cohérent avec la densité
+# Densité cible : 1 région enfant pour ~15 cases (royaume/duché) ou ~8 cases (tactique)
+
+# Royaume : surface = royaume_w × royaume_h
+surface_royaume = royaume_w * royaume_h
+num_duches_attendu = compute_expected_region_count(royaume_w, royaume_h, cells_per_region=15)
+num_duches_reel = levels['royaume'].get('num_duches', 0)
+
+print(f"   Royaume : surface {surface_royaume} cases → {num_duches_reel} duchés (attendu ~{num_duches_attendu})")
+assert num_duches_reel > 0, "Aucun duché généré"
+assert num_duches_reel <= surface_royaume - 1, f"Trop de duchés : {num_duches_reel} > {surface_royaume - 1}"
+# Tolérance : le nombre réel doit être proche du nombre attendu (±2)
+assert abs(num_duches_reel - num_duches_attendu) <= 2, \
+    f"Écart trop grand entre duchés réels ({num_duches_reel}) et attendus ({num_duches_attendu})"
+print(f"   ✅ Royaume : densité cohérente")
+
+# Duché : surface = duche_w × duche_h
+surface_duche = duche_w * duche_h
+num_tactique_attendu = compute_expected_region_count(duche_w, duche_h, cells_per_region=15)
+num_tactique_reel = levels['duche'].get('num_regions_tactiques', 0)
+
+print(f"   Duché : surface {surface_duche} cases → {num_tactique_reel} régions tactiques (attendu ~{num_tactique_attendu})")
+assert num_tactique_reel > 0, "Aucune région tactique générée"
+assert num_tactique_reel <= surface_duche - 1, f"Trop de régions tactiques : {num_tactique_reel} > {surface_duche - 1}"
+assert abs(num_tactique_reel - num_tactique_attendu) <= 2, \
+    f"Écart trop grand entre régions tactiques réelles ({num_tactique_reel}) et attendues ({num_tactique_attendu})"
+print(f"   ✅ Duché : densité cohérente")
+
+# Tactique : surface = tactique_w × tactique_h (densité plus forte = 8)
+surface_tactique = tactique_w * tactique_h
+num_subdivisions_attendu = compute_expected_region_count(tactique_w, tactique_h, cells_per_region=8)
+num_subdivisions_reel = levels['tactique'].get('num_subdivisions', 0)
+
+print(f"   Tactique : surface {surface_tactique} cases → {num_subdivisions_reel} subdivisions (attendu ~{num_subdivisions_attendu})")
+assert num_subdivisions_reel > 0, "Aucune subdivision tactique générée"
+assert num_subdivisions_reel <= surface_tactique - 1, f"Trop de subdivisions : {num_subdivisions_reel} > {surface_tactique - 1}"
+assert abs(num_subdivisions_reel - num_subdivisions_attendu) <= 2, \
+    f"Écart trop grand entre subdivisions réelles ({num_subdivisions_reel}) et attendues ({num_subdivisions_attendu})"
+print(f"   ✅ Tactique : densité cohérente")
+
+# Vérifier que les densités sont bien enregistrées dans meta.json
+assert levels['royaume'].get('density') == 15, f"Densité royaume incorrecte : {levels['royaume'].get('density')}"
+assert levels['duche'].get('density') == 15, f"Densité duché incorrecte : {levels['duche'].get('density')}"
+assert levels['tactique'].get('density') == 8, f"Densité tactique incorrecte : {levels['tactique'].get('density')}"
+
+print(f"\n   Résumé des densités :")
+print(f"      Royaume : {num_duches_reel} duchés pour {surface_royaume} cases (densité 15)")
+print(f"      Duché : {num_tactique_reel} régions tactiques pour {surface_duche} cases (densité 15)")
+print(f"      Tactique : {num_subdivisions_reel} subdivisions pour {surface_tactique} cases (densité 8)")
+
+print(f"   ✅ Densité dynamique validée")
+
+# ===========================================================================
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.19.25 RÉUSSI")
+print("✅ TEST GLOBAL v2.19.27 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -716,15 +812,17 @@ print(f"   Tailles variables selon bbox (pad tronqué) : ✅ (FIX v2.19.22)")
 print(f"   Taille minimale des grilles enfants : ✅ (NOUVEAU v2.19.23)")
 print(f"   Taille min effective (limitée par parent) : ✅ (FIX v2.19.24)")
 print(f"   Héritage pur sans bruit de détail : ✅ (NOUVEAU v2.19.25)")
+print(f"   Densité dynamique par taille : ✅ (NOUVEAU v2.19.27)")
 print(f"   Réconciliation biome/élévation : ✅ (v2.19.14)")
 print(f"   nb_royaumes explicite : ✅ (v2.19.15 — fix bug ×8)")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.25 !")
-print("   Architecture Crop BBox héritage pur : Continent → Royaume → Duché → Tactique")
-print("   Chaque niveau est un crop STRICT d'une région du parent SANS bruit de détail.")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.27 !")
+print("   Architecture Crop BBox héritage pur + densité dynamique :")
+print("   Continent → Royaume → Duché → Tactique")
+print("   Chaque niveau est un crop STRICT d'une région du parent SANS bruit.")
 print("   Les tailles sont VARIABLES mais GARANTIES >= min(min, parent).")
+print("   Le nombre de sous-régions est PROPORTIONNEL à la surface.")
 print("   Le pad est tronqué aux bords de la grille parente.")
-print("   Cohérence visuelle 100% entre les niveaux (mêmes biomes, mêmes reliefs).")
 print("=" * 70)
 
 sys.exit(0)
