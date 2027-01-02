@@ -10,6 +10,10 @@ CORRECTIFS v1.1 :
   * Minimum 1 perte garantie pour chaque camp
   * Ajustements vainqueur/perdant également en entiers
 
+COMPATIBILITÉ v2.19.28 :
+  * Accepte les IDs de région en int OU str (normalisés par service.py)
+  * Fonctionne avec monde["regions"] à clés int (après _normalize_regions_keys)
+
 CARACTÉRISTIQUES :
   * Résolution simple : jet de dés modifié (forces + modificateurs)
   * Échelle mixte : paramétrable selon la taille des régions
@@ -246,6 +250,10 @@ def resoudre_bataille(region_att_id, region_def_id, monde_dynamique, seed=42,
                       type_bataille=None, echelle="mixte"):
     """
     Résout une bataille entre deux régions.
+    
+    COMPATIBILITÉ v2.19.28 :
+      - Accepte les IDs en int ou str (normalisés par service.py)
+      - Fonctionne avec monde["regions"] à clés int
     
     v1.1 : Les pertes sont maintenant des entiers (plus de décimales).
     """
