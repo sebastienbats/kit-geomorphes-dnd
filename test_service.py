@@ -17,7 +17,7 @@ Valide toutes les fonctions API de service.py v2.19.21, incluant :
   * [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json (fix Vue Monde ×8)
 
 Tests effectués :
-  1. Création et chargement d'un monde
+  1. Création et chargement d'un monde (avec vérification du job)
   2. Monde dynamique (équilibre systémique)
   3. Cours royales (PNJ politiques)
   4. Vérification des noms de régions (Correctif "Région 1")
@@ -35,6 +35,7 @@ Tests effectués :
   16. Cohérence géographique entre niveaux (tailles variables)
   17. Réconciliation biome/élévation
   18. nb_royaumes explicite dans meta.json
+  19. Vérification du crop bbox
 """
 import sys
 import time
@@ -51,17 +52,44 @@ print("TEST GLOBAL SERVICE v2.19.21 (Narration + PNJ + Donjons + Combats + Évé
 print("=" * 70)
 
 # ===========================================================================
-# 1. CRÉATION ET CHARGEMENT D'UN MONDE
+# 1. CRÉATION ET CHARGEMENT D'UN MONDE (avec vérification du job)
 # ===========================================================================
 print("\n🔧 Étape 1 : Création d'un monde...")
 wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV21921')
-print(f"   ✅ World: {wid}, Seed: {seed}")
-print("   ⏳ Attente de la génération (45s)...")
-time.sleep(45)
+print(f"   ✅ World: {wid}, Seed: {seed}, Job ID: {jid}")
+print("   ⏳ Attente de la génération (max 120s)...")
+
+# NOUVEAU v2.19.21 : Attendre que le job soit terminé et vérifier son statut
+max_wait = 120
+waited = 0
+while waited < max_wait:
+    job = S.get_job(jid)
+    if job is None:
+        print(f"   ❌ Job {jid} introuvable")
+        sys.exit(1)
+    
+    status = job.get('status', 'unknown')
+    stage = job.get('stage', 'inconnu')
+    pct = job.get('pct', 0)
+    
+    if status == 'done':
+        print(f"   ✅ Génération terminée ({pct}%)")
+        break
+    elif status == 'error':
+        print(f"   ❌ Erreur lors de la génération : {stage}")
+        sys.exit(1)
+    else:
+        print(f"   ⏳ [{pct}%] {stage}...")
+        time.sleep(5)
+        waited += 5
+
+if waited >= max_wait:
+    print(f"   ❌ Timeout après {max_wait}s. Statut actuel : {job.get('status')} - {job.get('stage')}")
+    sys.exit(1)
 
 print(f"\n📂 Étape 2 : Chargement...")
 W = S.load_world(wid, 0)
-assert W is not None, "Monde non chargé"
+assert W is not None, "Monde non chargé. Vérifiez que meta.json existe dans data/worlds/{wid}/continents/0/"
 print(f"   ✅ Monde chargé")
 
 # ===========================================================================
@@ -148,6 +176,7 @@ if cours['royaumes']:
 # ===========================================================================
 # 6. CHRONIQUE TEXTUELLE
 # ===========================================================================
+<content>
 print(f"\n📜 Étape 7 : Chronique textuelle...")
 texte = S.get_chronique_textuelle(wid, 0, style="annales_royales")
 assert len(texte) > 100, "Chronique trop courte"
