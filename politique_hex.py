@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-POLITIQUE HEXAGONALE HIÉRARCHIQUE (v1.2)
+POLITIQUE HEXAGONALE HIÉRARCHIQUE (v1.3)
 ========================================
 Voronoï avec contraintes parentales pour cohérence fractale.
 
@@ -22,11 +22,15 @@ Chaîne d'échelles :
 
 Chaque niveau hérite des contraintes du niveau supérieur via `parent_realm`.
 
-CORRECTIF v1.2 :
-  * FIX dépaquetage de `seeds` (tuples à 3 éléments x, y, rid)
-    dans la boucle de contrainte parentale et la construction des régions.
-    Avant : `for rid, cap in seeds:` → ValueError: too many values to unpack
-    Après : `for x_seed, y_seed, rid in seeds:`
+CORRECTIFS :
+  v1.2 :
+    * FIX dépaquetage de `seeds` (tuples à 3 éléments x, y, rid)
+      dans la boucle de contrainte parentale et la construction des régions.
+  v1.3 (NOUVEAU) :
+    * FIX boucle infinie quand num_regions > w*h
+    * Garde en début de fonction : num_regions limité à w*h
+    * Protection dans la boucle fallback avec max_attempts
+    * Log clair quand la limitation s'applique
 """
 import random
 import json
@@ -68,10 +72,13 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
     """
     Calcule une politique Voronoï avec contrainte parentale optionnelle.
     
+    FIX v1.3 : limite num_regions au nombre de cases disponibles (w*h)
+    pour éviter les boucles infinies quand la grille est petite.
+    
     PARAMÈTRES :
       grid_hex : grille hexagonale (liste de listes de (tile, k, edges))
       seed : seed pour reproductibilité
-      num_regions : nombre de régions à créer
+      num_regions : nombre de régions à créer (sera limité à w*h)
       parent_realm : grille 2D du niveau parent (optionnel)
                      Si fourni, chaque nouvelle capitale doit être dans une 
                      région parente valide, et les frontières enfants ne 
@@ -95,6 +102,19 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
     """
     h = len(grid_hex)
     w = len(grid_hex[0]) if h > 0 else 0
+    
+    # ===========================================================================
+    # FIX v1.3 : limiter num_regions au nombre de cases disponibles
+    # ===========================================================================
+    max_regions = w * h
+    if num_regions > max_regions:
+        print(f"[politique_hex] ⚠️  num_regions={num_regions} > {max_regions} cases ({w}x{h}), "
+              f"limité à {max_regions}")
+        num_regions = max_regions
+    
+    if num_regions <= 0:
+        num_regions = 1
+    
     rng = random.Random(seed)
     
     # ===================================================================
@@ -161,13 +181,23 @@ def calcul_politique_hex_contraint(grid_hex, seed, num_regions, parent_realm=Non
                 caps_by_parent[pid].append((x, y))
             attempts += 1
         
-        # Si pas assez de capitales trouvées, compléter avec des cases aléatoires
-        while len(caps_by_parent[pid]) < count:
+        # FIX v1.3 : Si pas assez de capitales trouvées, compléter avec des cases aléatoires
+        # MAIS avec une protection contre la boucle infinie
+        fallback_attempts = 0
+        max_fallback_attempts = max_regions * 2  # 2x le nombre de cases max
+        while len(caps_by_parent[pid]) < count and fallback_attempts < max_fallback_attempts:
             x = rng.randint(0, w - 1)
             y = rng.randint(0, h - 1)
             if (x, y) not in caps:
                 caps.append((x, y))
                 caps_by_parent[pid].append((x, y))
+            fallback_attempts += 1
+        
+        # Log si on n'a pas réussi à placer toutes les capitales
+        if len(caps_by_parent[pid]) < count:
+            print(f"[politique_hex] ⚠️  Parent {pid} : seulement "
+                  f"{len(caps_by_parent[pid])}/{count} capitales placées "
+                  f"(grille {w}x{h} = {max_regions} cases)")
     
     # ===================================================================
     # 4. Voronoï avec contrainte : chaque cellule enfant appartient à la 
@@ -632,7 +662,7 @@ if __name__ == "__main__":
     import argparse
     import sys
     
-    ap = argparse.ArgumentParser(description="Politique hexagonale hiérarchique (v1.2)")
+    ap = argparse.ArgumentParser(description="Politique hexagonale hiérarchique (v1.3)")
     ap.add_argument("--audit", action="store_true", help="Audit du module")
     ap.add_argument("--test", action="store_true", help="Test de génération")
     ap.add_argument("--seed", type=int, default=42, help="Seed de test")
