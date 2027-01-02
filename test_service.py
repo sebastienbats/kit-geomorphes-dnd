@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.19.24
+TEST GLOBAL SERVICE v2.19.25
 ==============================
-Valide toutes les fonctions API de service.py v2.19.23, incluant :
+Valide toutes les fonctions API de service.py v2.19.25, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
   * L'équilibre systémique du monde dynamique
   * Les PNJ donneurs de quêtes et de rencontre
@@ -16,6 +16,8 @@ Valide toutes les fonctions API de service.py v2.19.23, incluant :
   * [NOUVEAU v2.19.23] Taille minimale des grilles enfants (10×7 / 10×10)
   * [NOUVEAU v2.19.23] Bbox originale ET effective dans meta.json
   * [NOUVEAU v2.19.24] Fix : taille min effective = min(min, parent)
+  * [NOUVEAU v2.19.25] Héritage pur sans bruit de détail (amplitude = 0.0)
+  * [NOUVEAU v2.19.25] Optimisation skip dans _add_detail_noise()
   * [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json (fix Vue Monde ×8)
 
 Tests effectués :
@@ -33,7 +35,7 @@ Tests effectués :
   12. Audit des modules (16/16)
   13. Test direct de _est_nom_par_defaut()
   14. Paramètres côtiers fractals (meta.json)
-  15. Architecture Crop BBox avec taille minimale (meta.json)
+  15. Architecture Crop BBox héritage pur (meta.json)
   16. Cohérence géographique entre niveaux (tailles variables + min effective)
   17. Réconciliation biome/élévation
   18. nb_royaumes explicite dans meta.json
@@ -99,7 +101,7 @@ def compute_expected_size_with_min(bbox_originale, parent_w, parent_h, pad=1, mi
 
 
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.19.24 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox + Taille Min)")
+print("TEST GLOBAL SERVICE v2.19.25 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox + Héritage Pur)")
 print("=" * 70)
 
 # ===========================================================================
@@ -114,7 +116,7 @@ job.world = wid
 
 try:
     print("   ⏳ Génération synchrone en cours...")
-    S._build(wid, 42, [{'w': 20, 'h': 14, 'royaumes': 4}], 5, job, 'TestV21924', 1)
+    S._build(wid, 42, [{'w': 20, 'h': 14, 'royaumes': 4}], 5, job, 'TestV21925', 1)
     print(f"   ✅ Génération terminée. World: {wid}")
 except Exception as e:
     print(f"   ❌ Erreur lors de la génération : {e}")
@@ -335,10 +337,10 @@ for line in report_lines[:15]:
         print(f"   {line}")
 assert audit['ok'], "Audit échoué"
 assert "16/16" in audit['report'], f"L'audit ne mentionne pas 16/16 modules : {audit['report']}"
-# NOUVEAU v2.19.23 : Vérifier que l'audit mentionne la taille minimale
-assert "taille minimale" in audit['report'].lower() or "min" in audit['report'].lower() or "Crop BBox" in audit['report'], \
-    f"L'audit ne mentionne pas l'architecture crop bbox avec taille minimale : {audit['report']}"
-print(f"   ✅ Audit validé (16/16 modules + architecture crop bbox avec taille min)")
+# NOUVEAU v2.19.25 : Vérifier que l'audit mentionne l'héritage pur
+assert "héritage pur" in audit['report'].lower() or "sans bruit" in audit['report'].lower() or "Crop BBox" in audit['report'], \
+    f"L'audit ne mentionne pas l'architecture crop bbox héritage pur : {audit['report']}"
+print(f"   ✅ Audit validé (16/16 modules + architecture crop bbox héritage pur)")
 
 # ===========================================================================
 # 13. TEST DIRECT DE _est_nom_par_defaut()
@@ -390,12 +392,12 @@ assert coastal_config.get('continent_ocean_border_strength') == 0.45, "Continent
 print(f"   ✅ Paramètres côtiers validés")
 
 # ===========================================================================
-# 15. ARCHITECTURE CROP BBOX AVEC TAILLE MINIMALE (NOUVEAU v2.19.23)
+# 15. ARCHITECTURE CROP BBOX HÉRITAGE PUR (NOUVEAU v2.19.25)
 # ===========================================================================
-print(f"\n🗺️  Étape 16 : Architecture Crop BBox avec taille minimale (NOUVEAU v2.19.23)...")
+print(f"\n🗺️  Étape 16 : Architecture Crop BBox héritage pur (NOUVEAU v2.19.25)...")
 
-# NOUVEAU v2.19.23 : Vérifier que l'architecture est bien crop_bbox_v2.19.23
-assert meta.get('architecture') == 'crop_bbox_v2.19.23', \
+# NOUVEAU v2.19.25 : Vérifier que l'architecture est bien crop_bbox_v2.19.25
+assert meta.get('architecture') == 'crop_bbox_v2.19.25', \
     f"Architecture incorrecte : {meta.get('architecture')}"
 print(f"   Architecture : {meta.get('architecture')}")
 
@@ -447,26 +449,29 @@ assert levels['royaume'].get('min_size') == '10x7', f"Min size royaume incorrect
 assert levels['duche'].get('min_size') == '10x7', f"Min size duché incorrecte : {levels['duche'].get('min_size')}"
 assert levels['tactique'].get('min_size') == '10x10', f"Min size tactique incorrecte : {levels['tactique'].get('min_size')}"
 
-# Vérifier les amplitudes de bruit de détail
-assert levels['royaume'].get('detail_amplitude') == 0.15, "Amplitude royaume incorrecte"
-assert levels['duche'].get('detail_amplitude') == 0.15, "Amplitude duché incorrecte"
-assert levels['tactique'].get('detail_amplitude') == 0.10, "Amplitude tactique incorrecte"
+# NOUVEAU v2.19.25 : Vérifier les amplitudes de bruit de détail (toutes à 0.0 = héritage pur)
+assert levels['royaume'].get('detail_amplitude') == 0.0, \
+    f"Amplitude royaume incorrecte : {levels['royaume'].get('detail_amplitude')} (doit être 0.0)"
+assert levels['duche'].get('detail_amplitude') == 0.0, \
+    f"Amplitude duché incorrecte : {levels['duche'].get('detail_amplitude')} (doit être 0.0)"
+assert levels['tactique'].get('detail_amplitude') == 0.0, \
+    f"Amplitude tactique incorrecte : {levels['tactique'].get('detail_amplitude')} (doit être 0.0)"
 
 print(f"   Tailles minimales :")
 print(f"      Royaume : {levels['royaume'].get('min_size')}")
 print(f"      Duché : {levels['duche'].get('min_size')}")
 print(f"      Tactique : {levels['tactique'].get('min_size')}")
-print(f"   Amplitudes de bruit de détail :")
-print(f"      Royaume : {levels['royaume'].get('detail_amplitude')}")
-print(f"      Duché : {levels['duche'].get('detail_amplitude')}")
-print(f"      Tactique : {levels['tactique'].get('detail_amplitude')}")
+print(f"   Amplitudes de bruit de détail (héritage pur) :")
+print(f"      Royaume : {levels['royaume'].get('detail_amplitude')} (SANS bruit)")
+print(f"      Duché : {levels['duche'].get('detail_amplitude')} (SANS bruit)")
+print(f"      Tactique : {levels['tactique'].get('detail_amplitude')} (SANS bruit)")
 
-print(f"   ✅ Architecture Crop BBox avec taille minimale validée")
+print(f"   ✅ Architecture Crop BBox héritage pur (sans bruit) validée")
 
 # ===========================================================================
-# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (FIX v2.19.24 : min effective)
+# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (v2.19.25)
 # ===========================================================================
-print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (FIX v2.19.24)...")
+print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (v2.19.25)...")
 
 # Vérifier que les fichiers de grille existent pour tous les niveaux
 grid_files = ['grid_continent.json', 'grid_royaume.json', 'grid_duche.json', 'grid_tactique.json']
@@ -537,7 +542,6 @@ for level_name, grid_w, grid_h, parent_w, parent_h in [
         f"Niveau {level_name} : hauteur {grid_h} != attendu {expected_h} (bbox={bbox_originale}, parent={parent_w}x{parent_h}, min={min_w}x{min_h})"
     
     # FIX v2.19.24 : La taille minimale effective est limitée par la taille du parent
-    # (on ne peut pas créer une grille plus grande que son parent)
     effective_min_w = min(min_w, parent_w)
     effective_min_h = min(min_h, parent_h)
     
@@ -691,7 +695,7 @@ print(f"   ✅ Vérification crop bbox avec taille minimale validée")
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.19.24 RÉUSSI")
+print("✅ TEST GLOBAL v2.19.25 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -711,14 +715,16 @@ print(f"   Cohérence géographique entre niveaux : ✅ (NOUVEAU v2.19.21)")
 print(f"   Tailles variables selon bbox (pad tronqué) : ✅ (FIX v2.19.22)")
 print(f"   Taille minimale des grilles enfants : ✅ (NOUVEAU v2.19.23)")
 print(f"   Taille min effective (limitée par parent) : ✅ (FIX v2.19.24)")
+print(f"   Héritage pur sans bruit de détail : ✅ (NOUVEAU v2.19.25)")
 print(f"   Réconciliation biome/élévation : ✅ (v2.19.14)")
 print(f"   nb_royaumes explicite : ✅ (v2.19.15 — fix bug ×8)")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.24 !")
-print("   Architecture Crop BBox avec taille minimale : Continent → Royaume → Duché → Tactique")
-print("   Chaque niveau est un crop d'une région du parent + bruit de détail.")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.25 !")
+print("   Architecture Crop BBox héritage pur : Continent → Royaume → Duché → Tactique")
+print("   Chaque niveau est un crop STRICT d'une région du parent SANS bruit de détail.")
 print("   Les tailles sont VARIABLES mais GARANTIES >= min(min, parent).")
 print("   Le pad est tronqué aux bords de la grille parente.")
+print("   Cohérence visuelle 100% entre les niveaux (mêmes biomes, mêmes reliefs).")
 print("=" * 70)
 
 sys.exit(0)
