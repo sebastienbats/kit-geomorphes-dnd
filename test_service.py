@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.19.23
+TEST GLOBAL SERVICE v2.19.24
 ==============================
 Valide toutes les fonctions API de service.py v2.19.23, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
@@ -15,6 +15,7 @@ Valide toutes les fonctions API de service.py v2.19.23, incluant :
   * [NOUVEAU v2.19.22] Fix pad tronqué aux bords du parent
   * [NOUVEAU v2.19.23] Taille minimale des grilles enfants (10×7 / 10×10)
   * [NOUVEAU v2.19.23] Bbox originale ET effective dans meta.json
+  * [NOUVEAU v2.19.24] Fix : taille min effective = min(min, parent)
   * [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json (fix Vue Monde ×8)
 
 Tests effectués :
@@ -33,7 +34,7 @@ Tests effectués :
   13. Test direct de _est_nom_par_defaut()
   14. Paramètres côtiers fractals (meta.json)
   15. Architecture Crop BBox avec taille minimale (meta.json)
-  16. Cohérence géographique entre niveaux (tailles variables + min)
+  16. Cohérence géographique entre niveaux (tailles variables + min effective)
   17. Réconciliation biome/élévation
   18. nb_royaumes explicite dans meta.json
   19. Vérification du crop bbox (originale + effective)
@@ -49,24 +50,20 @@ sys.path.insert(0, str(ROOT))
 from server import service as S
 
 # ===========================================================================
-# FIX v2.19.23 : Fonction helper pour calculer la taille attendue d'un crop
+# FIX v2.19.24 : Fonction helper pour calculer la taille attendue d'un crop
 # avec extension pour taille minimale ET pad tronqué aux bords du parent.
+# La taille minimale effective est limitée par la taille du parent.
 # ===========================================================================
 def compute_expected_size_with_min(bbox_originale, parent_w, parent_h, pad=1, min_w=10, min_h=7):
     """
     Calcule la taille réelle d'un crop après application du pad ET extension
-    pour atteindre la taille minimale.
+    pour atteindre la taille minimale (limitée par la taille du parent).
     
     Algorithme :
       1. Appliquer le pad : x0 = max(0, bbox[0]-pad), x1 = min(parent_w-1, bbox[2]+pad)
-      2. Étendre à gauche/haut si width/height < min_w/min_h
-      3. Étendre à droite/bas si width/height < min_w/min_h
+      2. Étendre à gauche/haut si width/height < min_w/min_h (sans dépasser parent)
+      3. Étendre à droite/bas si width/height < min_w/min_h (sans dépasser parent)
       4. Retourner (x1-x0+1, y1-y0+1)
-    
-    Exemple :
-      bbox = [0, 10, 11, 13], parent = 20x14, pad = 1, min = 10x7
-      → Après pad : (0, 9) → (12, 13) = 13×5
-      → Extension hauteur : 5 < 7, donc y0 descend de 9 à 7 → 13×7
     """
     # 1. Appliquer le pad
     x0 = max(0, bbox_originale[0] - pad)
@@ -74,7 +71,7 @@ def compute_expected_size_with_min(bbox_originale, parent_w, parent_h, pad=1, mi
     x1 = min(parent_w - 1, bbox_originale[2] + pad)
     y1 = min(parent_h - 1, bbox_originale[3] + pad)
     
-    # 2. Étendre pour min_w
+    # 2. Étendre pour min_w (sans dépasser les limites du parent)
     while (x1 - x0 + 1) < min_w:
         extended = False
         if x0 > 0:
@@ -84,9 +81,9 @@ def compute_expected_size_with_min(bbox_originale, parent_w, parent_h, pad=1, mi
             x1 += 1
             extended = True
         if not extended:
-            break
+            break  # Parent trop petit, on s'arrête
     
-    # 3. Étendre pour min_h
+    # 3. Étendre pour min_h (sans dépasser les limites du parent)
     while (y1 - y0 + 1) < min_h:
         extended = False
         if y0 > 0:
@@ -96,13 +93,13 @@ def compute_expected_size_with_min(bbox_originale, parent_w, parent_h, pad=1, mi
             y1 += 1
             extended = True
         if not extended:
-            break
+            break  # Parent trop petit, on s'arrête
     
     return (x1 - x0 + 1), (y1 - y0 + 1)
 
 
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.19.23 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox + Taille Min)")
+print("TEST GLOBAL SERVICE v2.19.24 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox + Taille Min)")
 print("=" * 70)
 
 # ===========================================================================
@@ -117,7 +114,7 @@ job.world = wid
 
 try:
     print("   ⏳ Génération synchrone en cours...")
-    S._build(wid, 42, [{'w': 20, 'h': 14, 'royaumes': 4}], 5, job, 'TestV21923', 1)
+    S._build(wid, 42, [{'w': 20, 'h': 14, 'royaumes': 4}], 5, job, 'TestV21924', 1)
     print(f"   ✅ Génération terminée. World: {wid}")
 except Exception as e:
     print(f"   ❌ Erreur lors de la génération : {e}")
@@ -467,9 +464,9 @@ print(f"      Tactique : {levels['tactique'].get('detail_amplitude')}")
 print(f"   ✅ Architecture Crop BBox avec taille minimale validée")
 
 # ===========================================================================
-# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (FIX v2.19.23 : taille minimale)
+# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (FIX v2.19.24 : min effective)
 # ===========================================================================
-print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (FIX v2.19.23)...")
+print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (FIX v2.19.24)...")
 
 # Vérifier que les fichiers de grille existent pour tous les niveaux
 grid_files = ['grid_continent.json', 'grid_royaume.json', 'grid_duche.json', 'grid_tactique.json']
@@ -513,7 +510,8 @@ print(f"   Dimensions tactique : {tactique_w}x{tactique_h} (variable selon bbox 
 # Seul le continent a une taille fixe
 assert continent_w == 20 and continent_h == 14, "Dimensions continent incorrectes"
 
-# FIX v2.19.23 : Calculer la taille attendue avec taille minimale + pad tronqué
+# FIX v2.19.24 : Calculer la taille attendue avec taille minimale + pad tronqué
+# La taille minimale effective est limitée par la taille du parent
 min_sizes = {
     'royaume': (10, 7),
     'duche': (10, 7),
@@ -538,11 +536,17 @@ for level_name, grid_w, grid_h, parent_w, parent_h in [
     assert grid_h == expected_h, \
         f"Niveau {level_name} : hauteur {grid_h} != attendu {expected_h} (bbox={bbox_originale}, parent={parent_w}x{parent_h}, min={min_w}x{min_h})"
     
-    # Vérifier que la taille minimale est respectée
-    assert grid_w >= min_w, f"Niveau {level_name} : largeur {grid_w} < min {min_w}"
-    assert grid_h >= min_h, f"Niveau {level_name} : hauteur {grid_h} < min {min_h}"
+    # FIX v2.19.24 : La taille minimale effective est limitée par la taille du parent
+    # (on ne peut pas créer une grille plus grande que son parent)
+    effective_min_w = min(min_w, parent_w)
+    effective_min_h = min(min_h, parent_h)
     
-    print(f"   ✅ {level_name} : taille {grid_w}x{grid_h} cohérente avec bbox {bbox_originale} + pad=1 + min={min_w}x{min_h}")
+    assert grid_w >= effective_min_w, \
+        f"Niveau {level_name} : largeur {grid_w} < min effective {effective_min_w} (parent={parent_w})"
+    assert grid_h >= effective_min_h, \
+        f"Niveau {level_name} : hauteur {grid_h} < min effective {effective_min_h} (parent={parent_h})"
+    
+    print(f"   ✅ {level_name} : taille {grid_w}x{grid_h} cohérente avec bbox {bbox_originale} + pad=1 + min={min_w}x{min_h} (effectif={effective_min_w}x{effective_min_h})")
 
 # Vérifier que les tailles enfants sont raisonnables (pas plus grandes que le parent + extension)
 assert royaume_w <= 20 and royaume_h <= 14, "Royaume plus grand que le continent"
@@ -650,14 +654,30 @@ if duche_bbox_eff:
     assert eff_h == duche_h, f"Duché bbox effective hauteur {eff_h} != grille {duche_h}"
     print(f"   ✅ Duché bbox effective {duche_bbox_eff} = taille grille {duche_w}x{duche_h}")
 
-# Vérifier que les tailles minimales sont bien respectées
-print(f"\n   Vérification des tailles minimales :")
-assert royaume_w >= 10 and royaume_h >= 7, f"Royaume {royaume_w}x{royaume_h} < min 10x7"
-print(f"   ✅ Royaume : {royaume_w}x{royaume_h} >= 10x7 (min)")
-assert duche_w >= 10 and duche_h >= 7, f"Duché {duche_w}x{duche_h} < min 10x7"
-print(f"   ✅ Duché : {duche_w}x{duche_h} >= 10x7 (min)")
-assert tactique_w >= 10 and tactique_h >= 10, f"Tactique {tactique_w}x{tactique_h} < min 10x10"
-print(f"   ✅ Tactique : {tactique_w}x{tactique_h} >= 10x10 (min)")
+# FIX v2.19.24 : Vérifier que les tailles minimales sont bien respectées
+# (avec taille minimale effective = min(min, parent))
+print(f"\n   Vérification des tailles minimales (effectives) :")
+
+# Royaume : parent = continent (20×14), min = 10×7 → effectif = 10×7
+royaume_min_eff_w = min(10, continent_w)
+royaume_min_eff_h = min(7, continent_h)
+assert royaume_w >= royaume_min_eff_w and royaume_h >= royaume_min_eff_h, \
+    f"Royaume {royaume_w}x{royaume_h} < min effectif {royaume_min_eff_w}x{royaume_min_eff_h}"
+print(f"   ✅ Royaume : {royaume_w}x{royaume_h} >= {royaume_min_eff_w}x{royaume_min_eff_h} (min effectif)")
+
+# Duché : parent = royaume, min = 10×7 → effectif = min(10, royaume_w) × min(7, royaume_h)
+duche_min_eff_w = min(10, royaume_w)
+duche_min_eff_h = min(7, royaume_h)
+assert duche_w >= duche_min_eff_w and duche_h >= duche_min_eff_h, \
+    f"Duché {duche_w}x{duche_h} < min effectif {duche_min_eff_w}x{duche_min_eff_h}"
+print(f"   ✅ Duché : {duche_w}x{duche_h} >= {duche_min_eff_w}x{duche_min_eff_h} (min effectif)")
+
+# Tactique : parent = duché, min = 10×10 → effectif = min(10, duche_w) × min(10, duche_h)
+tactique_min_eff_w = min(10, duche_w)
+tactique_min_eff_h = min(10, duche_h)
+assert tactique_w >= tactique_min_eff_w and tactique_h >= tactique_min_eff_h, \
+    f"Tactique {tactique_w}x{tactique_h} < min effectif {tactique_min_eff_w}x{tactique_min_eff_h}"
+print(f"   ✅ Tactique : {tactique_w}x{tactique_h} >= {tactique_min_eff_w}x{tactique_min_eff_h} (min effectif)")
 
 print(f"\n   Résumé des tailles :")
 print(f"      Continent : {continent_w}x{continent_h} (taille fixe)")
@@ -671,7 +691,7 @@ print(f"   ✅ Vérification crop bbox avec taille minimale validée")
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.19.23 RÉUSSI")
+print("✅ TEST GLOBAL v2.19.24 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -690,13 +710,14 @@ print(f"   Architecture Crop BBox : ✅ (NOUVEAU v2.19.21)")
 print(f"   Cohérence géographique entre niveaux : ✅ (NOUVEAU v2.19.21)")
 print(f"   Tailles variables selon bbox (pad tronqué) : ✅ (FIX v2.19.22)")
 print(f"   Taille minimale des grilles enfants : ✅ (NOUVEAU v2.19.23)")
+print(f"   Taille min effective (limitée par parent) : ✅ (FIX v2.19.24)")
 print(f"   Réconciliation biome/élévation : ✅ (v2.19.14)")
 print(f"   nb_royaumes explicite : ✅ (v2.19.15 — fix bug ×8)")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.23 !")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.24 !")
 print("   Architecture Crop BBox avec taille minimale : Continent → Royaume → Duché → Tactique")
 print("   Chaque niveau est un crop d'une région du parent + bruit de détail.")
-print("   Les tailles sont VARIABLES mais GARANTIES >= 10×7 (ou 10×10 pour tactique).")
+print("   Les tailles sont VARIABLES mais GARANTIES >= min(min, parent).")
 print("   Le pad est tronqué aux bords de la grille parente.")
 print("=" * 70)
 
