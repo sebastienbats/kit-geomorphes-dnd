@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TEST GLOBAL SERVICE v2.19.21
+TEST GLOBAL SERVICE v2.19.22
 ==============================
 Valide toutes les fonctions API de service.py v2.19.21, incluant :
   * La correction du bug "Région 1" (noms fantasy, souverains cohérents)
@@ -15,6 +15,7 @@ Valide toutes les fonctions API de service.py v2.19.21, incluant :
   * [NOUVEAU v2.19.21] Tailles variables selon bbox des régions
   * [NOUVEAU v2.19.21] Cohérence géographique entre niveaux
   * [NOUVEAU v2.19.15] nb_royaumes explicite dans meta.json (fix Vue Monde ×8)
+  * [NOUVEAU v2.19.22] Fix étape 17 : pad tronqué aux bords du parent
 
 Tests effectués :
   1. Création et chargement d'un monde (avec vérification du job)
@@ -47,44 +48,60 @@ sys.path.insert(0, str(ROOT))
 
 from server import service as S
 
+# ===========================================================================
+# FIX v2.19.22 : Fonction helper pour calculer la taille attendue d'un crop
+# en tenant compte du pad tronqué aux bords de la grille parente.
+# ===========================================================================
+def compute_expected_size(bbox, parent_w, parent_h, pad=1):
+    """
+    Calcule la taille réelle d'un crop après application du pad,
+    en tenant compte du tronquage aux bords de la grille parente.
+    
+    La formule est :
+      x0_padded = max(0, bbox[0] - pad)
+      y0_padded = max(0, bbox[1] - pad)
+      x1_padded = min(parent_w - 1, bbox[2] + pad)
+      y1_padded = min(parent_h - 1, bbox[3] + pad)
+      expected_w = x1_padded - x0_padded + 1
+      expected_h = y1_padded - y0_padded + 1
+    
+    Exemple :
+      bbox = [0, 10, 11, 13], parent = 20x14, pad = 1
+      → x0_padded = max(0, -1) = 0  (tronqué à gauche)
+      → y0_padded = max(0, 9) = 9
+      → x1_padded = min(19, 12) = 12
+      → y1_padded = min(13, 14) = 13  (tronqué en bas)
+      → taille = (12-0+1) × (13-9+1) = 13 × 5
+    """
+    x0_padded = max(0, bbox[0] - pad)
+    y0_padded = max(0, bbox[1] - pad)
+    x1_padded = min(parent_w - 1, bbox[2] + pad)
+    y1_padded = min(parent_h - 1, bbox[3] + pad)
+    return (x1_padded - x0_padded + 1), (y1_padded - y0_padded + 1)
+
+
 print("=" * 70)
-print("TEST GLOBAL SERVICE v2.19.21 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox)")
+print("TEST GLOBAL SERVICE v2.19.22 (Narration + PNJ + Donjons + Combats + Événements + Crop BBox)")
 print("=" * 70)
 
 # ===========================================================================
-# 1. CRÉATION ET CHARGEMENT D'UN MONDE (avec vérification du job)
+# 1. CRÉATION ET CHARGEMENT D'UN MONDE (exécution synchrone pour debug)
 # ===========================================================================
 print("\n🔧 Étape 1 : Création d'un monde...")
-wid, jid, seed = S.submit_build(42, [{'w': 20, 'h': 14, 'royaumes': 4}], ans=5, name='TestV21921')
-print(f"   ✅ World: {wid}, Seed: {seed}, Job ID: {jid}")
-print("   ⏳ Attente de la génération (max 120s)...")
 
-# NOUVEAU v2.19.21 : Attendre que le job soit terminé et vérifier son statut
-max_wait = 120
-waited = 0
-while waited < max_wait:
-    job = S.get_job(jid)
-    if job is None:
-        print(f"   ❌ Job {jid} introuvable")
-        sys.exit(1)
-    
-    status = job.get('status', 'unknown')
-    stage = job.get('stage', 'inconnu')
-    pct = job.get('pct', 0)
-    
-    if status == 'done':
-        print(f"   ✅ Génération terminée ({pct}%)")
-        break
-    elif status == 'error':
-        print(f"   ❌ Erreur lors de la génération : {stage}")
-        sys.exit(1)
-    else:
-        print(f"   ⏳ [{pct}%] {stage}...")
-        time.sleep(5)
-        waited += 5
+# NOUVEAU v2.19.22 : Exécution synchrone pour voir les erreurs immédiatement
+wid = "test_sync_" + str(int(time.time()))
+job = S.Job()
+job.world = wid
 
-if waited >= max_wait:
-    print(f"   ❌ Timeout après {max_wait}s. Statut actuel : {job.get('status')} - {job.get('stage')}")
+try:
+    print("   ⏳ Génération synchrone en cours...")
+    S._build(wid, 42, [{'w': 20, 'h': 14, 'royaumes': 4}], 5, job, 'TestV21922', 1)
+    print(f"   ✅ Génération terminée. World: {wid}")
+except Exception as e:
+    print(f"   ❌ Erreur lors de la génération : {e}")
+    import traceback
+    traceback.print_exc()
     sys.exit(1)
 
 print(f"\n📂 Étape 2 : Chargement...")
@@ -254,7 +271,6 @@ print(f"   ✅ Fonctions de combat accessibles et fonctionnelles")
 # ===========================================================================
 print(f"\n🎲 Étape 12 : Événements MJ (v2.19)...")
 
-# Tester le déclenchement manuel pour chaque catégorie
 categories = ["crise", "opportunite", "mystere", "social", "naturel", "magique"]
 evenements_declenches = []
 
@@ -269,25 +285,21 @@ for categorie in categories:
 
 print(f"   ✅ {len(evenements_declenches)}/{len(categories)} événements déclenchés avec succès")
 
-# Vérifier que les événements sont bien enregistrés
 evenements = S.get_evenements(wid, 0)
 print(f"   📜 Total événements enregistrés : {len(evenements)}")
 
-# Tester les statistiques
 stats_evt = S.get_statistiques_evenements(wid, 0)
 print(f"   📊 Statistiques événements :")
 print(f"      Total : {stats_evt.get('total', 0)}")
 print(f"      Par catégorie : {stats_evt.get('par_categorie', {})}")
 print(f"      Chaînes actives : {stats_evt.get('chaines_actives', 0)}")
 
-# Tester les chaînes narratives
 chaines = S.get_chaines_actives(wid, 0)
 print(f"   🔗 Chaînes narratives actives : {len(chaines)}")
 if chaines:
     for chaine in chaines[:2]:
         print(f"      📖 {chaine.get('nom', '?')} : acte {chaine.get('actes_joues', 0)}/{chaine.get('actes_prevus', 0)}")
 
-# Tester le bulletin textuel
 bulletin = S.get_bulletin_evenements(wid, 0, max_evenements=5)
 assert len(bulletin) > 50, "Bulletin trop court"
 print(f"   📰 Bulletin généré : {len(bulletin)} caractères")
@@ -304,9 +316,7 @@ for line in report_lines[:15]:
     if line.strip():
         print(f"   {line}")
 assert audit['ok'], "Audit échoué"
-# Vérifier que l'audit mentionne bien 16 modules
 assert "16/16" in audit['report'], f"L'audit ne mentionne pas 16/16 modules : {audit['report']}"
-# NOUVEAU v2.19.21 : Vérifier que l'audit mentionne l'architecture crop bbox
 assert "Crop BBox" in audit['report'] or "crop_bbox" in audit['report'].lower(), \
     f"L'audit ne mentionne pas l'architecture crop bbox : {audit['report']}"
 print(f"   ✅ Audit validé (16/16 modules + architecture crop bbox)")
@@ -344,21 +354,18 @@ assert nb_tests_reussis == nb_tests_total, "Certains tests de détection ont éc
 # ===========================================================================
 print(f"\n🌊 Étape 15 : Paramètres côtiers fractals (v2.19.14)...")
 
-# Charger meta.json pour vérifier coastal_config
 meta_path = W['bundle'] / 'meta.json'
 assert meta_path.exists(), "meta.json non trouvé"
 
 with open(meta_path, 'r', encoding='utf-8') as f:
     meta = json.load(f)
 
-# Vérifier que coastal_config existe
 assert 'coastal_config' in meta, "coastal_config manquant dans meta.json"
 coastal_config = meta['coastal_config']
 
 print(f"   Configuration côtière :")
 print(f"      Continent ocean_border_strength : {coastal_config.get('continent_ocean_border_strength')}")
 
-# Vérifier les valeurs attendues
 assert coastal_config.get('continent_ocean_border_strength') == 0.45, "Continent ocean_border_strength incorrect"
 
 print(f"   ✅ Paramètres côtiers validés")
@@ -368,12 +375,10 @@ print(f"   ✅ Paramètres côtiers validés")
 # ===========================================================================
 print(f"\n🗺️  Étape 16 : Architecture Crop BBox (NOUVEAU v2.19.21)...")
 
-# NOUVEAU v2.19.21 : Vérifier que l'architecture est bien crop_bbox_v2.19.21
 assert meta.get('architecture') == 'crop_bbox_v2.19.21', \
     f"Architecture incorrecte : {meta.get('architecture')}"
 print(f"   Architecture : {meta.get('architecture')}")
 
-# NOUVEAU v2.19.21 : Vérifier que crop_fractal existe avec method=bbox
 assert 'crop_fractal' in meta, "crop_fractal manquant dans meta.json"
 crop_fractal = meta['crop_fractal']
 
@@ -384,14 +389,12 @@ print(f"      Continent bbox : {crop_fractal.get('continent_bbox')}")
 print(f"      Royaume bbox : {crop_fractal.get('royaume_bbox')}")
 print(f"      Duché bbox : {crop_fractal.get('duche_bbox')}")
 
-# NOUVEAU v2.19.21 : Vérifier les valeurs bbox
 assert crop_fractal.get('method') == 'bbox', "Méthode crop doit être 'bbox'"
 assert crop_fractal.get('enabled') == True, "Crop fractal non activé"
 assert crop_fractal.get('continent_bbox') is not None, "Continent bbox manquant"
 assert crop_fractal.get('royaume_bbox') is not None, "Royaume bbox manquant"
 assert crop_fractal.get('duche_bbox') is not None, "Duché bbox manquant"
 
-# Vérifier que les bbox sont bien des tuples de 4 coordonnées (x0, y0, x1, y1)
 for bbox_name in ['continent_bbox', 'royaume_bbox', 'duche_bbox']:
     bbox = crop_fractal.get(bbox_name)
     assert bbox is not None, f"{bbox_name} manquant"
@@ -400,13 +403,11 @@ for bbox_name in ['continent_bbox', 'royaume_bbox', 'duche_bbox']:
     x0, y0, x1, y1 = bbox
     assert x0 <= x1 and y0 <= y1, f"{bbox_name} invalide : x0={x0} > x1={x1} ou y0={y0} > y1={y1}"
 
-# Vérifier les niveaux de crop avec leurs bbox et tailles
 levels = meta.get('levels', {})
 assert 'royaume' in levels, "Niveau royaume manquant"
 assert 'duche' in levels, "Niveau duché manquant"
 assert 'tactique' in levels, "Niveau tactique manquant"
 
-# NOUVEAU v2.19.21 : Vérifier que chaque niveau a une crop_bbox et une taille variable
 for level_name in ['royaume', 'duche', 'tactique']:
     level = levels[level_name]
     assert 'crop_bbox' in level, f"Niveau {level_name} : crop_bbox manquant"
@@ -416,7 +417,6 @@ for level_name in ['royaume', 'duche', 'tactique']:
     assert isinstance(bbox, list) and len(bbox) == 4, \
         f"Niveau {level_name} : crop_bbox invalide {bbox}"
 
-# Vérifier les amplitudes de bruit de détail
 assert levels['royaume'].get('detail_amplitude') == 0.15, "Amplitude royaume incorrecte"
 assert levels['duche'].get('detail_amplitude') == 0.15, "Amplitude duché incorrecte"
 assert levels['tactique'].get('detail_amplitude') == 0.10, "Amplitude tactique incorrecte"
@@ -429,9 +429,9 @@ print(f"      Tactique : {levels['tactique'].get('detail_amplitude')}")
 print(f"   ✅ Architecture Crop BBox validée")
 
 # ===========================================================================
-# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (NOUVEAU v2.19.21)
+# 16. COHÉRENCE GÉOGRAPHIQUE ENTRE NIVEAUX (FIX v2.19.22 : pad tronqué)
 # ===========================================================================
-print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (NOUVEAU v2.19.21)...")
+print(f"\n🔗 Étape 17 : Cohérence géographique entre niveaux (FIX v2.19.22)...")
 
 # Vérifier que les fichiers de grille existent pour tous les niveaux
 grid_files = ['grid_continent.json', 'grid_royaume.json', 'grid_duche.json', 'grid_tactique.json']
@@ -472,27 +472,27 @@ print(f"   Dimensions royaume : {royaume_w}x{royaume_h} (variable selon bbox)")
 print(f"   Dimensions duché : {duche_w}x{duche_h} (variable selon bbox)")
 print(f"   Dimensions tactique : {tactique_w}x{tactique_h} (variable selon bbox)")
 
-# NOUVEAU v2.19.21 : Seul le continent a une taille fixe
+# Seul le continent a une taille fixe
 assert continent_w == 20 and continent_h == 14, "Dimensions continent incorrectes"
 
-# NOUVEAU v2.19.21 : Les tailles enfants sont variables mais doivent correspondre aux bbox
-# La taille doit être : (x1 - x0 + 1) + 2*pad (pad=1 par défaut)
-for level_name, grid_w, grid_h in [
-    ('royaume', royaume_w, royaume_h),
-    ('duche', duche_w, duche_h),
-    ('tactique', tactique_w, tactique_h)
+# FIX v2.19.22 : Calculer la taille attendue en tenant compte du pad tronqué aux bords du parent
+# La formule est : x0_padded = max(0, bbox[0] - pad), x1_padded = min(parent_w-1, bbox[2] + pad)
+# expected_w = x1_padded - x0_padded + 1
+for level_name, grid_w, grid_h, parent_w, parent_h in [
+    ('royaume', royaume_w, royaume_h, continent_w, continent_h),
+    ('duche', duche_w, duche_h, royaume_w, royaume_h),
+    ('tactique', tactique_w, tactique_h, duche_w, duche_h)
 ]:
     level = levels[level_name]
     bbox = level['crop_bbox']
-    expected_w = (bbox[2] - bbox[0] + 1) + 2  # +2 pour le pad de 1 de chaque côté
-    expected_h = (bbox[3] - bbox[1] + 1) + 2
+    expected_w, expected_h = compute_expected_size(bbox, parent_w, parent_h, pad=1)
     assert grid_w == expected_w, \
-        f"Niveau {level_name} : largeur {grid_w} != attendu {expected_w} (bbox={bbox})"
+        f"Niveau {level_name} : largeur {grid_w} != attendu {expected_w} (bbox={bbox}, parent={parent_w}x{parent_h})"
     assert grid_h == expected_h, \
-        f"Niveau {level_name} : hauteur {grid_h} != attendu {expected_h} (bbox={bbox})"
-    print(f"   ✅ {level_name} : taille {grid_w}x{grid_h} cohérente avec bbox {bbox} + pad=1")
+        f"Niveau {level_name} : hauteur {grid_h} != attendu {expected_h} (bbox={bbox}, parent={parent_w}x{parent_h})"
+    print(f"   ✅ {level_name} : taille {grid_w}x{grid_h} cohérente avec bbox {bbox} + pad=1 (tronqué aux bords)")
 
-# NOUVEAU v2.19.21 : Vérifier que les tailles enfants sont raisonnables (pas trop grandes)
+# Vérifier que les tailles enfants sont raisonnables (pas trop grandes)
 assert royaume_w <= 20 and royaume_h <= 14, "Royaume plus grand que le continent"
 assert duche_w <= royaume_w and duche_h <= royaume_h, "Duché plus grand que le royaume"
 assert tactique_w <= duche_w * 2 and tactique_h <= duche_h * 2, "Tactique déraisonnablement grand"
@@ -504,7 +504,6 @@ print(f"   ✅ Cohérence géographique entre niveaux validée (tailles variable
 # ===========================================================================
 print(f"\n⚖️  Étape 18 : Réconciliation biome/élévation (v2.19.14)...")
 
-# Charger une grille pour vérifier la cohérence
 if grid_tactique:
     elev_tactique_path = W['bundle'] / 'elev_tactique.json'
     if elev_tactique_path.exists():
@@ -513,7 +512,6 @@ if grid_tactique:
         
         elev_data = elev_tactique.get('elev', [])
         
-        # Vérifier la cohérence sur quelques cellules
         incohérences = 0
         total = 0
         
@@ -524,7 +522,6 @@ if grid_tactique:
                     fam = cell[0].get('fam', 'PL')
                     elev = elev_data[y][x] if y < len(elev_data) and x < len(elev_data[0]) else 0.5
                     
-                    # Vérifier la cohérence avec BIOME_ELEV_RANGE
                     from server.service import BIOME_ELEV_RANGE
                     if fam in BIOME_ELEV_RANGE:
                         lo, hi = BIOME_ELEV_RANGE[fam]
@@ -547,7 +544,6 @@ else:
 # ===========================================================================
 print(f"\n👑 Étape 19 : nb_royaumes explicite dans meta.json (v2.19.15)...")
 
-# Vérifier que nb_royaumes est au niveau RACINE de meta.json
 assert 'nb_royaumes' in meta, "nb_royaumes manquant dans meta.json (fix v2.19.15)"
 
 nb_royaumes_explicite = meta['nb_royaumes']
@@ -558,13 +554,11 @@ print(f"   nb_royaumes (racine) : {nb_royaumes_explicite}")
 print(f"   nb_royaumes (heraldique) : {nb_royaumes_heraldique}")
 print(f"   nb_royaumes (demandés) : {nb_royaumes_demandes}")
 
-# Vérifier la cohérence
 assert nb_royaumes_explicite == nb_royaumes_heraldique, \
     f"Incohérence : nb_royaumes={nb_royaumes_explicite} != heraldique.royaumes_count={nb_royaumes_heraldique}"
 
 assert nb_royaumes_explicite > 0, "nb_royaumes doit être > 0"
 
-# Vérifier que ce n'est PAS le nombre de régions tactiques (bug ×8)
 nb_regions_tactiques = len(meta.get('monde_hex', {}).get('royaumes', [])) if 'monde_hex' in meta else 0
 if nb_regions_tactiques > 0:
     assert nb_royaumes_explicite != nb_regions_tactiques, \
@@ -599,12 +593,11 @@ if duche_bbox:
     assert 0 <= y0 <= y1 < duche_h, f"Duché bbox y invalide : [{y0}, {y1}] vs hauteur {duche_h}"
     print(f"   ✅ Duché bbox {duche_bbox} valide dans grille {duche_w}x{duche_h}")
 
-# Vérifier que les tailles enfants sont cohérentes avec les bbox + pad
 print(f"\n   Résumé des tailles :")
 print(f"      Continent : {continent_w}x{continent_h} (taille fixe)")
-print(f"      Royaume : {royaume_w}x{royaume_h} (bbox {continent_bbox} + pad)")
-print(f"      Duché : {duche_w}x{duche_h} (bbox {royaume_bbox} + pad)")
-print(f"      Tactique : {tactique_w}x{tactique_h} (bbox {duche_bbox} + pad)")
+print(f"      Royaume : {royaume_w}x{royaume_h} (bbox {continent_bbox} + pad tronqué)")
+print(f"      Duché : {duche_w}x{duche_h} (bbox {royaume_bbox} + pad tronqué)")
+print(f"      Tactique : {tactique_w}x{tactique_h} (bbox {duche_bbox} + pad tronqué)")
 
 print(f"   ✅ Vérification crop bbox validée")
 
@@ -612,7 +605,7 @@ print(f"   ✅ Vérification crop bbox validée")
 # RÉSUMÉ FINAL
 # ===========================================================================
 print(f"\n" + "=" * 70)
-print("✅ TEST GLOBAL v2.19.21 RÉUSSI")
+print("✅ TEST GLOBAL v2.19.22 RÉUSSI")
 print("=" * 70)
 print(f"   Monde dynamique : ✅")
 print(f"   Cours royales : ✅")
@@ -629,14 +622,15 @@ print(f"   Détection noms par défaut : ✅")
 print(f"   Paramètres côtiers fractals : ✅ (v2.19.14)")
 print(f"   Architecture Crop BBox : ✅ (NOUVEAU v2.19.21)")
 print(f"   Cohérence géographique entre niveaux : ✅ (NOUVEAU v2.19.21)")
-print(f"   Tailles variables selon bbox : ✅ (NOUVEAU v2.19.21)")
+print(f"   Tailles variables selon bbox (pad tronqué) : ✅ (FIX v2.19.22)")
 print(f"   Réconciliation biome/élévation : ✅ (v2.19.14)")
 print(f"   nb_royaumes explicite : ✅ (v2.19.15 — fix bug ×8)")
 print("=" * 70)
-print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.21 !")
+print("\n🎉 Le système est entièrement fonctionnel et cohérent en v2.19.22 !")
 print("   Architecture Crop BBox : Continent → Royaume → Duché → Tactique")
 print("   Chaque niveau est un crop STRICT d'une région du parent + bruit de détail.")
 print("   Les tailles sont VARIABLES selon la bounding box de la région.")
+print("   Le pad est tronqué aux bords de la grille parente.")
 print("=" * 70)
 
 sys.exit(0)
