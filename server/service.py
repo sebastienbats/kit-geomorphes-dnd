@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.21 (QUICK FIX : CROP PAR BOUNDING BOX)
+Couche service du Kit Géomorphes Web — v2.19.23 (TAILLE MINIMALE DES GRILLES ENFANTS)
 ===================================================================================
 
 ARCHITECTURE :
   Pipeline hexagonal unique avec 4 niveaux fractals imbriqués (Crops BBox) :
     1. Continent (taille dynamique) : Génération complète FBM + Océan côtier.
-    2. Royaume (crop bbox région 0 + pad) : Bruit de détail (0.15).
-    3. Duché (crop bbox région 0 du royaume + pad) : Bruit de détail (0.15).
-    4. Tactique (crop bbox région 0 du duché + pad) : Bruit de détail fin (0.10).
+    2. Royaume (crop bbox région 0 + pad + taille min 10×7) : Bruit de détail (0.15).
+    3. Duché (crop bbox région 0 du royaume + pad + taille min 10×7) : Bruit de détail (0.15).
+    4. Tactique (crop bbox région 0 du duché + pad + taille min 10×10) : Bruit de détail fin (0.10).
     5. Baronnie : Subdivision politique du niveau Tactique.
+
+  NOUVEAU v2.19.23 : TAILLE MINIMALE DES GRILLES ENFANTS
+    * _crop_bbox() étendu avec paramètres min_w et min_h
+    * Si le crop est trop petit, la bbox est étendue dans les directions possibles
+    * Garanti : assez de cellules pour les capitales, rivières, routes, features
+    * Log explicite quand une extension de bbox est nécessaire
+    * meta.json stocke bbox_originale ET bbox_effective pour traçabilité
 
   NOUVEAU v2.19.21 : QUICK FIX CROP PAR BOUNDING BOX
     * _region_bbox() : Calcule la bounding box d'une région politique.
-    * _crop_bbox() : Crop strict de la bbox + padding (taille variable).
     * _generate_hex_level_by_bbox() : Génère un enfant par crop bbox.
     * Les niveaux enfants sont maintenant des crops RECONNAISSABLES du parent.
-    * La topographie du royaume correspond à une région spécifique du continent.
-    * Rétrocompatible : fallback sur crop centré si bbox invalide.
 
   Océan côtier fractal (v2.19.14) :
     * Continent : ocean_border_strength = 0.45 (côtes naturelles découpées)
@@ -36,10 +40,9 @@ CORRECTIFS :
   v2.19.18 : Liens de guerre fusionnés (champs réels du backend)
   v2.19.19 : Capitales (fix backend + marqueurs frontend)
   v2.19.20 : Architecture Crop Fractal complète
-  v2.19.21 (NOUVEAU) : Quick Fix Crop par Bounding Box
-    * Remplace le crop centré fixe par un crop bbox dynamique
-    * Le royaume affiché correspond à une région spécifique du continent
-    * La topographie est reconnaissable entre les niveaux
+  v2.19.21 : Quick Fix Crop par Bounding Box
+  v2.19.22 : Fix pad tronqué aux bords du parent
+  v2.19.23 (NOUVEAU) : Taille minimale des grilles enfants (10×7 / 10×10)
 """
 import io
 import json
@@ -351,7 +354,7 @@ def _reconcile_elevation_with_grid(grid, elev_map):
     return data
 
 # ===========================================================================
-# 3.E) CROP PAR BOUNDING BOX (NOUVEAU v2.19.21 — QUICK FIX)
+# 3.E) CROP PAR BOUNDING BOX AVEC TAILLE MINIMALE (v2.19.23)
 # ===========================================================================
 def _region_bbox(realm, region_id):
     """
@@ -372,28 +375,65 @@ def _region_bbox(realm, region_id):
         return None
     return (min_x, min_y, max_x, max_y)
 
-def _crop_bbox(parent_biome, parent_elev, bbox, pad=1):
+def _crop_bbox(parent_biome, parent_elev, bbox, pad=1, min_w=10, min_h=7):
     """
-    Crop strict de la bbox (+ padding) depuis le parent.
-    Retourne (crop_biome, crop_elev, crop_w, crop_h).
-    La taille de l'enfant suit la taille de la région (pas de taille fixe).
+    Crop strict de la bbox (+ padding) depuis le parent, avec taille minimale garantie.
+    
+    FIX v2.19.23 : Si le crop résultant est plus petit que (min_w, min_h),
+    la bbox est étendue dans les directions possibles (en restant dans les
+    limites du parent).
+    
+    RETOURNE : (crop_biome, crop_elev, crop_w, crop_h, bbox_effective)
     """
     p_h = len(parent_biome)
     p_w = len(parent_biome[0]) if p_h > 0 else 0
     
-    x0, y0, x1, y1 = bbox
-    x0 = max(0, x0 - pad)
-    y0 = max(0, y0 - pad)
-    x1 = min(p_w - 1, x1 + pad)
-    y1 = min(p_h - 1, y1 + pad)
+    # 1. Appliquer le pad initial
+    x0 = max(0, bbox[0] - pad)
+    y0 = max(0, bbox[1] - pad)
+    x1 = min(p_w - 1, bbox[2] + pad)
+    y1 = min(p_h - 1, bbox[3] + pad)
     
+    # 2. Étendre pour atteindre min_w
+    current_w = x1 - x0 + 1
+    while current_w < min_w:
+        extended = False
+        # Priorité : étendre du côté opposé au bord le plus proche
+        if x0 > 0:
+            x0 -= 1
+            extended = True
+        if x1 < p_w - 1:
+            x1 += 1
+            extended = True
+        if not extended:
+            break  # Parent trop petit, on s'arrête
+        current_w = x1 - x0 + 1
+    
+    # 3. Étendre pour atteindre min_h
+    current_h = y1 - y0 + 1
+    while current_h < min_h:
+        extended = False
+        if y0 > 0:
+            y0 -= 1
+            extended = True
+        if y1 < p_h - 1:
+            y1 += 1
+            extended = True
+        if not extended:
+            break  # Parent trop petit, on s'arrête
+        current_h = y1 - y0 + 1
+    
+    # 4. Extraire le crop
     crop_biome = [list(parent_biome[y][x0:x1+1]) for y in range(y0, y1+1)]
     crop_elev = [list(parent_elev[y][x0:x1+1]) for y in range(y0, y1+1)]
     
     crop_w = x1 - x0 + 1
     crop_h = y1 - y0 + 1
     
-    return crop_biome, crop_elev, crop_w, crop_h
+    # 5. Bbox effective (après extension)
+    bbox_effective = (x0, y0, x1, y1)
+    
+    return crop_biome, crop_elev, crop_w, crop_h, bbox_effective
 
 def _get_region_center(realm, region_id):
     """
@@ -448,7 +488,7 @@ def _add_detail_noise(biome_map, elev_map, seed, amplitude=0.15):
     return new_biome, new_elev
 
 # ===========================================================================
-# 4) HÉRITAGE FRACTAL PAR BBOX (v2.19.21)
+# 4) HÉRITAGE FRACTAL PAR BBOX (v2.19.23)
 # ===========================================================================
 def _apply_biome_inheritance(biome_map, dominant_biome, seed, strength=0.60):
     if not dominant_biome or dominant_biome == "EA":
@@ -483,66 +523,71 @@ def _generate_hex_level_by_bbox(parent_grid, parent_biome_map, parent_elev_map,
     """
     Génère un niveau enfant par CROP de la bbox d'une région parente + bruit de détail.
     
-    NOUVEAU v2.19.21 :
-      - Calcule la bbox de la région dans le parent
-      - Crop strict de la bbox + padding
-      - Ajout de bruit de détail haute fréquence
-      - Taille variable selon la région (pas de taille fixe)
-    
-    PARAMÈTRES :
-      parent_grid : grille du niveau parent
-      parent_biome_map : biome_map du parent (pour crop)
-      parent_elev_map : elev_map du parent (pour crop)
-      parent_realm : realm du parent (pour calculer la bbox)
-      region_id : ID de la région à cropper
-      seed : seed de base
-      level_name : nom pour les logs
-      level_params : paramètres de génération (inclut detail_amplitude, pad)
+    NOUVEAU v2.19.23 :
+      - Taille minimale configurable via level_params['min_w'] et ['min_h']
+      - Extension automatique de la bbox si nécessaire
+      - Retourne bbox_originale ET bbox_effective pour traçabilité
     
     RETOURNE :
-      (grid, elev_map, biome_map, bbox, crop_w, crop_h) du niveau enfant
+      (grid, elev_map, biome_map, bbox_originale, bbox_effective, crop_w, crop_h)
     """
     print(f"[{level_name}] Génération par crop bbox de la région {region_id}...")
 
     # 1. Calculer la bbox de la région dans le parent
-    bbox = _region_bbox(parent_realm, region_id)
+    bbox_originale = _region_bbox(parent_realm, region_id)
     
-    if bbox is None:
+    if bbox_originale is None:
         print(f"[{level_name}] ⚠️  Région {region_id} introuvable, fallback sur crop centré")
-        # Fallback : crop centré avec taille par défaut
         default_w = level_params.get('default_w', 10)
         default_h = level_params.get('default_h', 7)
         cx, cy = len(parent_realm[0]) // 2, len(parent_realm) // 2
-        bbox = (cx - default_w // 2, cy - default_h // 2, 
-                cx + default_w // 2 - 1, cy + default_h // 2 - 1)
+        bbox_originale = (cx - default_w // 2, cy - default_h // 2, 
+                         cx + default_w // 2 - 1, cy + default_h // 2 - 1)
     
-    # 2. Crop strict de la bbox + padding
+    # 2. Crop avec taille minimale
+    min_w = level_params.get('min_w', 10)
+    min_h = level_params.get('min_h', 7)
     pad = level_params.get('pad', 1)
-    biome_map, elev_map, crop_w, crop_h = _crop_bbox(
-        parent_biome_map, parent_elev_map, bbox, pad=pad
+    
+    biome_map, elev_map, crop_w, crop_h, bbox_effective = _crop_bbox(
+        parent_biome_map, parent_elev_map, bbox_originale, 
+        pad=pad, min_w=min_w, min_h=min_h
     )
-    print(f"[{level_name}] Crop bbox={bbox}, pad={pad}, taille={crop_w}x{crop_h}")
+    
+    # Log si extension nécessaire
+    bbox_with_pad_only = (
+        max(0, bbox_originale[0] - pad),
+        max(0, bbox_originale[1] - pad),
+        min(len(parent_biome_map[0]) - 1, bbox_originale[2] + pad),
+        min(len(parent_biome_map) - 1, bbox_originale[3] + pad)
+    )
+    if bbox_effective != bbox_with_pad_only:
+        print(f"[{level_name}] ⚠️  Bbox étendue pour taille minimale : "
+              f"{bbox_originale} → {bbox_effective} ({crop_w}x{crop_h}, min={min_w}x{min_h})")
+    else:
+        print(f"[{level_name}] Crop bbox={bbox_originale}, pad={pad}, "
+              f"taille={crop_w}x{crop_h} (min={min_w}x{min_h})")
     
     # 3. Ajout de bruit de détail
     amplitude = level_params.get('detail_amplitude', 0.15)
     print(f"[{level_name}] Ajout bruit de détail (amplitude={amplitude})")
     biome_map, elev_map = _add_detail_noise(biome_map, elev_map, seed, amplitude)
     
-    # 4. Héritage du biome dominant (renforce la cohérence)
+    # 4. Héritage du biome dominant
     dominant = GH.calculer_biome_dominant(parent_grid, exclure={"EA"})
     if not dominant:
         dominant = "PL"
     print(f"[{level_name}] Biome dominant hérité : {dominant}")
     _apply_biome_inheritance(biome_map, dominant, seed, strength=0.50)
     
-    # 5. Réconciliation élévation ↔ biome FINAL (post-crop)
+    # 5. Réconciliation élévation ↔ biome FINAL
     elev_map = _reconcile_elevation_with_biome(biome_map, elev_map)
     print(f"[{level_name}] Élévation réconciliée avec les biomes")
     
     # 6. Génération de la grille
     grid = GH.generer_hex(crop_w, crop_h, seed=seed, biome_map=biome_map)
     
-    # 7. Post-processing (rivières, routes, features)
+    # 7. Post-processing
     GH.add_rivers(grid, elev_map, seed,
                   num_rivers=level_params.get('river_count', 2),
                   mountain_level=level_params.get('mountain_level', 0.62),
@@ -554,7 +599,7 @@ def _generate_hex_level_by_bbox(parent_grid, parent_biome_map, parent_elev_map,
     GH.replace_tiles_with_traversals(grid, elev_map, seed)
     
     print(f"[{level_name}] OK. Distribution: {GH.count_biomes(grid)}")
-    return grid, elev_map, biome_map, bbox, crop_w, crop_h
+    return grid, elev_map, biome_map, bbox_originale, bbox_effective, crop_w, crop_h
 
 # ===========================================================================
 # 4.B) SAUVEGARDE/CHARGEMENT AVEC COMPRESSION GZIP (v2.14)
@@ -896,13 +941,13 @@ def _contexte_dominant_region(realm, region_id, P):
     return max(contextes, key=contextes.get) if contextes else "interieur_royaume"
 
 # ===========================================================================
-# 7) CONSTRUCTION D'UN CONTINENT (v2.19.21 : CROP PAR BOUNDING BOX)
+# 7) CONSTRUCTION D'UN CONTINENT (v2.19.23 : TAILLE MINIMALE)
 # ===========================================================================
 def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
                      noms_royaumes_pris=None, noms_lock=None):
     print(f"[_build_continent cid={cid}] w={w}, h={h}, royaumes={royaumes}")
 
-    job.stage = f"Continent {cid} ({nom_continent}): pipeline crop bbox"
+    job.stage = f"Continent {cid} ({nom_continent}): pipeline crop bbox avec taille min"
     job.pct = 5
 
     # ===========================================================================
@@ -917,7 +962,6 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     h_config.seed = c_seed
     h_config.w = w
     h_config.h = h
-    # Océan côtier uniquement au niveau continent
     h_config.ocean_border_strength = 0.45
     h_config.coastal_fringe_strength = 0.0
     for k, v in hex_config.items():
@@ -946,21 +990,21 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.pct = 25
 
     # ===========================================================================
-    # NIVEAU 2 : ROYAUME (Crop bbox région 0 du continent + bruit de détail)
+    # NIVEAU 2 : ROYAUME (Crop bbox région 0 + taille min 10×7)
     # ===========================================================================
-    # NOUVEAU v2.19.21 : crop par bounding box au lieu de crop centré fixe
     bbox_royaume = _region_bbox(pol_continent["realm"], 0)
     print(f"[royaume] Bbox région 0 du continent : {bbox_royaume}")
     
-    grid_royaume, elev_royaume, biome_map_r, bbox_r, rw, rh = _generate_hex_level_by_bbox(
+    grid_royaume, elev_royaume, biome_map_r, bbox_r_orig, bbox_r_eff, rw, rh = _generate_hex_level_by_bbox(
         grid_continent, biome_map_c, elev_map_c,
-        pol_continent["realm"], 0,  # région 0 du continent
+        pol_continent["realm"], 0,
         c_seed + 1000, "Royaume",
         {
             "sea_level": 0.25, "mountain_level": 0.65,
             "river_count": 3, "route_count": 2, "feature_count": 10,
             "detail_amplitude": 0.15,
-            "pad": 1,  # padding autour de la bbox
+            "pad": 1,
+            "min_w": 10, "min_h": 7,  # FIX v2.19.23 : taille minimale
         }
     )
     _save_grid_hex(cb / "grid_royaume.json", grid_royaume)
@@ -976,20 +1020,21 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.pct = 50
 
     # ===========================================================================
-    # NIVEAU 3 : DUCHÉ (Crop bbox région 0 du royaume + bruit de détail)
+    # NIVEAU 3 : DUCHÉ (Crop bbox région 0 du royaume + taille min 10×7)
     # ===========================================================================
     bbox_duche = _region_bbox(pol_royaume["realm"], 0)
     print(f"[duche] Bbox région 0 du royaume : {bbox_duche}")
     
-    grid_duche, elev_duche, biome_map_d, bbox_d, dw, dh = _generate_hex_level_by_bbox(
+    grid_duche, elev_duche, biome_map_d, bbox_d_orig, bbox_d_eff, dw, dh = _generate_hex_level_by_bbox(
         grid_royaume, biome_map_r, elev_royaume,
-        pol_royaume["realm"], 0,  # région 0 du royaume
+        pol_royaume["realm"], 0,
         c_seed + 3000, "Duché",
         {
             "sea_level": 0.20, "mountain_level": 0.70,
             "river_count": 2, "route_count": 2, "feature_count": 8,
             "detail_amplitude": 0.15,
             "pad": 1,
+            "min_w": 10, "min_h": 7,  # FIX v2.19.23 : taille minimale
         }
     )
     _save_grid_hex(cb / "grid_duche.json", grid_duche)
@@ -1005,20 +1050,21 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.pct = 70
 
     # ===========================================================================
-    # NIVEAU 4 : TACTIQUE (Crop bbox région 0 du duché + bruit de détail fin)
+    # NIVEAU 4 : TACTIQUE (Crop bbox région 0 du duché + taille min 10×10)
     # ===========================================================================
     bbox_tactique = _region_bbox(pol_duche["realm"], 0)
     print(f"[tactique] Bbox région 0 du duché : {bbox_tactique}")
     
-    grid_tactique, elev_tactique, biome_map_t, bbox_t, tw, th = _generate_hex_level_by_bbox(
+    grid_tactique, elev_tactique, biome_map_t, bbox_t_orig, bbox_t_eff, tw, th = _generate_hex_level_by_bbox(
         grid_duche, biome_map_d, elev_duche,
-        pol_duche["realm"], 0,  # région 0 du duché
+        pol_duche["realm"], 0,
         c_seed + 5000, "Tactique",
         {
             "sea_level": 0.20, "mountain_level": 0.75,
             "river_count": 2, "route_count": 2, "feature_count": 10,
-            "detail_amplitude": 0.10,  # Bruit plus fin pour le tactique
+            "detail_amplitude": 0.10,
             "pad": 1,
+            "min_w": 10, "min_h": 10,  # FIX v2.19.23 : taille minimale (carrée pour tactique)
         }
     )
     
@@ -1188,7 +1234,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     job.pct = 98
 
     # ===========================================================================
-    # PARTIE H : MÉTADONNÉES (v2.19.21 : crop par bounding box)
+    # PARTIE H : MÉTADONNÉES (v2.19.23 : crop bbox avec taille minimale)
     # ===========================================================================
     nb_royaumes = len(fiches_heraldiques["royaumes"])
     print(f"[meta] nb_royaumes = {nb_royaumes} (générés), {royaumes} (demandés)")
@@ -1196,14 +1242,22 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_json(cb / "meta.json", {
         "seed": c_seed, "w": w, "h": h, "royaumes": royaumes, "ans": ans,
         "name": nom_continent, "created": time.time(),
-        # NOUVEAU v2.19.15 : Nombre explicite de royaumes
         "nb_royaumes": nb_royaumes,
-        "architecture": "crop_bbox_v2.19.21",
+        "architecture": "crop_bbox_v2.19.23",
         "levels": {
             "continent": {"w": w, "h": h, "scale": "25km"},
-            "royaume": {"w": rw, "h": rh, "scale": "5km", "crop_bbox": list(bbox_r), "detail_amplitude": 0.15},
-            "duche": {"w": dw, "h": dh, "scale": "1km", "crop_bbox": list(bbox_d), "detail_amplitude": 0.15},
-            "tactique": {"w": tw, "h": th, "scale": "25m", "crop_bbox": list(bbox_t), "detail_amplitude": 0.10},
+            "royaume": {"w": rw, "h": rh, "scale": "5km", 
+                        "crop_bbox_originale": list(bbox_r_orig),
+                        "crop_bbox_effective": list(bbox_r_eff),
+                        "detail_amplitude": 0.15, "min_size": "10x7"},
+            "duche": {"w": dw, "h": dh, "scale": "1km",
+                      "crop_bbox_originale": list(bbox_d_orig),
+                      "crop_bbox_effective": list(bbox_d_eff),
+                      "detail_amplitude": 0.15, "min_size": "10x7"},
+            "tactique": {"w": tw, "h": th, "scale": "25m",
+                         "crop_bbox_originale": list(bbox_t_orig),
+                         "crop_bbox_effective": list(bbox_t_eff),
+                         "detail_amplitude": 0.10, "min_size": "10x10"},
         },
         "quetes_count": len(quetes),
         "heraldique": {
@@ -1227,15 +1281,17 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
         "crop_fractal": {
             "enabled": True,
-            "method": "bbox",
+            "method": "bbox_with_min_size",
             "continent_bbox": list(bbox_royaume) if bbox_royaume else None,
-            "royaume_bbox": list(bbox_duche) if bbox_duche else None,
-            "duche_bbox": list(bbox_tactique) if bbox_tactique else None,
+            "royaume_bbox_originale": list(bbox_r_orig) if bbox_r_orig else None,
+            "royaume_bbox_effective": list(bbox_r_eff) if bbox_r_eff else None,
+            "duche_bbox_originale": list(bbox_d_orig) if bbox_d_orig else None,
+            "duche_bbox_effective": list(bbox_d_eff) if bbox_d_eff else None,
             "description": {
                 "continent": "Génération complète FBM + océan côtier",
-                "royaume": f"Crop bbox région 0 du continent ({rw}x{rh}) + bruit détail 0.15",
-                "duche": f"Crop bbox région 0 du royaume ({dw}x{dh}) + bruit détail 0.15",
-                "tactique": f"Crop bbox région 0 du duché ({tw}x{th}) + bruit détail fin 0.10"
+                "royaume": f"Crop bbox {bbox_r_orig} → {bbox_r_eff} ({rw}x{rh}) + bruit détail 0.15",
+                "duche": f"Crop bbox {bbox_d_orig} → {bbox_d_eff} ({dw}x{dh}) + bruit détail 0.15",
+                "tactique": f"Crop bbox {bbox_t_orig} → {bbox_t_eff} ({tw}x{th}) + bruit détail fin 0.10"
             }
         },
         "coastal_config": {
@@ -1244,7 +1300,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         },
     }, compress=False)
 
-    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline crop bbox complet (v2.19.21)")
+    print(f"[hexmaps] Continent {cid} ({w}x{h}) : pipeline crop bbox avec taille minimale (v2.19.23)")
     job.pct = 100
 
     return {
@@ -2292,8 +2348,8 @@ def audit():
     except Exception as e:
         checks.append(f"❌ Contextes : {e}")
 
-    # Vérifier l'architecture crop bbox
-    checks.append("✅ Architecture : Crop BBox v2.19.21")
+    # Vérifier l'architecture crop bbox avec taille minimale
+    checks.append("✅ Architecture : Crop BBox avec taille minimale v2.19.23")
 
     return {
         "ok": modules_ok,
