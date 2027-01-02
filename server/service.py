@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Couche service du Kit Géomorphes Web — v2.19.27 (DENSITÉ DYNAMIQUE PAR TAILLE)
+Couche service du Kit Géomorphes Web — v2.19.28 (FIX COMBATS : NORMALISATION STR/INT)
 ===================================================================================
 
 ARCHITECTURE :
@@ -12,42 +12,35 @@ ARCHITECTURE :
     4. Tactique (crop bbox région 0 du duché + pad + taille min 10×10) : SANS bruit.
     5. Baronnie : Subdivision politique du niveau Tactique.
 
+  NOUVEAU v2.19.28 : FIX COMBATS — NORMALISATION DES CLÉS STR/INT
+    * _normalize_regions_keys() : convertit les clés string de monde["regions"] en int
+    * _region_exists() : vérifie l'existence d'une région quel que soit le type de clé
+    * simuler_bataille() : normalise les IDs, vérifie l'existence, invalide le cache
+    * Résout le bug "Région inconnue" causé par json.load() qui produit des clés string
+
   NOUVEAU v2.19.27 : DENSITÉ DYNAMIQUE PAR TAILLE DE RÉGION
     * Nombre de sous-régions calculé selon la surface réelle (w × h)
     * Densité cible : 1 région enfant pour ~15 cases hexagonales
     * Tactique : densité plus forte (1 pour ~8 cases) pour plus de granularité
-    * Minimum garanti : 2 régions par niveau
-    * Sécurité : jamais plus de régions que de cases disponibles (w*h - 1)
-    * Distribution proportionnelle dans politique_hex.py (Patch 2)
 
   NOUVEAU v2.19.25 : HÉRITAGE PUR (detail_amplitude = 0.0)
     * _add_detail_noise() : retour immédiat si amplitude == 0.0 (skip complet)
     * Cohérence visuelle 100% entre niveaux (mêmes biomes, mêmes reliefs)
-    * Rivières héritées (mêmes sources, mêmes tracés)
-    * Performance améliorée (~0.001s au lieu de ~0.2s par niveau enfant)
 
   NOUVEAU v2.19.23 : TAILLE MINIMALE DES GRILLES ENFANTS
     * _crop_bbox() étendu avec paramètres min_w et min_h
-    * Si le crop est trop petit, la bbox est étendue dans les directions possibles
-    * Garanti : assez de cellules pour les capitales, rivières, routes, features
-    * Log explicite quand une extension de bbox est nécessaire
     * meta.json stocke bbox_originale ET bbox_effective pour traçabilité
 
   NOUVEAU v2.19.21 : QUICK FIX CROP PAR BOUNDING BOX
     * _region_bbox() : Calcule la bounding box d'une région politique.
     * _generate_hex_level_by_bbox() : Génère un enfant par crop bbox.
-    * Les niveaux enfants sont maintenant des crops RECONNAISSABLES du parent.
 
   Océan côtier fractal (v2.19.14) :
     * Continent : ocean_border_strength = 0.45 (côtes naturelles découpées)
-    * Enfants : pas de liseré (le crop hérite déjà des côtes du parent)
 
   Réconciliation double (v2.9.27) :
     * Première réconciliation sur biome_map (Whittaker)
     * Seconde réconciliation sur la grille FINALE
-
-  Héritage politique hiérarchique (v2.7) :
-    * Chaque niveau calcule ses propres frontières Voronoï avec contraintes parentales.
 
 CORRECTIFS :
   v2.19.15 : Fix nb_royaumes explicite dans meta.json
@@ -59,7 +52,8 @@ CORRECTIFS :
   v2.19.23 : Taille minimale des grilles enfants (10×7 / 10×10)
   v2.19.24 : Fix taille min effective = min(min, parent)
   v2.19.25 : Héritage pur sans bruit de détail (amplitude = 0.0)
-  v2.19.27 (NOUVEAU) : Densité dynamique basée sur la taille de la région parente
+  v2.19.27 : Densité dynamique basée sur la taille de la région parente
+  v2.19.28 (NOUVEAU) : Fix combats — normalisation str/int des clés regions
 """
 import io
 import json
@@ -415,7 +409,6 @@ def _crop_bbox(parent_biome, parent_elev, bbox, pad=1, min_w=10, min_h=7):
     current_w = x1 - x0 + 1
     while current_w < min_w:
         extended = False
-        # Priorité : étendre du côté opposé au bord le plus proche
         if x0 > 0:
             x0 -= 1
             extended = True
@@ -423,7 +416,7 @@ def _crop_bbox(parent_biome, parent_elev, bbox, pad=1, min_w=10, min_h=7):
             x1 += 1
             extended = True
         if not extended:
-            break  # Parent trop petit, on s'arrête
+            break
         current_w = x1 - x0 + 1
     
     # 3. Étendre pour atteindre min_h
@@ -437,7 +430,7 @@ def _crop_bbox(parent_biome, parent_elev, bbox, pad=1, min_w=10, min_h=7):
             y1 += 1
             extended = True
         if not extended:
-            break  # Parent trop petit, on s'arrête
+            break
         current_h = y1 - y0 + 1
     
     # 4. Extraire le crop
@@ -484,9 +477,6 @@ def _add_detail_noise(biome_map, elev_map, seed, amplitude=0.15):
     
     OPTIMISATION v2.19.25 : Si amplitude == 0.0, retour immédiat pour éviter
     les calculs inutiles (le crop reste strictement identique au parent).
-    
-    amplitude : intensité du bruit (0.0 = pas de bruit, 1.0 = bruit pur)
-    Le bruit est centré autour de 0 pour ne pas biaiser l'élévation moyenne.
     """
     # ✅ OPTIMISATION v2.19.25 : Skip complet si pas de bruit demandé
     if amplitude == 0.0:
@@ -496,53 +486,96 @@ def _add_detail_noise(biome_map, elev_map, seed, amplitude=0.15):
     w = len(elev_map[0]) if h > 0 else 0
     new_elev = [[0.0] * w for _ in range(h)]
     
-    # Configuration temporaire pour le calcul de biome
     config = GH.HexMapConfig()
     config.seed = seed
     
     for y in range(h):
         for x in range(w):
-            # Bruit haute fréquence (scale petit = détail fin)
             noise = fbm(x, y, seed + 5000, scale=2.0, octaves=2) * amplitude
-            # Centrer le bruit autour de 0 (fbm retourne 0-1, donc -amplitude/2)
             noise = noise - (amplitude / 2.0)
-            
             val = elev_map[y][x] + noise
             new_elev[y][x] = max(0.0, min(1.0, val))
     
-    # Recalcul des biomes basé sur l'élévation bruitée
     new_biome = GH.compute_biome_from_elev(new_elev, config)
     return new_biome, new_elev
 
 # ===========================================================================
 # 3.G) CALCUL DE DENSITÉ DYNAMIQUE (NOUVEAU v2.19.27)
 # ===========================================================================
-# Densité cible : 1 région enfant pour N cases hexagonales
-CELLS_PER_REGION = 15           # Pour royaumes et duchés
-CELLS_PER_REGION_TACTIQUE = 8   # Plus dense pour le tactique (baronnies)
-MIN_REGIONS = 2                 # Minimum absolu pour avoir de la variété
+CELLS_PER_REGION = 15
+CELLS_PER_REGION_TACTIQUE = 8
+MIN_REGIONS = 2
 
 def _compute_dynamic_region_count(grid_w, grid_h, cells_per_region=CELLS_PER_REGION):
     """
     Calcule le nombre de régions enfants basé sur la surface réelle de la grille.
-    
-    NOUVEAU v2.19.27 : Remplace les multiplicateurs fixes (×2, ×4, ×8)
-    par un calcul proportionnel à la taille de la grille.
-    
-    PARAMÈTRES :
-      grid_w : largeur de la grille enfant
-      grid_h : hauteur de la grille enfant
-      cells_per_region : densité cible (1 région pour N cases)
-    
-    RETOURNE :
-      Nombre de régions à générer (garanti entre MIN_REGIONS et grid_w*grid_h - 1)
     """
     total_cells = grid_w * grid_h
-    # Calcul basé sur la densité
     num_regions = max(MIN_REGIONS, total_cells // cells_per_region)
-    # Sécurité : ne jamais dépasser le nombre de cases disponibles
     num_regions = min(num_regions, total_cells - 1)
     return num_regions
+
+# ===========================================================================
+# 3.H) NORMALISATION STR/INT POUR COMBATS (NOUVEAU v2.19.28)
+# ===========================================================================
+def _normalize_regions_keys(monde: dict) -> dict:
+    """
+    FIX v2.19.28 : Convertit les clés string de monde["regions"] en int.
+    
+    json.load() produit toujours des clés string, mais le frontend envoie
+    des IDs numériques (int). Cette fonction crée une copie shallow avec
+    les clés converties en int pour que CB.resoudre_bataille() fonctionne.
+    
+    La sauvegarde ultérieure re-sérialisera en JSON (clés string),
+    donc la persistance reste cohérente.
+    """
+    if not monde or "regions" not in monde:
+        return monde
+    
+    regions = monde["regions"]
+    normalized = {}
+    for k, v in regions.items():
+        try:
+            normalized[int(k)] = v
+        except (ValueError, TypeError):
+            # Clé non numérique (ex: "capitale") → garder en string
+            normalized[k] = v
+    
+    # Copie shallow pour ne pas muter l'original
+    monde_norm = dict(monde)
+    monde_norm["regions"] = normalized
+    return monde_norm
+
+
+def _region_exists(monde: dict, region_id) -> bool:
+    """
+    Vérifie l'existence d'une région, quel que soit le type de clé (str ou int).
+    """
+    regions = monde.get("regions", {})
+    if region_id in regions:
+        return True
+    if str(region_id) in regions:
+        return True
+    try:
+        if int(region_id) in regions:
+            return True
+    except (ValueError, TypeError):
+        pass
+    return False
+
+
+def _list_available_region_ids(monde: dict):
+    """
+    Retourne la liste triée des IDs de régions numériques disponibles.
+    """
+    regions = monde.get("regions", {})
+    ids = []
+    for k in regions.keys():
+        try:
+            ids.append(int(k))
+        except (ValueError, TypeError):
+            pass
+    return sorted(ids)
 
 # ===========================================================================
 # 4) HÉRITAGE FRACTAL PAR BBOX (v2.19.23)
@@ -580,17 +613,11 @@ def _generate_hex_level_by_bbox(parent_grid, parent_biome_map, parent_elev_map,
     """
     Génère un niveau enfant par CROP de la bbox d'une région parente + bruit de détail.
     
-    NOUVEAU v2.19.23 :
-      - Taille minimale configurable via level_params['min_w'] et ['min_h']
-      - Extension automatique de la bbox si nécessaire
-      - Retourne bbox_originale ET bbox_effective pour traçabilité
-    
     RETOURNE :
       (grid, elev_map, biome_map, bbox_originale, bbox_effective, crop_w, crop_h)
     """
     print(f"[{level_name}] Génération par crop bbox de la région {region_id}...")
 
-    # 1. Calculer la bbox de la région dans le parent
     bbox_originale = _region_bbox(parent_realm, region_id)
     
     if bbox_originale is None:
@@ -601,7 +628,6 @@ def _generate_hex_level_by_bbox(parent_grid, parent_biome_map, parent_elev_map,
         bbox_originale = (cx - default_w // 2, cy - default_h // 2, 
                          cx + default_w // 2 - 1, cy + default_h // 2 - 1)
     
-    # 2. Crop avec taille minimale
     min_w = level_params.get('min_w', 10)
     min_h = level_params.get('min_h', 7)
     pad = level_params.get('pad', 1)
@@ -611,7 +637,6 @@ def _generate_hex_level_by_bbox(parent_grid, parent_biome_map, parent_elev_map,
         pad=pad, min_w=min_w, min_h=min_h
     )
     
-    # Log si extension nécessaire
     bbox_with_pad_only = (
         max(0, bbox_originale[0] - pad),
         max(0, bbox_originale[1] - pad),
@@ -625,26 +650,21 @@ def _generate_hex_level_by_bbox(parent_grid, parent_biome_map, parent_elev_map,
         print(f"[{level_name}] Crop bbox={bbox_originale}, pad={pad}, "
               f"taille={crop_w}x{crop_h} (min={min_w}x{min_h})")
     
-    # 3. Ajout de bruit de détail (skip si amplitude=0.0 grâce à l'optimisation v2.19.25)
     amplitude = level_params.get('detail_amplitude', 0.0)
     print(f"[{level_name}] Ajout bruit de détail (amplitude={amplitude})")
     biome_map, elev_map = _add_detail_noise(biome_map, elev_map, seed, amplitude)
     
-    # 4. Héritage du biome dominant
     dominant = GH.calculer_biome_dominant(parent_grid, exclure={"EA"})
     if not dominant:
         dominant = "PL"
     print(f"[{level_name}] Biome dominant hérité : {dominant}")
     _apply_biome_inheritance(biome_map, dominant, seed, strength=0.50)
     
-    # 5. Réconciliation élévation ↔ biome FINAL
     elev_map = _reconcile_elevation_with_biome(biome_map, elev_map)
     print(f"[{level_name}] Élévation réconciliée avec les biomes")
     
-    # 6. Génération de la grille
     grid = GH.generer_hex(crop_w, crop_h, seed=seed, biome_map=biome_map)
     
-    # 7. Post-processing
     GH.add_rivers(grid, elev_map, seed,
                   num_rivers=level_params.get('river_count', 2),
                   mountain_level=level_params.get('mountain_level', 0.62),
@@ -1038,7 +1058,6 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_continent.json", elev_map_c, w, h)
     job.pct = 20
 
-    # Politique Continent
     pol_continent = PH.calcul_politique_hex_contraint(
         grid_continent, c_seed, num_regions=royaumes, parent_realm=None
     )
@@ -1059,7 +1078,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         {
             "sea_level": 0.25, "mountain_level": 0.65,
             "river_count": 3, "route_count": 2, "feature_count": 10,
-            "detail_amplitude": 0.0,  # ✅ v2.19.25 : HÉRITAGE PUR (0.0 au lieu de 0.15)
+            "detail_amplitude": 0.0,
             "pad": 1,
             "min_w": 10, "min_h": 7,
         }
@@ -1068,14 +1087,9 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_royaume.json", elev_royaume, rw, rh)
     job.pct = 40
 
-    # ===========================================================================
-    # NOUVEAU v2.19.27 : Densité dynamique pour les duchés
-    # ===========================================================================
-    # Densité cible : 1 duché pour ~15 cases hexagonales
     num_duches = _compute_dynamic_region_count(rw, rh, CELLS_PER_REGION)
     print(f"[royaume] Surface {rw}x{rh} = {rw*rh} cases → {num_duches} duchés générés (densité={CELLS_PER_REGION})")
 
-    # Politique Royaume (Duchés)
     pol_royaume = PH.calcul_politique_hex_contraint(
         grid_royaume, c_seed + 2000, num_regions=num_duches, parent_realm=None
     )
@@ -1096,7 +1110,7 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         {
             "sea_level": 0.20, "mountain_level": 0.70,
             "river_count": 2, "route_count": 2, "feature_count": 8,
-            "detail_amplitude": 0.0,  # ✅ v2.19.25 : HÉRITAGE PUR (0.0 au lieu de 0.15)
+            "detail_amplitude": 0.0,
             "pad": 1,
             "min_w": 10, "min_h": 7,
         }
@@ -1105,13 +1119,9 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_duche.json", elev_duche, dw, dh)
     job.pct = 60
 
-    # ===========================================================================
-    # NOUVEAU v2.19.27 : Densité dynamique pour les régions tactiques
-    # ===========================================================================
     num_tactique = _compute_dynamic_region_count(dw, dh, CELLS_PER_REGION)
     print(f"[duche] Surface {dw}x{dh} = {dw*dh} cases → {num_tactique} régions tactiques générées")
 
-    # Politique Duché (Régions Tactiques)
     pol_duche = PH.calcul_politique_hex_contraint(
         grid_duche, c_seed + 4000, num_regions=num_tactique, parent_realm=None
     )
@@ -1132,13 +1142,12 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
         {
             "sea_level": 0.20, "mountain_level": 0.75,
             "river_count": 2, "route_count": 2, "feature_count": 10,
-            "detail_amplitude": 0.0,  # ✅ v2.19.25 : HÉRITAGE PUR (0.0 au lieu de 0.10)
+            "detail_amplitude": 0.0,
             "pad": 1,
             "min_w": 10, "min_h": 10,
         }
     )
     
-    # Double réconciliation finale
     elev_tactique = _reconcile_elevation_with_grid(grid_tactique, elev_tactique)
     print(f"[tactique] Élévation réconciliée avec la grille finale (2/2)")
     
@@ -1147,14 +1156,9 @@ def _build_continent(cb, c_seed, w, h, royaumes, ans, job, cid, nom_continent,
     _save_elev(cb / "elev_tactique.json", elev_tactique, tw, th)
     job.pct = 80
 
-    # ===========================================================================
-    # NOUVEAU v2.19.27 : Densité dynamique pour les subdivisions tactiques (baronnies)
-    # ===========================================================================
-    # Densité plus forte pour le tactique (1 pour ~8 cases)
     num_baronnies = _compute_dynamic_region_count(tw, th, CELLS_PER_REGION_TACTIQUE)
     print(f"[tactique] Surface {tw}x{th} = {tw*th} cases → {num_baronnies} subdivisions tactiques")
 
-    # Politique Tactique (Baronnies / Subdivisions fines)
     pol_tactique = PH.calcul_politique_hex_contraint(
         grid_tactique, c_seed + 6000, num_regions=num_baronnies, parent_realm=None
     )
@@ -2431,7 +2435,6 @@ def audit():
     except Exception as e:
         checks.append(f"❌ Contextes : {e}")
 
-    # Vérifier l'architecture crop bbox avec densité dynamique
     checks.append("✅ Architecture : Crop BBox densité dynamique v2.19.27")
 
     return {
@@ -2528,10 +2531,19 @@ def get_bulletin_meteo(wid, cid=0):
     return MH.generer_resume_meteo(meteo, monde)
 
 # ===========================================================================
-# 19) COMBATS HEXAGONAUX (v2.17)
+# 19) COMBATS HEXAGONAUX (v2.17) — FIX v2.19.28 : NORMALISATION STR/INT
 # ===========================================================================
 def simuler_bataille(wid, region_att_id, region_def_id, cid=0,
                      type_bataille=None, echelle="mixte"):
+    """
+    Simule une bataille entre deux régions.
+    
+    FIX v2.19.28 :
+      - Normalisation des IDs (str ↔ int) pour compatibilité JSON.
+      - Vérification explicite de l'existence des régions AVANT l'appel à CB.
+      - Message d'erreur précis avec liste des régions disponibles.
+      - Invalidation du cache après sauvegarde.
+    """
     monde = get_monde_dynamique(wid, cid)
     if not monde:
         return {"erreur": "Monde dynamique non disponible"}
@@ -2540,18 +2552,62 @@ def simuler_bataille(wid, region_att_id, region_def_id, cid=0,
     if not W:
         return {"erreur": "Monde introuvable"}
 
-    resultat = CB.resoudre_bataille(
-        region_att_id, region_def_id, monde,
-        seed=W["seed"] + int(time.time()) % 100000,
-        type_bataille=type_bataille,
-        echelle=echelle
-    )
+    # --- FIX v2.19.28 : Normaliser les IDs en int ---
+    try:
+        att_id = int(region_att_id)
+        def_id = int(region_def_id)
+    except (ValueError, TypeError):
+        return {
+            "erreur": f"IDs de région invalides : "
+                      f"att={region_att_id!r}, def={region_def_id!r}"
+        }
+
+    # --- FIX v2.19.28 : Vérifier l'existence des régions ---
+    if not _region_exists(monde, att_id):
+        return {
+            "erreur": f"Région att_id={att_id} inconnue",
+            "regions_disponibles": _list_available_region_ids(monde),
+        }
+    if not _region_exists(monde, def_id):
+        return {
+            "erreur": f"Région def_id={def_id} inconnue",
+            "regions_disponibles": _list_available_region_ids(monde),
+        }
+
+    if att_id == def_id:
+        return {"erreur": "Impossible d'attaquer sa propre région"}
+
+    # --- FIX v2.19.28 : Normaliser les clés de regions en int pour CB ---
+    monde_norm = _normalize_regions_keys(monde)
+
+    # --- Appel à combats_hex ---
+    try:
+        resultat = CB.resoudre_bataille(
+            att_id, def_id, monde_norm,
+            seed=W["seed"] + int(time.time()) % 100000,
+            type_bataille=type_bataille,
+            echelle=echelle,
+        )
+    except Exception as e:
+        print(f"[simuler_bataille] ❌ Erreur CB.resoudre_bataille : {e}")
+        import traceback
+        traceback.print_exc()
+        return {"erreur": f"Erreur interne de simulation : {e}"}
 
     if "erreur" in resultat:
         return resultat
 
-    CB.appliquer_consequences_bataille(resultat, monde)
-    DH.sauvegarder_monde(monde, W["bundle"] / "monde_dynamique.json")
+    # --- Appliquer les conséquences ---
+    try:
+        CB.appliquer_consequences_bataille(resultat, monde_norm)
+        # Sauvegarder (re-sérialisera les clés en string → cohérent)
+        DH.sauvegarder_monde(monde_norm, W["bundle"] / "monde_dynamique.json")
+        # Invalider le cache pour refléter les changements
+        for cache_key in list(WORLD_CACHE.keys()):
+            if cache_key.startswith(f"{wid}_{cid}_"):
+                del WORLD_CACHE[cache_key]
+    except Exception as e:
+        print(f"[simuler_bataille] ⚠️ Erreur appliquer_consequences : {e}")
 
     return resultat
 
