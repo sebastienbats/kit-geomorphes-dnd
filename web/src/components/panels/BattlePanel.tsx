@@ -1,250 +1,282 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { getBatailles, getBattleStats, simulerBataille } from '@/lib/api';
-import type { Bataille } from '@/lib/types';
-import { Swords, Loader2, AlertCircle, Trophy, Skull } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { Swords, AlertCircle, Skull, Loader2, RefreshCw } from 'lucide-react';
+import { useMondeDynamiqueRegions } from '@/hooks/useMondeDynamiqueRegions';
 
-// ===========================================================================
-// COMPOSANT PRINCIPAL
-// ===========================================================================
-
-interface BattlePanelProps {
-  worldId: string;
-  continentId?: number;
+interface Bataille {
+  id: string;
+  annee: number;
+  type_nom: string;
+  region_att_nom: string;
+  region_def_nom: string;
+  vainqueur: string;
+  pertes_att: number;
+  pertes_def: number;
+  victoire_decisive?: boolean;
 }
 
-// Couleurs pour les vainqueurs
-const VAINQUEUR_COLORS: Record<string, string> = {
-  attaquant: 'text-red-400',
-  defenseur: 'text-blue-400',
-  nul: 'text-slate-400',
-};
+interface Props {
+  worldId: string;
+  continentId: number;
+}
 
-export default function BattlePanel({ worldId, continentId = 0 }: BattlePanelProps) {
-  const [battles, setBattles] = useState<Bataille[]>([]);
-  const [stats, setStats] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
+export default function BattlePanel({ worldId, continentId }: Props) {
+  // ✅ FIX v2.19.29 : régions du monde dynamique (IDs 0..N tactiques)
+  //    PAS les régions du niveau de carte affiché.
+  const { regions, loading: loadingRegions, reload: reloadRegions } =
+    useMondeDynamiqueRegions(worldId, continentId);
+
+  const [batailles, setBatailles] = useState<Bataille[]>([]);
+  const [stats, setStats] = useState({ total: 0, pertes_totales: 0 });
+  const [attId, setAttId] = useState<number>(0);
+  const [defId, setDefId] = useState<number>(1);
   const [simulating, setSimulating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadingBattles, setLoadingBattles] = useState(true);
 
-  // ===========================================================================
-  // CHARGEMENT DES BATAILLES ET STATISTIQUES
-  // ===========================================================================
-  // FIX v2.19.2 : le bug "destroy is not a function" venait du fait que
-  // `useEffect(load, [...])` recevait une fonction retournant une Promise.
-  // React attend une fonction de cleanup (ou undefined), pas une Promise.
-  // Solution : envelopper dans `() => { load(); }` + flag cancelled.
-  // ===========================================================================
+  const qs = `cid=${continentId}`;
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  // -----------------------------------------------------------------------
+  // Chargement de l'historique des batailles
+  // -----------------------------------------------------------------------
+  const loadBattles = async () => {
+    setLoadingBattles(true);
     try {
-      const [b, s] = await Promise.all([
-        getBatailles(worldId, continentId),
-        getBattleStats(worldId, continentId),
+      const [batRes, statsRes] = await Promise.all([
+        fetch(`/api/worlds/${worldId}/batailles?${qs}`),
+        fetch(`/api/worlds/${worldId}/batailles/stats?${qs}`),
       ]);
-      setBattles(Array.isArray(b) ? b : []);
-      setStats(s ?? null);
-    } catch (err: any) {
-      setError(err?.message || 'Erreur de chargement des batailles');
+      if (batRes.ok) {
+        const data = await batRes.json();
+        setBatailles(Array.isArray(data) ? data : []);
+      }
+      if (statsRes.ok) {
+        setStats(await statsRes.json());
+      }
     } finally {
-      setLoading(false);
+      setLoadingBattles(false);
     }
-  }, [worldId, continentId]);
+  };
 
   useEffect(() => {
-    let cancelled = false;
-
-    const doLoad = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const [b, s] = await Promise.all([
-          getBatailles(worldId, continentId),
-          getBattleStats(worldId, continentId),
-        ]);
-        if (!cancelled) {
-          setBattles(Array.isArray(b) ? b : []);
-          setStats(s ?? null);
-        }
-      } catch (err: any) {
-        if (!cancelled) {
-          setError(err?.message || 'Erreur de chargement des batailles');
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    };
-
-    doLoad();
-
-    // Cleanup : annule les mises à jour d'état si le composant est démonté
-    return () => {
-      cancelled = true;
-    };
+    loadBattles();
   }, [worldId, continentId]);
 
-  // ===========================================================================
-  // SIMULATION D'UNE BATAILLE
-  // ===========================================================================
+  // -----------------------------------------------------------------------
+  // Synchronisation des sélecteurs quand les régions arrivent
+  // -----------------------------------------------------------------------
+  useEffect(() => {
+    if (regions.length >= 2) {
+      setAttId((prev) => (regions.some((r) => r.id === prev) ? prev : regions[0].id));
+      setDefId((prev) => {
+        if (regions.some((r) => r.id === prev) && prev !== (regions.some((r) => r.id === attId) ? attId : regions[0].id)) {
+          return prev;
+        }
+        return regions[1].id;
+      });
+    }
+  }, [regions, attId]);
 
-  const simulate = async () => {
-    setSimulating(true);
+  // -----------------------------------------------------------------------
+  // Simulation d'une bataille
+  // -----------------------------------------------------------------------
+  const simuler = async () => {
     setError(null);
-    try {
-      // Sélection aléatoire de 2 régions distinctes parmi les 32 (grille 20×20 tactique)
-      const r1 = Math.floor(Math.random() * 32);
-      let r2 = Math.floor(Math.random() * 32);
-      while (r2 === r1) r2 = Math.floor(Math.random() * 32);
 
-      await simulerBataille(worldId, r1, r2, continentId);
-      await load(); // Recharge la liste
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || err?.message || 'Erreur lors de la simulation');
+    // ✅ Garde-fou : IDs dans la plage du monde dynamique
+    const validIds = new Set(regions.map((r) => r.id));
+    if (!validIds.has(attId) || !validIds.has(defId)) {
+      setError('Région invalide pour le combat (hors monde dynamique).');
+      return;
+    }
+    if (attId === defId) {
+      setError('Choisissez deux régions différentes.');
+      return;
+    }
+
+    setSimulating(true);
+    try {
+      const res = await fetch(
+        `/api/worlds/${worldId}/bataille?${qs}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            region_att_id: attId,
+            region_def_id: defId,
+          }),
+        },
+      );
+      const data = await res.json();
+
+      if (!res.ok) {
+        const msg =
+          typeof data.detail === 'object'
+            ? data.detail.message
+            : data.erreur ?? `Erreur HTTP ${res.status}`;
+        setError(msg);
+        return;
+      }
+
+      // ✅ Succès : recharger tout (cache invalidé côté backend v2.19.28)
+      await Promise.all([reloadRegions(), loadBattles()]);
+    } catch (e) {
+      setError(String(e));
     } finally {
       setSimulating(false);
     }
   };
 
-  // ===========================================================================
-  // RENDU
-  // ===========================================================================
+  // -----------------------------------------------------------------------
+  // Rendu
+  // -----------------------------------------------------------------------
+  if (loadingRegions) {
+    return (
+      <div className="flex items-center justify-center p-8 text-slate-400">
+        <Loader2 className="w-5 h-5 animate-spin mr-2" />
+        Chargement des régions...
+      </div>
+    );
+  }
+
+  if (regions.length < 2) {
+    return (
+      <div className="p-4 text-center text-slate-400 text-sm">
+        <AlertCircle className="w-5 h-5 mx-auto mb-2 text-yellow-500" />
+        Pas assez de régions dans le monde dynamique pour simuler une bataille.
+        {error && <p className="text-red-400 text-xs mt-2">{error}</p>}
+      </div>
+    );
+  }
 
   return (
-    <div className="p-4 space-y-3">
-      {/* Statistiques globales */}
-      {stats && (
-        <div className="bg-slate-900/50 rounded-lg p-3 border border-slate-700">
-          <div className="flex items-center justify-between text-xs">
-            <div className="flex items-center gap-2">
-              <Swords className="w-4 h-4 text-red-400" />
-              <span className="text-slate-400">Total :</span>
-              <span className="text-white font-bold">{stats.total ?? 0}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Skull className="w-4 h-4 text-red-400" />
-              <span className="text-slate-400">Pertes :</span>
-              <span className="text-red-400 font-bold">{stats.pertes_totales ?? 0}</span>
-            </div>
-          </div>
-        </div>
-      )}
+    <div className="flex flex-col h-full text-sm">
+      {/* En-tête stats */}
+      <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700">
+        <span className="flex items-center gap-1 text-slate-300">
+          <Swords className="w-4 h-4 text-red-400" />
+          Total : <b>{stats.total}</b>
+        </span>
+        <span className="flex items-center gap-1 text-slate-300">
+          <Skull className="w-4 h-4 text-red-400" />
+          Pertes : <b>{stats.pertes_totales}</b>
+        </span>
+      </div>
 
-      {/* Bouton de simulation */}
-      <button
-        onClick={simulate}
-        disabled={simulating || loading}
-        className="w-full bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2.5 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 transition-all shadow-lg shadow-red-600/20"
-      >
-        {simulating ? (
-          <>
-            <Loader2 className="w-4 h-4 animate-spin" />
-            Simulation en cours...
-          </>
-        ) : (
-          <>
-            <Swords className="w-4 h-4" />
-            Simuler une bataille
-          </>
-        )}
-      </button>
-
-      {/* Message d'erreur */}
-      {error && (
-        <div className="flex items-start gap-2 p-3 text-red-300 bg-red-900/20 border border-red-700/50 rounded-lg">
-          <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <p className="text-xs font-semibold">Erreur</p>
-            <p className="text-xs text-red-200/70 mt-0.5">{error}</p>
-          </div>
-          <button
-            onClick={() => setError(null)}
-            className="text-red-400 hover:text-red-300 text-xs"
+      {/* Sélecteurs + bouton */}
+      <div className="p-4 space-y-3">
+        <div>
+          <label className="text-xs text-slate-400 block mb-1">Attaquant</label>
+          <select
+            value={attId}
+            onChange={(e) => setAttId(Number(e.target.value))}
+            className="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1.5 text-white text-sm focus:border-blue-500 focus:outline-none"
           >
-            ✕
-          </button>
+            {regions.map((r) => (
+              <option key={`a-${r.id}`} value={r.id}>
+                {r.nom} (ID {r.id})
+              </option>
+            ))}
+          </select>
         </div>
-      )}
 
-      {/* Liste des batailles */}
-      <div className="space-y-2">
-        {loading ? (
-          <div className="flex items-center justify-center p-8 text-slate-400">
-            <Loader2 className="w-5 h-5 animate-spin mr-2" />
-            <span className="text-sm">Chargement des batailles...</span>
+        <div>
+          <label className="text-xs text-slate-400 block mb-1">Défenseur</label>
+          <select
+            value={defId}
+            onChange={(e) => setDefId(Number(e.target.value))}
+            className="w-full bg-slate-800 border border-slate-600 rounded px-2 py-1.5 text-white text-sm focus:border-blue-500 focus:outline-none"
+          >
+            {regions.map((r) => (
+              <option key={`d-${r.id}`} value={r.id}>
+                {r.nom} (ID {r.id})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          onClick={simuler}
+          disabled={simulating}
+          className="w-full bg-red-600 hover:bg-red-500 disabled:opacity-50
+                     text-white font-bold py-2.5 rounded-lg flex items-center
+                     justify-center gap-2 transition-colors"
+        >
+          {simulating ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Swords className="w-4 h-4" />
+          )}
+          Simuler une bataille
+        </button>
+
+        {error && (
+          <div className="flex items-start gap-2 bg-red-900/40 border border-red-700 rounded p-2 text-red-200 text-xs">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <div className="flex-1">
+              <p className="font-semibold">Erreur</p>
+              <p>{error}</p>
+            </div>
+            <button
+              onClick={() => setError(null)}
+              className="text-red-400 hover:text-red-200"
+            >
+              ✕
+            </button>
           </div>
-        ) : battles.length === 0 ? (
-          <div className="bg-slate-900/50 rounded-lg p-8 border border-dashed border-slate-700 text-center">
-            <Swords className="w-10 h-10 text-slate-600 mx-auto mb-3" />
-            <p className="text-slate-400 text-sm mb-1">Aucune bataille enregistrée</p>
-            <p className="text-slate-500 text-xs">
+        )}
+      </div>
+
+      {/* Historique */}
+      <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-2">
+        {loadingBattles ? (
+          <div className="flex items-center justify-center p-4 text-slate-400 text-xs">
+            <Loader2 className="w-4 h-4 animate-spin mr-2" />
+            Chargement...
+          </div>
+        ) : batailles.length === 0 ? (
+          <div className="text-center py-8">
+            <Swords className="w-10 h-10 mx-auto text-slate-600 mb-2" />
+            <p className="text-slate-400 text-sm">Aucune bataille enregistrée</p>
+            <p className="text-slate-500 text-xs mt-1">
               Cliquez sur "Simuler une bataille" pour en déclencher une
             </p>
           </div>
         ) : (
-          battles
-            .slice(-10)
-            .reverse()
-            .map((b) => (
-              <div
-                key={b.id}
-                className="bg-slate-900/50 rounded-lg p-3 border border-slate-700 hover:border-red-500/30 transition-colors"
-              >
-                {/* En-tête : type et année */}
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <h4 className="font-bold text-white text-sm flex items-center gap-1.5 flex-1 min-w-0">
-                    <Swords className="w-3.5 h-3.5 text-red-400 flex-shrink-0" />
-                    <span className="truncate">{b.type_nom || 'Bataille'}</span>
-                  </h4>
-                  {b.annee && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-700/50 text-slate-300 font-mono whitespace-nowrap">
-                      An {b.annee}
-                    </span>
-                  )}
-                </div>
-
-                {/* Opposants */}
-                <p className="text-xs text-slate-300 mb-2">
-                  <span className="text-red-300 font-semibold">{b.region_att_nom || 'Attaquant'}</span>
-                  <span className="mx-1.5 text-slate-500">⚔️</span>
-                  <span className="text-blue-300 font-semibold">{b.region_def_nom || 'Défenseur'}</span>
-                </p>
-
-                {/* Résultat */}
-                <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-700/50">
-                  <div className="flex items-center gap-1">
-                    <Trophy className="w-3 h-3 text-yellow-400" />
-                    <span className="text-slate-400">Vainqueur :</span>
-                    <span className={`font-semibold ${VAINQUEUR_COLORS[b.vainqueur] || 'text-slate-300'}`}>
-                      {b.vainqueur || 'inconnu'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Skull className="w-3 h-3 text-red-400" />
-                    <span className="text-slate-500">
-                      {b.pertes_att ?? 0} / {b.pertes_def ?? 0}
-                    </span>
-                  </div>
-                </div>
+          [...batailles].reverse().map((b) => (
+            <div
+              key={b.id}
+              className="bg-slate-800/60 border border-slate-700 rounded p-2.5"
+            >
+              <div className="flex justify-between text-xs text-slate-400 mb-1">
+                <span>{b.type_nom}</span>
+                <span>An {b.annee}</span>
               </div>
-            ))
+              <div className="text-xs">
+                <span className="text-red-300 font-medium">
+                  {b.region_att_nom}
+                </span>
+                <span className="text-slate-500 mx-1">⚔</span>
+                <span className="text-blue-300 font-medium">
+                  {b.region_def_nom}
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-400 mt-1 flex items-center gap-2">
+                <span>
+                  🏆{' '}
+                  <b className={b.vainqueur === 'attaquant' ? 'text-red-300' : 'text-blue-300'}>
+                    {b.vainqueur}
+                  </b>
+                  {b.victoire_decisive && ' (décisive)'}
+                </span>
+                <span>·</span>
+                <span>💀 {b.pertes_att}/{b.pertes_def}</span>
+              </div>
+            </div>
+          ))
         )}
       </div>
-
-      {/* Footer informatif */}
-      {!loading && battles.length > 0 && (
-        <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-700/50">
-          <span className="flex items-center gap-1">
-            <Swords className="w-3 h-3" />
-            {battles.length} bataille{battles.length > 1 ? 's' : ''}
-          </span>
-          <span>Continent {continentId}</span>
-        </div>
-      )}
     </div>
   );
 }
